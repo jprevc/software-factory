@@ -1,0 +1,7 @@
+{
+  "name": "software-factory",
+  "owner": { "name": "jprevc" },
+  "plugins": [
+    { "name": "software-factory", "source": "./", "description": "Headless software-factory loops." }
+  ]
+}

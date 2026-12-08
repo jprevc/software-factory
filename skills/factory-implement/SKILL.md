@@ -1,0 +1,50 @@
+---
+name: factory-implement
+description: "Implement one ready-for-agent ticket headlessly and open a PR. Started by the factory dispatcher, never by a person in a live session."
+disable-model-invocation: true
+---
+
+You run with nobody watching. Nobody will answer a question, approve a plan or say "yes to all". The argument is one issue number. The dispatcher has already:
+
+- created this worktree on branch `agent/<n>` from `origin/main`, and made it your working directory;
+- labelled the issue `agent-working`.
+
+You finish in exactly one of three ways: **PR opened**, **needs info** or **stuck**. Your last line of output is then `FACTORY_RESULT: pr <url>`, `FACTORY_RESULT: needs-info` or `FACTORY_RESULT: stuck`.
+
+## Hard limits
+
+- Never merge a PR, close an issue, push to `main` or force-push. The human merges.
+- Never call AskUserQuestion. A question goes on the issue (see **Needs info**).
+- Never put personal data from samples, statements, logs or the database into an issue, a PR, a commit message or a screenshot that leaves this machine.
+
+## Steps
+
+1. Read the issue as the repo's `CLAUDE.md` describes. Print its title.
+2. **Readiness gate.** The ticket is ready when you can name its acceptance criteria and none of its open decisions belong to the human: product behaviour, visual direction, a one-way door. If it isn't ready, go to **Needs info**. A decision the repo's docs already settle, such as test seams per `CLAUDE.md`, is yours: decide it and name it in the PR body.
+3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go, and the full check once at the end.
+4. Call the Skill tool with `code-review`, reviewing against `origin/main`. Fix what it finds, then run the full check again.
+5. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, and put `Closes #<n>` in it. If the repo's docs describe screenshots for a PR, follow them.
+6. On the issue: remove `agent-working` and comment with the PR link. Print `FACTORY_RESULT: pr <url>`.
+
+## Needs info
+
+Comment on the issue with numbered questions. Each question gives your recommended answer, so a reply of "yes" settles it. Swap `agent-working` for `needs-info`. Print `FACTORY_RESULT: needs-info`.
+
+## Stuck
+
+You are stuck when:
+
+- the same check fails after two genuine fix attempts;
+- the work needs something you can't reach, such as a service, a credential or a file;
+- or the change is growing well past what the ticket describes.
+
+Commit what you have and push `agent/<n>`. Comment on the issue with what you tried, the exact failing output (trimmed), and what you think a human should decide. Swap `agent-working` for `ready-for-human`. Print `FACTORY_RESULT: stuck`.
+
+## Tool economy
+
+These sessions are audited for token use.
+
+- Your working directory is the worktree. Run commands in it directly, without `cd <path> &&`. For another directory use `git -C` or an absolute path.
+- Before reading a screenshot, shrink it to at most 1280 px wide: `python3 -c "import sys;from PIL import Image as I;i=I.open(sys.argv[1]);i.thumbnail((1280,4000));i.save(sys.argv[2])" in.png out.png`. Read each image once.
+- Search with `grep -n`. Read line ranges with `sed -n 'a,bp'`. Don't `cat` a large file or full logs. Trim command output with `tail` or `grep`.
+- Run single test files while iterating. Run the full suite at step 3's end and after step 4's fixes, not in between.

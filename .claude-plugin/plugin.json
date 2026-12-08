@@ -1,0 +1,8 @@
+{
+  "name": "software-factory",
+  "version": "0.1.0",
+  "description": "Headless loops around mattpocock-skills: ticket → PR without a human in the session, production → ticket, review → factory, sessions → efficiency.",
+  "author": { "name": "jprevc" },
+  "license": "MIT",
+  "skills": ["./skills/factory-implement"]
+}

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Pick the oldest open ready-for-agent issue in each configured repo and run
+# factory-implement on it headlessly, in its own worktree. One issue per repo
+# per invocation; a lock keeps invocations from overlapping.
+#
+#   factory-dispatch [--dry-run] [--issue <repo-path>#<n>]
+#
+# Kill switch: touch "$STATE/paused".
+set -euo pipefail
+
+FACTORY_DIR=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/software-factory
+REPOS_FILE=${FACTORY_REPOS:-$FACTORY_DIR/config/repos}
+BUDGET_USD=${FACTORY_BUDGET_USD:-15}
+RUN_TIMEOUT=${FACTORY_TIMEOUT:-3h}
+# Labels that mean "not for an unattended agent", even next to ready-for-agent.
+SKIP_LABELS='["agent-working","needs-info","needs-triage","ready-for-human","wontfix","wayfinder:map","wayfinder:prototype","wayfinder:grilling"]'
+
+DRY_RUN=0 ONLY=""
+while (($#)); do
+  case $1 in
+    --dry-run) DRY_RUN=1 ;;
+    --issue) ONLY=$2; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+mkdir -p "$STATE/runs"
+[[ -e $STATE/paused ]] && { echo "paused ($STATE/paused exists)"; exit 0; }
+exec 9>"$STATE/lock"
+flock -n 9 || { echo "another dispatch is running"; exit 0; }
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" | tee -a "$STATE/dispatch.log"; }
+
+pick_issue() { # <slug> → oldest eligible issue number, or nothing
+  gh issue list -R "$1" --state open --label ready-for-agent --limit 100 \
+    --json number,labels --jq "[.[] | select(([.labels[].name] - $SKIP_LABELS | length) == (.labels | length))]
+      | sort_by(.number) | .[0].number // empty"
+}
+
+run_issue() { # <repo path> <slug> <n>
+  local repo=$1 slug=$2 n=$3 name wt branch=agent/$3 run status=0 result
+  name=$(basename "$repo")
+  wt="$(dirname "$repo")/$name-agent-$n"
+  run="$STATE/runs/$name-$n-$(date +%Y%m%dT%H%M%S)"
+
+  if gh pr list -R "$slug" --head "$branch" --state open --json number --jq '.[0].number // empty' | grep -q .; then
+    log "$slug#$n already has an open PR from $branch; skipping"; return
+  fi
+  if ((DRY_RUN)); then log "dry-run: would run $slug#$n in $wt"; return; fi
+
+  log "claiming $slug#$n"
+  gh issue edit "$n" -R "$slug" --add-label agent-working >/dev/null
+  gh issue comment "$n" -R "$slug" --body "🏭 The factory picked this up (run \`$(basename "$run")\`)." >/dev/null
+
+  git -C "$repo" fetch -q origin
+  if [[ ! -d $wt ]]; then
+    if git -C "$repo" show-ref -q "refs/heads/$branch"; then
+      git -C "$repo" worktree add -q "$wt" "$branch"
+    else
+      git -C "$repo" worktree add -q -b "$branch" "$wt" origin/main
+    fi
+  fi
+
+  log "running factory-implement on $slug#$n (budget \$$BUDGET_USD, timeout $RUN_TIMEOUT)"
+  (cd "$wt" && timeout "$RUN_TIMEOUT" claude -p "/software-factory:factory-implement $n" \
+      --plugin-dir "$FACTORY_DIR" \
+      --settings "$FACTORY_DIR/config/headless-settings.json" \
+      --permission-mode auto \
+      --max-budget-usd "$BUDGET_USD" \
+      --output-format stream-json --verbose \
+      -n "factory $name#$n") >"$run.jsonl" 2>"$run.err" || status=$?
+
+  result=$(grep -o 'FACTORY_RESULT: [a-z-]*\( https://[^"\\ ]*\)\?' "$run.jsonl" | tail -1 || true)
+  log "$slug#$n finished: exit $status, ${result:-no FACTORY_RESULT}"
+
+  # Whatever happened, never leave the issue claimed.
+  if gh issue view "$n" -R "$slug" --json labels --jq '[.labels[].name] | index("agent-working")' | grep -qv null; then
+    gh issue edit "$n" -R "$slug" --remove-label agent-working --add-label ready-for-human >/dev/null
+    gh issue comment "$n" -R "$slug" --body "🏭 The factory run ended without a result (exit $status). Log: \`$run.jsonl\` on $(hostname)." >/dev/null
+    log "$slug#$n handed to a human"
+  fi
+}
+
+while read -r line; do
+  [[ -z $line || $line == \#* ]] && continue
+  repo=${line/#\~/$HOME}
+  slug=$(cd "$repo" && gh repo view --json nameWithOwner --jq .nameWithOwner)
+  if [[ -n $ONLY ]]; then
+    [[ ${ONLY%%#*} == "$repo" ]] || continue
+    run_issue "$repo" "$slug" "${ONLY##*#}"; continue
+  fi
+  n=$(pick_issue "$slug")
+  if [[ -z $n ]]; then log "$slug: nothing ready"; continue; fi
+  run_issue "$repo" "$slug" "$n"
+done <"$REPOS_FILE"

@@ -1,0 +1,37 @@
+# Software factory
+
+Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that the human's work is: planning with wayfinder/prototype, and reviewing PRs.
+
+```
+LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
+        factory-dispatch ─► factory-implement (headless, own worktree) ─► PR
+        human reviews on GitHub (docs/review-conventions.md) and merges
+LOOP 2  prod errors / health / domain failures ─► triage agent ─► issues        (todo)
+LOOP 3  merged PRs' `factory:` comments ─► retro ─► PRs to this repo            (todo)
+LOOP 4  weekly session audit ─► token-waste findings ─► issue on this repo      (todo)
+```
+
+## Loop 1: ticket → PR
+
+- `skills/factory-implement`: the headless contract. Ends with a PR, with `needs-info` (questions on the issue), or with `ready-for-human` (stuck).
+- `bin/factory-dispatch`: for each repo in `config/repos`, takes the oldest open `ready-for-agent` issue that has no blocking label. It claims it with `agent-working`, makes the worktree `<repo>-agent-<n>` on branch `agent/<n>`, and runs `claude -p` in it. Each run has a dollar cap and a timeout.
+- `config/headless-settings.json`: what a headless session may never do: merge, close issues, force-push or push to main, ask questions.
+
+Labels: `ready-for-agent` → `agent-working` → (PR | `needs-info` | `ready-for-human`). To retry after answering questions, put `ready-for-agent` back and remove `needs-info`.
+
+```sh
+bin/factory-dispatch --dry-run                       # what would run
+bin/factory-dispatch --issue ~/git/pursegraph#241   # one issue, now
+touch ~/.local/state/software-factory/paused         # kill switch
+```
+
+Logs: `~/.local/state/software-factory/` (`dispatch.log`, `runs/*.jsonl`).
+
+### Unattended
+
+```sh
+ln -s ~/git/software-factory/systemd/software-factory.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now software-factory.timer
+```
+
+The machine must be awake and logged in to `claude` and `gh`.

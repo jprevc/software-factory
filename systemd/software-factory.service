@@ -1,0 +1,6 @@
+[Unit]
+Description=Software factory: run factory-implement on ready-for-agent issues
+
+[Service]
+Type=oneshot
+ExecStart=%h/git/software-factory/bin/factory-dispatch
