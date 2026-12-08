@@ -7,7 +7,7 @@ disable-model-invocation: true
 You run with nobody watching. Nobody will answer a question, approve a plan or say "yes to all". The argument is one issue number. The dispatcher has already:
 
 - created this worktree on branch `agent/<n>` from `origin/main`, and made it your working directory;
-- labelled the issue `agent-working`.
+- labelled the issue `agent-working`. It also changes the labels after you finish, based on your `FACTORY_RESULT` line, so don't edit labels yourself.
 
 You finish in exactly one of three ways: **PR opened**, **needs info** or **stuck**. Your last line of output is then `FACTORY_RESULT: pr <url>`, `FACTORY_RESULT: needs-info` or `FACTORY_RESULT: stuck`.
 
@@ -24,11 +24,11 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go, and the full check once at the end.
 4. Call the Skill tool with `code-review`, reviewing against `origin/main`. Fix what it finds, then run the full check again.
 5. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, and put `Closes #<n>` in it. If the repo's docs describe screenshots for a PR, follow them.
-6. On the issue: remove `agent-working` and comment with the PR link. Print `FACTORY_RESULT: pr <url>`.
+6. Comment on the issue with the PR link. The dispatcher updates the labels. Print `FACTORY_RESULT: pr <url>`.
 
 ## Needs info
 
-Comment on the issue with numbered questions. Each question gives your recommended answer, so a reply of "yes" settles it. Swap `agent-working` for `needs-info`. Print `FACTORY_RESULT: needs-info`.
+Comment on the issue with numbered questions. Each question gives your recommended answer, so a reply of "yes" settles it. Print `FACTORY_RESULT: needs-info`.
 
 ## Stuck
 
@@ -38,7 +38,7 @@ You are stuck when:
 - the work needs something you can't reach, such as a service, a credential or a file;
 - or the change is growing well past what the ticket describes.
 
-Commit what you have and push `agent/<n>`. Comment on the issue with what you tried, the exact failing output (trimmed), and what you think a human should decide. Swap `agent-working` for `ready-for-human`. Print `FACTORY_RESULT: stuck`.
+Commit what you have and push `agent/<n>`. Comment on the issue with what you tried, the exact failing output (trimmed), and what you think a human should decide. Print `FACTORY_RESULT: stuck`.
 
 ## Tool economy
 

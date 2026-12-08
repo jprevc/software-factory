@@ -17,7 +17,7 @@ LOOP 4  weekly session audit ─► token-waste findings ─► issue on this re
 - `bin/factory-dispatch`: for each repo in `config/repos`, takes the oldest open `ready-for-agent` issue that has no blocking label. It claims it with `agent-working`, makes the worktree `<repo>-agent-<n>` on branch `agent/<n>`, and runs `claude -p` in it. Each run has a dollar cap and a timeout.
 - `config/headless-settings.json`: what a headless session may never do: merge, close issues, force-push or push to main, ask questions.
 
-Labels: `ready-for-agent` → `agent-working` → (PR | `needs-info` | `ready-for-human`). To retry after answering questions, put `ready-for-agent` back and remove `needs-info`.
+Labels: `ready-for-agent` → `agent-working` → PR (both labels removed) | `needs-info` | `ready-for-human`. The dispatcher, not the agent, changes labels, based on the run's `FACTORY_RESULT` line. To retry, put `ready-for-agent` back.
 
 ```sh
 bin/factory-dispatch --dry-run                       # what would run

@@ -75,12 +75,18 @@ run_issue() { # <repo path> <slug> <n>
   result=$(grep -o 'FACTORY_RESULT: [a-z-]*\( https://[^"\\ ]*\)\?' "$run.jsonl" | tail -1 || true)
   log "$slug#$n finished: exit $status, ${result:-no FACTORY_RESULT}"
 
-  # Whatever happened, never leave the issue claimed.
-  if gh issue view "$n" -R "$slug" --json labels --jq '[.labels[].name] | index("agent-working")' | grep -qv null; then
-    gh issue edit "$n" -R "$slug" --remove-label agent-working --add-label ready-for-human >/dev/null
-    gh issue comment "$n" -R "$slug" --body "🏭 The factory run ended without a result (exit $status). Log: \`$run.jsonl\` on $(hostname)." >/dev/null
-    log "$slug#$n handed to a human"
-  fi
+  # The dispatcher owns the labels after a run: the issue leaves the queue whatever happened.
+  local add=ready-for-human note=""
+  case $result in
+    "FACTORY_RESULT: pr "*) add="" ;;
+    "FACTORY_RESULT: needs-info") add=needs-info ;;
+    "FACTORY_RESULT: stuck") ;;
+    *) note="🏭 The factory run ended without a result (exit $status). Log: \`$run.jsonl\` on $(hostname)." ;;
+  esac
+  gh issue edit "$n" -R "$slug" --remove-label agent-working --remove-label ready-for-agent \
+    ${add:+--add-label "$add"} >/dev/null
+  [[ -n $note ]] && gh issue comment "$n" -R "$slug" --body "$note" >/dev/null
+  log "$slug#$n labels: -agent-working -ready-for-agent ${add:++$add}"
 }
 
 while read -r line; do
