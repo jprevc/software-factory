@@ -1,0 +1,160 @@
+# Loop 1 on GitHub Actions: when the repo owner's issue is labelled ready-for-agent, run
+# factory-implement on it on a disposable runner, with the owner's Claude subscription.
+#
+# Called from each app repo's .github/workflows/factory.yml (see templates/factory.yml).
+# The app repo provides:
+#   - secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`);
+#   - the Claude GitHub App installed, so the PR it opens starts the repo's CI;
+#   - optionally .github/factory-setup.sh: whatever the repo's checks need (a database, uv sync, ...).
+name: factory-implement
+
+on:
+  workflow_call:
+    inputs:
+      budget-usd:
+        description: "Cap on Claude Code's API-price estimate for one run (nothing is charged on a subscription)."
+        type: string
+        default: "15"
+      timeout-minutes:
+        type: number
+        default: 90
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  implement:
+    # Only the owner's own issues: on a public repo anyone can open one, and its text reaches the agent.
+    if: >-
+      github.event.label.name == 'ready-for-agent'
+      && github.event.issue.user.login == github.repository_owner
+      && !contains(github.event.issue.labels.*.name, 'agent-working')
+      && !contains(github.event.issue.labels.*.name, 'needs-info')
+      && !contains(github.event.issue.labels.*.name, 'needs-triage')
+      && !contains(github.event.issue.labels.*.name, 'ready-for-human')
+      && !contains(github.event.issue.labels.*.name, 'wontfix')
+      && !contains(github.event.issue.labels.*.name, 'wayfinder:map')
+      && !contains(github.event.issue.labels.*.name, 'wayfinder:prototype')
+      && !contains(github.event.issue.labels.*.name, 'wayfinder:grilling')
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: factory-${{ github.repository }}-${{ github.event.issue.number }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    env:
+      N: ${{ github.event.issue.number }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Claim the issue
+        run: |
+          gh issue edit "$N" --add-label agent-working
+          gh issue comment "$N" --body "🏭 The factory picked this up: $RUN_URL"
+
+      - name: Branch agent/<n>
+        run: |
+          if git ls-remote --exit-code --heads origin "agent/$N" >/dev/null; then
+            git switch -c "agent/$N" --track "origin/agent/$N"
+          else
+            git switch -c "agent/$N"
+          fi
+
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Repo setup
+        run: if [[ -x .github/factory-setup.sh ]]; then .github/factory-setup.sh; fi
+
+      - name: factory-implement
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
+          plugin_marketplaces: |
+            https://github.com/anthropics/claude-plugins-official.git
+            https://github.com/jprevc/software-factory.git
+          plugins: |
+            mattpocock-skills@claude-plugins-official
+            software-factory@software-factory
+          claude_args: >-
+            --max-budget-usd ${{ inputs.budget-usd }}
+            --allowedTools Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch
+          settings: |
+            {
+              "permissions": {
+                "deny": [
+                  "AskUserQuestion",
+                  "Bash(gh pr merge:*)",
+                  "Bash(gh issue close:*)",
+                  "Bash(gh repo delete:*)",
+                  "Bash(gh secret:*)",
+                  "Bash(git push --force:*)",
+                  "Bash(git push -f:*)",
+                  "Bash(git push --force-with-lease:*)",
+                  "Bash(git push origin main:*)",
+                  "Bash(git push origin HEAD:main:*)",
+                  "Bash(env)",
+                  "Bash(printenv:*)"
+                ]
+              }
+            }
+
+      # The factory, not the agent, moves the labels: the issue leaves the queue whatever happened.
+      - name: Labels from the result
+        if: always()
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          result=""
+          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*\( https://[^"\\ ]*\)\?' "$EXEC" | tail -1 || true)
+          fi
+          echo "result: ${result:-none}"
+          add=ready-for-human
+          case $result in
+            "FACTORY_RESULT: pr "*) add="" ;;
+            "FACTORY_RESULT: needs-info") add=needs-info ;;
+            "FACTORY_RESULT: stuck") ;;
+            *) gh issue comment "$N" --body "🏭 The factory run ended without a result: $RUN_URL" ;;
+          esac
+          gh issue edit "$N" --remove-label agent-working --remove-label ready-for-agent ${add:+--add-label "$add"}
+
+      # Numbers only, for the session audit (loop 4). The transcript itself is not uploaded:
+      # artifacts of a public repo are downloadable by anyone and, unlike logs, aren't secret-masked.
+      - name: Run metrics
+        if: always()
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          [[ -n ${EXEC:-} && -f $EXEC ]] || exit 0
+          jq --arg repo "$GITHUB_REPOSITORY" --arg issue "$N" --arg run "$RUN_URL" '
+            (map(select(.type == "result")) | last) as $r
+            | [.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")] as $tools
+            | [.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result") | (.content | tostring | length)] as $results
+            | {repo: $repo, issue: ($issue | tonumber), run: $run,
+               turns: $r.num_turns, duration_ms: $r.duration_ms, cost_estimate_usd: $r.total_cost_usd,
+               usage: $r.usage, subtype: $r.subtype,
+               tools: ($tools | group_by(.name) | map({key: .[0].name, value: length}) | from_entries),
+               skills: [$tools[] | select(.name == "Skill") | .input.skill],
+               tool_results_over_20k: ($results | map(select(. > 20000)) | length),
+               largest_tool_result: ($results | max)}' "$EXEC" > factory-metrics.json
+          cat factory-metrics.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: factory-metrics-${{ github.event.issue.number }}
+          path: factory-metrics.json
+          if-no-files-found: ignore
+          retention-days: 90

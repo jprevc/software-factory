@@ -4,10 +4,12 @@ description: "Implement one ready-for-agent ticket headlessly and open a PR. Sta
 disable-model-invocation: true
 ---
 
-You run with nobody watching. Nobody will answer a question, approve a plan or say "yes to all". The argument is one issue number. The dispatcher has already:
+You run with nobody watching, usually on a disposable GitHub Actions runner. Nobody will answer a question, approve a plan or say "yes to all". The argument is one issue number. Before you start:
 
-- created this worktree on branch `agent/<n>` from `origin/main`, and made it your working directory;
-- labelled the issue `agent-working`. It also changes the labels after you finish, based on your `FACTORY_RESULT` line, so don't edit labels yourself.
+- your working directory is a checkout of the repo on branch `agent/<n>`, made from `origin/main`;
+- the issue is labelled `agent-working`.
+
+After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
 
 You finish in exactly one of three ways: **PR opened**, **needs info** or **stuck**. Your last line of output is then `FACTORY_RESULT: pr <url>`, `FACTORY_RESULT: needs-info` or `FACTORY_RESULT: stuck`.
 
@@ -44,7 +46,7 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
 
 These sessions are audited for token use.
 
-- Your working directory is the worktree. Run commands in it directly, without `cd <path> &&`. For another directory use `git -C` or an absolute path.
+- Your working directory is the checkout. Run commands in it directly, without `cd <path> &&`. For another directory use `git -C` or an absolute path.
 - Before reading a screenshot, shrink it to at most 1280 px wide: `python3 -c "import sys;from PIL import Image as I;i=I.open(sys.argv[1]);i.thumbnail((1280,4000));i.save(sys.argv[2])" in.png out.png`. Read each image once.
 - Search with `grep -n`. Read line ranges with `sed -n 'a,bp'`. Don't `cat` a large file or full logs. Trim command output with `tail` or `grep`.
 - Run single test files while iterating. Run the full suite at step 3's end and after step 4's fixes, not in between.

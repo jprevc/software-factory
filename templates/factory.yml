@@ -1,0 +1,21 @@
+# Software factory, loop 1: label one of your own issues `ready-for-agent` and a PR comes back.
+# The shared workflow and the factory-implement skill live in jprevc/software-factory.
+# Needs: secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) and the Claude GitHub App
+# installed on this repo. Repo-specific setup for the checks: .github/factory-setup.sh.
+name: factory
+
+on:
+  issues:
+    types: [labeled]
+
+jobs:
+  implement:
+    if: github.event.label.name == 'ready-for-agent'
+    uses: jprevc/software-factory/.github/workflows/implement.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
