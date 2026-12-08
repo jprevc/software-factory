@@ -35,3 +35,7 @@ systemctl --user daemon-reload && systemctl --user enable --now software-factory
 ```
 
 The machine must be awake and logged in to `claude` and `gh`.
+
+### Billing
+
+Runs use whatever `claude` is logged in with: the Claude subscription (`claude auth status` → `authMethod: claude.ai`), not an API key. Keep `ANTHROPIC_API_KEY` out of the environment, or the runs bill the API instead. The `$` figures in logs and `FACTORY_BUDGET_USD` are Claude Code's API-price estimate of the tokens a run used. Nothing is charged; the cap only stops runaway runs. Factory runs count against the same subscription usage limits as interactive sessions.
