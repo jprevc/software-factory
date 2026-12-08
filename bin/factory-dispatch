@@ -59,7 +59,7 @@ run_issue() { # <repo path> <slug> <n>
     if git -C "$repo" show-ref -q "refs/heads/$branch"; then
       git -C "$repo" worktree add -q "$wt" "$branch"
     else
-      git -C "$repo" worktree add -q -b "$branch" "$wt" origin/main
+      git -C "$repo" worktree add -q -b "$branch" "$wt" "$(git -C "$repo" symbolic-ref --short refs/remotes/origin/HEAD)"
     fi
   fi
 

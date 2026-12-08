@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 You run with nobody watching, usually on a disposable GitHub Actions runner. Nobody will answer a question, approve a plan or say "yes to all". The argument is one issue number. Before you start:
 
-- your working directory is a checkout of the repo on branch `agent/<n>`, made from `origin/main`;
+- your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch (`main` or `master`; `git symbolic-ref refs/remotes/origin/HEAD` says which);
 - the issue is labelled `agent-working`.
 
 After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
@@ -15,7 +15,7 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 
 ## Hard limits
 
-- Never merge a PR, close an issue, push to `main` or force-push. The human merges.
+- Never merge a PR, close an issue, push to the default branch or force-push. The human merges.
 - Never call AskUserQuestion. A question goes on the issue (see **Needs info**).
 - Never put personal data from samples, statements, logs or the database into an issue, a PR, a commit message or a screenshot that leaves this machine.
 
@@ -24,7 +24,7 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 1. Read the issue as the repo's `CLAUDE.md` describes. Print its title.
 2. **Readiness gate.** The ticket is ready when you can name its acceptance criteria and none of its open decisions belong to the human: product behaviour, visual direction, a one-way door. If it isn't ready, go to **Needs info**. A decision the repo's docs already settle, such as test seams per `CLAUDE.md`, is yours: decide it and name it in the PR body.
 3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go, and the full check once at the end.
-4. Call the Skill tool with `code-review`, reviewing against `origin/main`. Fix what it finds, then run the full check again.
+4. Call the Skill tool with `code-review`, reviewing against the default branch on `origin`. Fix what it finds, then run the full check again.
 5. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, and put `Closes #<n>` in it. If the repo's docs describe screenshots for a PR, follow them.
 6. Comment on the issue with the PR link. The dispatcher updates the labels. Print `FACTORY_RESULT: pr <url>`.
 
