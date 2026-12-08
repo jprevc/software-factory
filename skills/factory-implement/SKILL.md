@@ -24,9 +24,10 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 1. Read the issue as the repo's `CLAUDE.md` describes. Print its title.
 2. **Readiness gate.** The ticket is ready when you can name its acceptance criteria and none of its open decisions belong to the human: product behaviour, visual direction, a one-way door. If it isn't ready, go to **Needs info**. A decision the repo's docs already settle, such as test seams per `CLAUDE.md`, is yours: decide it and name it in the PR body.
 3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go, and the full check once at the end.
-4. Call the Skill tool with `code-review`, reviewing against the default branch on `origin`. Fix what it finds, then run the full check again.
-5. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, and put `Closes #<n>` in it. If the repo's docs describe screenshots for a PR, follow them.
-6. Comment on the issue with the PR link. The dispatcher updates the labels. Print `FACTORY_RESULT: pr <url>`.
+4. Call the Skill tool with `code-review`, reviewing against the default branch on `origin`. Fix what it finds.
+5. **Green gate.** The repo's full check command has passed on your final commit, after the review fixes. A check you haven't run counts as failing. Put its passing summary line in the PR body's Evidence.
+6. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, and put `Closes #<n>` in it. If the repo's docs describe screenshots for a PR, follow them.
+7. Comment on the issue with the PR link. The dispatcher updates the labels. Print `FACTORY_RESULT: pr <url>`.
 
 ## Needs info
 
