@@ -1,0 +1,57 @@
+---
+name: setup-software-factory
+description: "Connect this repo to the software factory, so its ready-for-agent issues come back as PRs. Run once, after setup-matt-pocock-skills."
+disable-model-invocation: true
+---
+
+# Setup the software factory
+
+The factory's loop 1 runs on GitHub Actions. When the repo owner labels one of their own issues `ready-for-agent`, the shared workflow `jprevc/software-factory/.github/workflows/implement.yml` runs `factory-implement` on a disposable runner and opens a PR. This skill wires one repo to it:
+
+- `.github/workflows/factory.yml`: the caller, copied **verbatim** from `factory.yml` in this skill's directory;
+- `.github/factory-setup.sh`, only when the repo's checks need something the shared workflow doesn't already provide (it provides uv and Node 22);
+- a check command named in `CLAUDE.md`, because `factory-implement` runs the one it finds there;
+- the labels the factory moves issues through.
+
+Explore, present a draft, confirm with the user, then write. The user handles the subscription token. Never ask for the token, read it or pass it on.
+
+## 1. Explore
+
+Read; change nothing yet.
+
+- **Prerequisite.** `CLAUDE.md` (or `AGENTS.md`) has an `## Agent skills` section, and `docs/agents/issue-tracker.md` says GitHub. If either is missing, stop and tell the user to run `/setup-matt-pocock-skills` first.
+- **Label names.** `docs/agents/triage-labels.md` must map every role to its default name (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), because the shared workflow matches those exact strings. If the repo uses other names, stop and say so: the factory doesn't support renamed labels yet.
+- **Repo.** `gh repo view --json nameWithOwner,visibility,defaultBranchRef`. On a private repo, Actions minutes count against the owner's plan; mention it.
+- **Earlier setup.** If `.github/workflows/factory.yml` or `.github/factory-setup.sh` already exists, this run updates them. Diff them against what you would write.
+- **What the checks need.** Read every workflow in `.github/workflows/`, plus the check command or script the repo's `CLAUDE.md` and README name. List the job's services (databases, queues), language setup beyond uv and Node 22, dependency installs, and browsers for screenshot or e2e scripts. If the repo already has a local way to start a service, such as a `compose.test.yaml`, use it rather than copying the CI service block.
+- **Check command.** Does `CLAUDE.md` name the command or commands that run the repo's checks, plus a fast one for iterating? Note what is missing.
+- **Labels.** `gh label list --limit 200`: which of the five triage labels and `agent-working` already exist.
+- **Secret.** `gh secret list`: is `CLAUDE_CODE_OAUTH_TOKEN` set?
+
+## 2. Draft and confirm
+
+Show the user, in one message:
+
+- the findings: prerequisite met, labels present and missing, secret present or missing;
+- `.github/factory-setup.sh` in full, or "not needed". It is bash with `set -euo pipefail`, starts each service and waits until it is ready (`pg_isready`, a health endpoint), and installs dependencies and browsers;
+- the `### Checks` section for `CLAUDE.md`, if a check command is missing. It names what CI runs and a faster single-file command for iterating, taken from the workflows you read.
+
+Let them edit before you write.
+
+## 3. Write
+
+1. `git fetch`, then create branch `software-factory` from the default branch on `origin`, in a worktree if the repo's `CLAUDE.md` says to work in worktrees.
+2. Copy `factory.yml` from this skill's directory to `.github/workflows/factory.yml`, verbatim. Write `.github/factory-setup.sh` if agreed, and make it executable. Add the `CLAUDE.md` section if agreed.
+3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this".
+4. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from step 4 below.
+
+## 4. Hand over
+
+End with this checklist. Mark each item ✅ if exploration showed it is done, or ⬜ if it is still to do:
+
+- ⬜/✅ **Token.** The user runs `! claude setup-token` and then `! gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`, pasting the token at the `gh` prompt. A token already stored in another repo can't be read back, so each repo gets it pasted once.
+- ⬜ **Claude GitHub App.** Installed on this repo at https://github.com/apps/claude. Without it, the factory's PRs are opened with the workflow's own token, and GitHub doesn't start CI for them. You can't check this from here, so leave it ⬜ and say so.
+- ⬜ **Merge the PR.** Give its URL.
+- ⬜ **First run.** The user labels a small issue they opened themselves `ready-for-agent`. The run's link appears as a comment on the issue.
+
+The skill is done when the PR is open, every label exists, and the checklist is printed.

@@ -1,7 +1,7 @@
 # Loop 1 on GitHub Actions: when the repo owner's issue is labelled ready-for-agent, run
 # factory-implement on it on a disposable runner, with the owner's Claude subscription.
 #
-# Called from each app repo's .github/workflows/factory.yml (see templates/factory.yml).
+# Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml).
 # The app repo provides:
 #   - secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`);
 #   - the Claude GitHub App installed, so the PR it opens starts the repo's CI;

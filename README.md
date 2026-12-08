@@ -24,7 +24,7 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
   - uploads `factory-metrics-<n>` (numbers only, for loop 4).
   
   What a run may never do (merge, close issues, push to main, read the environment, ask questions) is in its `settings` deny list.
-- `templates/factory.yml`: the caller each app repo copies to `.github/workflows/factory.yml`.
+- `skills/setup-software-factory`: wires an app repo to the factory (below).
 
 Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, remove `needs-info`/`ready-for-human` first, then add `ready-for-agent` again.
 
@@ -32,10 +32,16 @@ Only issues opened by the repo owner run, because on a public repo anyone can op
 
 ### Adding an app repo
 
-1. Copy `templates/factory.yml` to `.github/workflows/factory.yml`. If its checks need anything beyond uv and Node 22, add an executable `.github/factory-setup.sh`.
-2. Make sure its `CLAUDE.md` names its check command: the skill runs it.
-3. Run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`. The token is your subscription's, so runs use the subscription, not the API.
-4. Install the Claude GitHub App on the repo (https://github.com/apps/claude). Without it, the PR is opened with the workflow's own token, and GitHub doesn't start CI for it.
+Install the plugin once (`claude plugin marketplace add jprevc/software-factory`, then `claude plugin install software-factory@software-factory`). Then, in the app repo, after `/setup-matt-pocock-skills`, run:
+
+```
+/software-factory:setup-software-factory
+```
+
+It reads the repo's CI and checks, then drafts `.github/workflows/factory.yml` (a copy of `skills/setup-software-factory/factory.yml`), a `.github/factory-setup.sh` if the checks need one, and a check command in `CLAUDE.md`. After you confirm, it creates the labels, opens a PR and lists what's left for you:
+- the `CLAUDE_CODE_OAUTH_TOKEN` secret, from `claude setup-token`. This is your subscription's token, so runs use the subscription, not the API;
+- the Claude GitHub App on the repo (https://github.com/apps/claude), so the factory's PRs start CI;
+- merging the PR.
 
 ### Running locally
 
