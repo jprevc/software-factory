@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 You run with nobody watching, usually on a disposable GitHub Actions runner. Nobody will answer a question, approve a plan or say "yes to all". The argument is one issue number. Before you start:
 
-- your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch (`main` or `master`; `git symbolic-ref refs/remotes/origin/HEAD` says which);
+- your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch (`main` or `master`; `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` says which);
 - the issue is labelled `agent-working`.
 
 After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
