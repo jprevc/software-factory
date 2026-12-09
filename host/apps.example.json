@@ -1,0 +1,29 @@
+{
+  "glitchtip": {
+    "url": "http://localhost:8700",
+    "public_url": "http://bosgame:8700",
+    "org": "home"
+  },
+  "apps": [
+    {
+      "name": "pursegraph",
+      "repo": "jprevc/pursegraph",
+      "glitchtip_project": "pursegraph",
+      "containers": ["pursegraph-web-1", "pursegraph-postgres-1"],
+      "health_url": "http://localhost:8300/login/",
+      "checkout": "~/Documents/git/pursegraph",
+      "branch": "main",
+      "deploy": "~/.local/bin/deploy-pursegraph"
+    },
+    {
+      "name": "listing-watch",
+      "repo": "jprevc/listing-watch",
+      "glitchtip_project": "listing-watch",
+      "containers": ["listing-watch"],
+      "health_url": "http://localhost:8200/",
+      "checkout": "~/Documents/git/listing-watch",
+      "branch": "master",
+      "deploy": "~/.local/bin/deploy-listing-watch"
+    }
+  ]
+}

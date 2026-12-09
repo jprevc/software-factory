@@ -1,0 +1,9 @@
+[Unit]
+Description=Run factory-autodeploy every 5 minutes
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

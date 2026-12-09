@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# factory-autodeploy: deploy each app once its default branch has moved and CI passed on that commit.
+# Run by a systemd timer every 5 min. Pull-based: the host needs no inbound access from GitHub.
+#
+#   factory-autodeploy [--dry-run]
+#
+# For each app in ~/.config/factory-relay/apps.json with a "deploy" command:
+#   - fetch the checkout; nothing to do if origin/<branch> is the commit last deployed or last failed;
+#   - every check run on that commit must have finished as success, neutral or skipped (waits otherwise);
+#   - run the app's deploy command under the deploy lock (factory-relay skips container checks meanwhile);
+#   - ntfy the result. A failed commit is not retried: the next merge is.
+# Pause one app: touch ~/.config/factory-relay/autodeploy-paused-<name>; all: autodeploy-paused.
+set -uo pipefail
+
+CFG=$HOME/.config/factory-relay
+STATE_DIR=$HOME/.local/state/factory-relay
+NTFY=$HOME/.local/bin/notify-ntfy.sh
+DRY=${1:-}
+mkdir -p "$STATE_DIR"
+[[ -e $CFG/autodeploy-paused ]] && { echo "paused"; exit 0; }
+TOKEN=$(<"$CFG/github-token")
+
+say() { printf '%s\n' "$*"; }
+notify() { say "ntfy [$3] $1: $2"; [[ $DRY == --dry-run ]] || "$NTFY" "$1" "$2" "$3"; }
+
+# ci_state <owner/repo> <sha>: prints green, pending or red.
+ci_state() {
+  curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$1/commits/$2/check-runs?per_page=100" |
+  jq -r '.check_runs as $r
+    | if ($r | length) == 0 then "pending"
+      elif any($r[]; .status != "completed") then "pending"
+      elif all($r[]; .conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped") then "green"
+      else "red" end'
+}
+
+status=0
+while IFS=$'\t' read -r name repo checkout branch deploy; do
+  [[ -e $CFG/autodeploy-paused-$name ]] && { say "$name: paused"; continue; }
+  checkout=${checkout/#\~/$HOME}; deploy=${deploy/#\~/$HOME}
+  sf=$STATE_DIR/deploy-$name.json
+  if ! git -C "$checkout" fetch -q origin "$branch"; then
+    say "$name: fetch failed"; status=1; continue
+  fi
+  target=$(git -C "$checkout" rev-parse "origin/$branch")
+  [[ -f $sf ]] || echo "{\"deployed\":\"$(git -C "$checkout" rev-parse HEAD)\"}" >"$sf"
+  deployed=$(jq -r '.deployed // ""' "$sf"); failed=$(jq -r '.failed // ""' "$sf")
+  [[ $target == "$deployed" || $target == "$failed" ]] && continue
+
+  short=${target:0:7}
+  subject=$(git -C "$checkout" log -1 --format=%s "$target")
+  ci=$(ci_state "$repo" "$target") || { say "$name: CI status lookup failed"; status=1; continue; }
+  case $ci in
+    pending) say "$name: $short waits for CI"; continue ;;
+    red)
+      notify "$name: not deploying $short" "CI failed on $branch: $subject" high
+      [[ $DRY == --dry-run ]] || jq --arg s "$target" '.failed = $s' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"
+      continue ;;
+  esac
+
+  say "$name: deploying $short ($subject)"
+  [[ $DRY == --dry-run ]] && continue
+  if out=$(flock "$STATE_DIR/deploy.lock" "$deploy" 2>&1); then
+    say "$out"
+    jq --arg s "$target" '.deployed = $s | del(.failed)' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"
+    notify "$name deployed $short" "$subject" default
+  else
+    say "$out"
+    jq --arg s "$target" '.failed = $s' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"
+    notify "$name: deploy of $short failed" "$(tail -n 3 <<<"$out")" urgent
+    status=1
+  fi
+done < <(jq -r '.apps[] | select(.deploy) | [.name, .repo, .checkout, .branch, .deploy] | @tsv' "$CFG/apps.json")
+exit $status

@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""factory-relay: loop 2's eyes on the production host.
+
+Each run (a systemd timer, every 5 min):
+  - files a scrubbed `incident` issue for each new unresolved error in GlitchTip, and for each
+    container that restarted or was OOM-killed (the factory's triage workflow takes it from there);
+  - files a regression issue when an incident whose issue was closed comes back;
+  - marks a GlitchTip issue resolved once its GitHub issue is closed, so a recurrence shows again;
+  - sends ntfy when an app stops answering HTTP or a container stops, and when it recovers.
+
+Issues are public: they carry exception types, scrubbed messages and in-app frames only, never
+variables, breadcrumbs, request data or logs.
+
+  factory-relay [--dry-run]     --dry-run prints what it would file and changes nothing
+
+Config: ~/.config/factory-relay/apps.json (see apps.example.json in the factory repo), with the
+tokens beside it in github-token and glitchtip-token (mode 600).
+"""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config/factory-relay"
+STATE_DIR = Path.home() / ".local/state/factory-relay"
+STATE_FILE = STATE_DIR / "relay.json"
+DEPLOY_LOCK = STATE_DIR / "deploy.lock"
+NTFY = Path.home() / ".local/bin/notify-ntfy.sh"
+
+MAX_NEW_PER_RUN = 2          # per app
+MAX_NEW_PER_DAY = 6          # all apps together
+REGRESSION_GRACE = timedelta(hours=2)   # merge -> CI -> deploy can take this long
+FILED_LEVELS = {"error", "fatal"}
+DRY = "--dry-run" in sys.argv
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def http(method, url, token, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/json")
+    if data:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+    return json.loads(raw) if raw else None
+
+
+def ntfy(title, msg, prio="default"):
+    log(f"ntfy [{prio}] {title}: {msg}")
+    if not DRY and NTFY.exists():
+        subprocess.run([str(NTFY), title, msg, prio], check=False)
+
+
+def parse_time(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+# ---------------------------------------------------------------- scrubbing
+
+def scrub(text, limit=300):
+    """Leave the shape of a message, not its data."""
+    if not text:
+        return ""
+    t = str(text)
+    t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "<email>", t)
+    t = re.sub(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]*", r"\1?<query>", t)
+    t = re.sub(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}\b", "<iban>", t)
+    t = re.sub(r"\d[\d.,' ]{4,}\d", "<number>", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:limit] + ("…" if len(t) > limit else "")
+
+
+def frames_of(exc):
+    frames = ((exc.get("stacktrace") or {}).get("frames")) or []
+    in_app = [f for f in frames if f.get("inApp", f.get("in_app"))]
+    out = []
+    for f in (in_app or frames)[-8:]:
+        line = f.get("lineNo", f.get("lineno"))
+        out.append(f"- `{f.get('filename') or f.get('module')}:{line}` in `{f.get('function')}`")
+    return out
+
+
+def digest(app, gt, issue, event):
+    """Markdown body for a GlitchTip issue: types, scrubbed messages, frames. Nothing else."""
+    tags = {t["key"]: t["value"] for t in event.get("tags", [])}
+    lines = [
+        f"Production error in **{app['name']}**, filed by the factory relay.",
+        "",
+        f"- GlitchTip: {issue.get('shortId')} (`{gt['url']}/{gt['org']}/issues/{issue['id']}`, LAN only)",
+        f"- Level: {issue.get('level')} · events: {issue.get('count')} · "
+        f"first seen {issue.get('firstSeen', '')[:16]}Z · last seen {issue.get('lastSeen', '')[:16]}Z",
+        f"- Release: `{tags.get('release', 'unknown')}` · environment: {tags.get('environment', 'unknown')}",
+    ]
+    excs = []
+    for e in event.get("entries", []):
+        if e.get("type") == "exception":
+            excs = (e.get("data") or {}).get("values") or []
+    if excs:
+        lines += ["", "### Exception (outermost first)"]
+        for exc in excs:
+            lines += ["", f"`{exc.get('type')}`: {scrub(exc.get('value')) or '(no message)'}", ""]
+            lines += frames_of(exc) or ["- (no frames)"]
+    else:
+        lines += ["", "### Message", "", scrub(event.get("message") or issue.get("title"))]
+    lines += [
+        "",
+        "Variables, breadcrumbs, request data and logs are left out: they can hold personal data. "
+        "The full event is in GlitchTip on the LAN.",
+        "",
+        f"<!-- factory-relay glitchtip={issue['id']} -->",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- github
+
+class GitHub:
+    def __init__(self, token):
+        self.token = token
+
+    def issue(self, repo, n):
+        return http("GET", f"https://api.github.com/repos/{repo}/issues/{n}", self.token)
+
+    def create(self, repo, title, body, labels):
+        if DRY:
+            log(f"--- would file on {repo}: {title}\n{body}\n---")
+            return {"number": 0, "html_url": "(dry run)"}
+        return http("POST", f"https://api.github.com/repos/{repo}/issues", self.token,
+                    {"title": title, "body": body, "labels": labels})
+
+
+class Budget:
+    def __init__(self, state):
+        today = date.today().isoformat()
+        if state.get("filed_day") != today:
+            state["filed_day"], state["filed_count"] = today, 0
+        self.state = state
+        self.run = {}
+
+    def take(self, app):
+        if self.run.get(app, 0) >= MAX_NEW_PER_RUN or self.state["filed_count"] >= MAX_NEW_PER_DAY:
+            return False
+        self.run[app] = self.run.get(app, 0) + 1
+        self.state["filed_count"] += 1
+        return True
+
+
+# ---------------------------------------------------------------- glitchtip
+
+def check_glitchtip(cfg, app, gh, state, budget, gt_token):
+    gt = cfg["glitchtip"]
+    base = gt["url"].rstrip("/")
+    tracked = state.setdefault("glitchtip", {})
+    issues = http("GET", f"{base}/api/0/projects/{gt['org']}/{app['glitchtip_project']}/issues/"
+                  "?query=is:unresolved&limit=100", gt_token)
+    for iss in issues:
+        if iss.get("level") not in FILED_LEVELS:
+            continue
+        key = f"{app['name']}:{iss['id']}"
+        rec = tracked.get(key)
+        regression_of = None
+        if rec:
+            if not rec.get("closed_at"):
+                continue
+            if parse_time(iss["lastSeen"]) < parse_time(rec["closed_at"]) + REGRESSION_GRACE:
+                continue
+            regression_of = rec["issue"]
+        if not budget.take(app["name"]):
+            log(f"{key}: over the filing budget, next run")
+            continue
+        event = http("GET", f"{base}/api/0/issues/{iss['id']}/events/latest/", gt_token)
+        body = digest(app, {**gt, "url": gt.get("public_url", base)}, iss, event)
+        title = scrub(iss.get("title"), 100)
+        if regression_of:
+            body = f"Regression: #{regression_of} was closed, and this error came back.\n\n" + body
+            title = f"Regression: {title}"
+        created = gh.create(app["repo"], title, body, ["incident"])
+        log(f"{key}: filed {created['html_url']}")
+        if not DRY:
+            tracked[key] = {"issue": created["number"], "filed_at": datetime.now(timezone.utc).isoformat()}
+
+
+def sync_closed(cfg, app, gh, state, gt_token):
+    """A closed GitHub issue resolves its GlitchTip issue, so a recurrence shows up as unresolved."""
+    base = cfg["glitchtip"]["url"].rstrip("/")
+    for key, rec in state.get("glitchtip", {}).items():
+        if not key.startswith(app["name"] + ":") or rec.get("closed_at"):
+            continue
+        gh_issue = gh.issue(app["repo"], rec["issue"])
+        if gh_issue["state"] != "closed":
+            continue
+        gt_id = key.split(":", 1)[1]
+        log(f"{key}: #{rec['issue']} closed, resolving in GlitchTip")
+        if not DRY:
+            http("PUT", f"{base}/api/0/issues/{gt_id}/", gt_token, {"status": "resolved"})
+            rec["closed_at"] = gh_issue["closed_at"]
+
+
+# ---------------------------------------------------------------- containers and http
+
+def inspect(name):
+    r = subprocess.run(["docker", "inspect", name], capture_output=True, text=True)
+    return json.loads(r.stdout)[0] if r.returncode == 0 else None
+
+
+def check_runtime(app, gh, state, budget):
+    seen = state.setdefault("containers", {})
+    for name in app.get("containers", []):
+        c = inspect(name)
+        prev = seen.get(name)
+        if not c:
+            if not prev or prev.get("running", True):
+                ntfy(f"{app['name']}: container {name} is gone", "docker inspect finds no such container", "high")
+            seen[name] = {"running": False}
+            continue
+        st = c["State"]
+        running = st["Status"] == "running"
+        health = (st.get("Health") or {}).get("Status")
+        now = {"id": c["Id"], "started": st["StartedAt"], "restarts": c["RestartCount"],
+               "running": running, "health": health}
+        if prev and prev.get("id") == c["Id"] and prev.get("started") != st["StartedAt"]:
+            # Same container, started again: a crash or an OOM kill, not a deploy (deploys make a new one).
+            reason = "OOM-killed" if st.get("OOMKilled") else f"exited with code {st.get('ExitCode')}"
+            mem = c["HostConfig"].get("Memory") or 0
+            body = "\n".join([
+                f"Container `{name}` of **{app['name']}** restarted on the production host: it {reason}.",
+                "",
+                f"- Restarts of this container so far: {c['RestartCount']}",
+                f"- Memory limit: {f'{mem // 2**20} MiB' if mem else 'none'}",
+                f"- Started again at {st['StartedAt'][:19]}Z",
+                "",
+                "Logs stay on the host (`docker logs " + name + "`): they can hold personal data. "
+                "If the crash raised an exception, GlitchTip has it too.",
+                "",
+                f"<!-- factory-relay container={name} -->",
+            ])
+            if budget.take(app["name"]):
+                created = gh.create(app["repo"], f"{name} restarted: {reason}", body, ["incident"])
+                log(f"{name}: filed {created['html_url']}")
+        if prev and prev.get("running", True) != running:
+            if running:
+                ntfy(f"{app['name']}: {name} is running again", st["StartedAt"][:19])
+            else:
+                ntfy(f"{app['name']}: {name} stopped", f"status {st['Status']}, exit {st.get('ExitCode')}", "high")
+        if prev and health == "unhealthy" and prev.get("health") != "unhealthy":
+            ntfy(f"{app['name']}: {name} is unhealthy", "docker healthcheck failing", "high")
+        seen[name] = now
+
+    url = app.get("health_url")
+    if url:
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=15):
+                ok = True
+        except urllib.error.HTTPError as e:
+            ok = e.code < 500
+        except Exception:
+            ok = False
+        h = state.setdefault("http", {}).setdefault(app["name"], {"down_runs": 0, "alerted": False})
+        h["down_runs"] = 0 if ok else h["down_runs"] + 1
+        if h["down_runs"] >= 2 and not h["alerted"]:
+            ntfy(f"{app['name']} is down", f"{url} has not answered for two checks", "urgent")
+            h["alerted"] = True
+        elif ok and h["alerted"]:
+            ntfy(f"{app['name']} is back up", url)
+            h["alerted"] = False
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
+    gh = GitHub((CONFIG_DIR / "github-token").read_text().strip())
+    gt_token = (CONFIG_DIR / "glitchtip-token").read_text().strip()
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    budget = Budget(state)
+
+    # While a deploy runs, containers are swapped on purpose: skip the runtime checks.
+    lock = open(DEPLOY_LOCK, "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        deploying = False
+    except BlockingIOError:
+        deploying = True
+
+    failed = False
+    for app in cfg["apps"]:
+        for step in (lambda: sync_closed(cfg, app, gh, state, gt_token),
+                     lambda: check_glitchtip(cfg, app, gh, state, budget, gt_token),
+                     lambda: None if deploying else check_runtime(app, gh, state, budget)):
+            try:
+                step()
+            except Exception as e:  # one app's outage must not stop the others
+                failed = True
+                log(f"{app['name']}: {type(e).__name__}: {e}")
+    if not DRY:
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=1))
+        tmp.replace(STATE_FILE)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

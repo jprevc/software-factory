@@ -1,0 +1,8 @@
+[Unit]
+Description=Factory autodeploy: deploy apps whose default branch passed CI
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-autodeploy
+TimeoutStartSec=30min

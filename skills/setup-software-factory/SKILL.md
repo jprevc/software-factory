@@ -25,7 +25,7 @@ Read; change nothing yet.
 - **Earlier setup.** If `.github/workflows/factory.yml` or `.github/factory-setup.sh` already exists, this run updates them. Diff them against what you would write.
 - **What the checks need.** Read every workflow in `.github/workflows/`, plus the check command or script the repo's `CLAUDE.md` and README name. List the job's services (databases, queues), language setup beyond uv and Node 22, dependency installs, and browsers for screenshot or e2e scripts. If the repo already has a local way to start a service, such as a `compose.test.yaml`, use it rather than copying the CI service block.
 - **Check command.** Does `CLAUDE.md` name the command or commands that run the repo's checks, plus a fast one for iterating? Note what is missing.
-- **Labels.** `gh label list --limit 200`: which of the five triage labels and `agent-working` already exist.
+- **Labels.** `gh label list --limit 200`: which of the five triage labels, `agent-working` and `incident` already exist.
 - **Secret.** `gh secret list`: is `CLAUDE_CODE_OAUTH_TOKEN` set?
 
 ## 2. Draft and confirm
@@ -42,7 +42,7 @@ Let them edit before you write.
 
 1. `git fetch`, then create branch `software-factory` from the default branch on `origin`, in a worktree if the repo's `CLAUDE.md` says to work in worktrees.
 2. Copy `factory.yml` from this skill's directory to `.github/workflows/factory.yml`, verbatim. Write `.github/factory-setup.sh` if agreed, and make it executable. Add the `CLAUDE.md` section if agreed.
-3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this".
+3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this". For `incident`, use color `B60205` and the description "Production error filed by the factory relay".
 4. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from step 4 below.
 
 ## 4. Hand over

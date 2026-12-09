@@ -8,6 +8,7 @@ You run with nobody watching, usually on a disposable GitHub Actions runner. Nob
 
 - your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch (`main` or `master`; `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` says which);
 - the issue is labelled `agent-working`.
+- if the issue is an `incident`, `factory-triage` already reproduced it: its comment on the issue is your ticket, and the red test it committed on `agent/<n>` is your first acceptance criterion.
 
 After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
 

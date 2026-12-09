@@ -1,0 +1,8 @@
+[Unit]
+Description=Factory relay: production errors and restarts to incident issues
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-relay
+TimeoutStartSec=5min

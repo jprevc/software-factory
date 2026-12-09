@@ -1,5 +1,6 @@
 # Loop 1 on GitHub Actions: when the repo owner's issue is labelled ready-for-agent, run
 # factory-implement on it on a disposable runner, with the owner's Claude subscription.
+# triage.yml also calls it, with issue-number, for an incident it reproduced (loop 2).
 #
 # Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml).
 # The app repo provides:
@@ -11,6 +12,10 @@ name: factory-implement
 on:
   workflow_call:
     inputs:
+      issue-number:
+        description: "Set by triage.yml, which has already vetted the issue. Unset: the labeled event's issue."
+        type: number
+        default: 0
       budget-usd:
         description: "Cap on Claude Code's API-price estimate for one run (nothing is charged on a subscription)."
         type: string
@@ -26,7 +31,8 @@ jobs:
   implement:
     # Only the owner's own issues: on a public repo anyone can open one, and its text reaches the agent.
     if: >-
-      github.event.label.name == 'ready-for-agent'
+      inputs.issue-number > 0
+      || github.event.label.name == 'ready-for-agent'
       && github.event.issue.user.login == github.repository_owner
       && !contains(github.event.issue.labels.*.name, 'agent-working')
       && !contains(github.event.issue.labels.*.name, 'needs-info')
@@ -39,14 +45,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: factory-${{ github.repository }}-${{ github.event.issue.number }}
+      group: factory-${{ github.repository }}-${{ inputs.issue-number || github.event.issue.number }}
     permissions:
       contents: write
       issues: write
       pull-requests: write
       id-token: write
     env:
-      N: ${{ github.event.issue.number }}
+      N: ${{ inputs.issue-number || github.event.issue.number }}
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -80,7 +86,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
+          prompt: /software-factory:factory-implement ${{ inputs.issue-number || github.event.issue.number }}
           plugin_marketplaces: |
             https://github.com/anthropics/claude-plugins-official.git
             https://github.com/jprevc/software-factory.git
@@ -132,31 +138,9 @@ jobs:
           esac
           gh issue edit "$N" --remove-label agent-working --remove-label ready-for-agent ${add:+--add-label "$add"}
 
-      # Numbers only, for the session audit (loop 4). The transcript itself is not uploaded:
-      # artifacts of a public repo are downloadable by anyone and, unlike logs, aren't secret-masked.
-      - name: Run metrics
-        if: always()
-        env:
-          EXEC: ${{ steps.claude.outputs.execution_file }}
-        run: |
-          [[ -n ${EXEC:-} && -f $EXEC ]] || exit 0
-          jq --arg repo "$GITHUB_REPOSITORY" --arg issue "$N" --arg run "$RUN_URL" '
-            (map(select(.type == "result")) | last) as $r
-            | [.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")] as $tools
-            | [.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result") | (.content | tostring | length)] as $results
-            | {repo: $repo, issue: ($issue | tonumber), run: $run,
-               turns: $r.num_turns, duration_ms: $r.duration_ms, cost_estimate_usd: $r.total_cost_usd,
-               usage: $r.usage, subtype: $r.subtype,
-               tools: ($tools | group_by(.name) | map({key: .[0].name, value: length}) | from_entries),
-               skills: [$tools[] | select(.name == "Skill") | .input.skill],
-               tool_results_over_20k: ($results | map(select(. > 20000)) | length),
-               largest_tool_result: ($results | max)}' "$EXEC" > factory-metrics.json
-          cat factory-metrics.json
-
-      - uses: actions/upload-artifact@v4
+      - uses: jprevc/software-factory/.github/actions/run-metrics@main
         if: always()
         with:
-          name: factory-metrics-${{ github.event.issue.number }}
-          path: factory-metrics.json
-          if-no-files-found: ignore
-          retention-days: 90
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          issue: ${{ env.N }}
+          kind: implement
