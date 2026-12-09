@@ -51,8 +51,12 @@ def http(method, url, token, body=None):
     req.add_header("Accept", "application/json")
     if data:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=30) as r:
-        raw = r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read()[:300].decode(errors="replace")
+        raise RuntimeError(f"{method} {url.split('?')[0]}: HTTP {e.code} {detail}") from None
     return json.loads(raw) if raw else None
 
 
