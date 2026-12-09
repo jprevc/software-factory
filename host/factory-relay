@@ -152,12 +152,13 @@ class Budget:
         self.state = state
         self.run = {}
 
-    def take(self, app):
-        if self.run.get(app, 0) >= MAX_NEW_PER_RUN or self.state["filed_count"] >= MAX_NEW_PER_DAY:
-            return False
+    def allows(self, app):
+        return self.run.get(app, 0) < MAX_NEW_PER_RUN and self.state["filed_count"] < MAX_NEW_PER_DAY
+
+    def spend(self, app):
+        """Counts an issue once it is filed, so a failed attempt costs nothing."""
         self.run[app] = self.run.get(app, 0) + 1
         self.state["filed_count"] += 1
-        return True
 
 
 # ---------------------------------------------------------------- glitchtip
@@ -180,7 +181,7 @@ def check_glitchtip(cfg, app, gh, state, budget, gt_token):
             if parse_time(iss["lastSeen"]) < parse_time(rec["closed_at"]) + REGRESSION_GRACE:
                 continue
             regression_of = rec["issue"]
-        if not budget.take(app["name"]):
+        if not budget.allows(app["name"]):
             log(f"{key}: over the filing budget, next run")
             continue
         event = http("GET", f"{base}/api/0/issues/{iss['id']}/events/latest/", gt_token)
@@ -190,6 +191,7 @@ def check_glitchtip(cfg, app, gh, state, budget, gt_token):
             body = f"Regression: #{regression_of} was closed, and this error came back.\n\n" + body
             title = f"Regression: {title}"
         created = gh.create(app["repo"], title, body, ["incident"])
+        budget.spend(app["name"])
         log(f"{key}: filed {created['html_url']}")
         if not DRY:
             tracked[key] = {"issue": created["number"], "filed_at": datetime.now(timezone.utc).isoformat()}
@@ -249,8 +251,9 @@ def check_runtime(app, gh, state, budget):
                 "",
                 f"<!-- factory-relay container={name} -->",
             ])
-            if budget.take(app["name"]):
+            if budget.allows(app["name"]):
                 created = gh.create(app["repo"], f"{name} restarted: {reason}", body, ["incident"])
+                budget.spend(app["name"])
                 log(f"{name}: filed {created['html_url']}")
         if prev and prev.get("running", True) != running:
             if running:
