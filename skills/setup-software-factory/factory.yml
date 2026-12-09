@@ -1,7 +1,6 @@
-# Software factory. Loop 1: label one of your own issues `ready-for-agent` and a PR comes back.
-# Loop 2: the factory relay on the production host files `incident` issues; triage reproduces
-# them and hands the reproduced ones to implement. The shared workflows and skills live in
-# jprevc/software-factory.
+# Software factory, loop 1: label one of your own issues `ready-for-agent` and a PR comes back.
+# The shared workflow and the factory-implement skill live in jprevc/software-factory.
+# (Loop 2's incidents live on the private factory board, not here.)
 # Needs: secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) and the Claude GitHub App
 # installed on this repo. Repo-specific setup for the checks: .github/factory-setup.sh.
 name: factory
@@ -14,16 +13,6 @@ jobs:
   implement:
     if: github.event.label.name == 'ready-for-agent'
     uses: jprevc/software-factory/.github/workflows/implement.yml@main
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
-  triage:
-    if: github.event.label.name == 'incident'
-    uses: jprevc/software-factory/.github/workflows/triage.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
     permissions:

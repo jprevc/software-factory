@@ -1,0 +1,57 @@
+# After a board run: push the agent's commits to the app repo, open the PR if it wrote one,
+# and post its comment on the board issue. The app token is used here only, never by the agent.
+name: factory board publish
+description: Publish a board agent run's commits, PR and comment.
+inputs:
+  app-repo:
+    required: true
+  app-token:
+    required: true
+  branch:
+    required: true
+  start-sha:
+    description: HEAD before the agent ran; nothing is pushed if HEAD hasn't moved.
+    required: true
+  issue:
+    description: The board issue number.
+    required: true
+outputs:
+  pushed:
+    value: ${{ steps.publish.outputs.pushed }}
+  pr-url:
+    value: ${{ steps.publish.outputs.pr_url }}
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        APP_REPO: ${{ inputs.app-repo }}
+        APP_TOKEN: ${{ inputs.app-token }}
+        BRANCH: ${{ inputs.branch }}
+        START: ${{ inputs.start-sha }}
+        N: ${{ inputs.issue }}
+      run: |
+        pushed=false pr_url=""
+        if [[ $(git rev-parse HEAD) != "$START" ]]; then
+          git push -q "https://x-access-token:${APP_TOKEN}@github.com/${APP_REPO}.git" "HEAD:refs/heads/$BRANCH"
+          pushed=true
+        fi
+        if [[ $pushed == true && -s $FACTORY_BOARD/pr-title.txt && -s $FACTORY_BOARD/pr-body.md ]]; then
+          printf '\n\nCloses %s#%s\n' "$GITHUB_REPOSITORY" "$N" >> "$FACTORY_BOARD/pr-body.md"
+          base=$(GH_TOKEN=$APP_TOKEN gh repo view "$APP_REPO" --json defaultBranchRef -q .defaultBranchRef.name)
+          pr_url=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$APP_REPO" --head "$BRANCH" --state open --json url -q '.[0].url')
+          if [[ -z $pr_url ]]; then
+            pr_url=$(GH_TOKEN=$APP_TOKEN gh pr create -R "$APP_REPO" --head "$BRANCH" --base "$base" \
+              --title "$(head -1 "$FACTORY_BOARD/pr-title.txt")" --body-file "$FACTORY_BOARD/pr-body.md")
+          fi
+        fi
+        if [[ -s $FACTORY_BOARD/comment.md ]]; then
+          [[ -n $pr_url ]] && printf '\n\nPR: %s\n' "$pr_url" >> "$FACTORY_BOARD/comment.md"
+          gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body-file "$FACTORY_BOARD/comment.md"
+        elif [[ -n $pr_url ]]; then
+          gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 PR: $pr_url"
+        fi
+        rm -f "$FACTORY_BOARD"/{comment.md,pr-title.txt,pr-body.md}
+        echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
+        echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,57 @@
+# One headless factory agent run in the current checkout: toolchains, the repo's factory-setup.sh,
+# then Claude Code with this plugin and mattpocock-skills. Used by board.yml.
+name: factory agent run
+description: Run a factory skill headlessly with the owner's Claude subscription.
+inputs:
+  oauth-token:
+    description: CLAUDE_CODE_OAUTH_TOKEN
+    required: true
+  github-token:
+    description: The token Claude Code's GitHub access uses (git push and gh are denied anyway).
+    required: true
+  prompt:
+    required: true
+  budget-usd:
+    required: true
+outputs:
+  execution-file:
+    value: ${{ steps.claude.outputs.execution_file }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Repo setup
+      shell: bash
+      run: if [[ -x .github/factory-setup.sh ]]; then .github/factory-setup.sh; fi
+    - id: claude
+      uses: anthropics/claude-code-action@v1
+      with:
+        claude_code_oauth_token: ${{ inputs.oauth-token }}
+        github_token: ${{ inputs.github-token }}
+        prompt: ${{ inputs.prompt }}
+        plugin_marketplaces: |
+          https://github.com/anthropics/claude-plugins-official.git
+          https://github.com/jprevc/software-factory.git
+        plugins: |
+          mattpocock-skills@claude-plugins-official
+          software-factory@software-factory
+        claude_args: >-
+          --max-budget-usd ${{ inputs.budget-usd }}
+          --allowedTools Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch
+        # The agent only commits. The workflow pushes, opens the PR and posts on the board.
+        settings: |
+          {
+            "permissions": {
+              "deny": [
+                "AskUserQuestion",
+                "Bash(gh:*)",
+                "Bash(git push:*)",
+                "Bash(git remote:*)",
+                "Bash(env)",
+                "Bash(printenv:*)"
+              ]
+            }
+          }

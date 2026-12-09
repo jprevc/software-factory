@@ -1,6 +1,5 @@
 # Loop 1 on GitHub Actions: when the repo owner's issue is labelled ready-for-agent, run
 # factory-implement on it on a disposable runner, with the owner's Claude subscription.
-# triage.yml also calls it, with issue-number, for an incident it reproduced (loop 2).
 #
 # Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml).
 # The app repo provides:
@@ -12,10 +11,6 @@ name: factory-implement
 on:
   workflow_call:
     inputs:
-      issue-number:
-        description: "Set by triage.yml, which has already vetted the issue. Unset: the labeled event's issue."
-        type: number
-        default: 0
       budget-usd:
         description: "Cap on Claude Code's API-price estimate for one run (nothing is charged on a subscription)."
         type: string
@@ -31,8 +26,7 @@ jobs:
   implement:
     # Only the owner's own issues: on a public repo anyone can open one, and its text reaches the agent.
     if: >-
-      inputs.issue-number > 0
-      || github.event.label.name == 'ready-for-agent'
+      github.event.label.name == 'ready-for-agent'
       && github.event.issue.user.login == github.repository_owner
       && !contains(github.event.issue.labels.*.name, 'agent-working')
       && !contains(github.event.issue.labels.*.name, 'needs-info')
@@ -45,14 +39,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: factory-${{ github.repository }}-${{ inputs.issue-number || github.event.issue.number }}
+      group: factory-${{ github.repository }}-${{ github.event.issue.number }}
     permissions:
       contents: write
       issues: write
       pull-requests: write
       id-token: write
     env:
-      N: ${{ inputs.issue-number || github.event.issue.number }}
+      N: ${{ github.event.issue.number }}
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -86,7 +80,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          prompt: /software-factory:factory-implement ${{ inputs.issue-number || github.event.issue.number }}
+          prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
           plugin_marketplaces: |
             https://github.com/anthropics/claude-plugins-official.git
             https://github.com/jprevc/software-factory.git

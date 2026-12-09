@@ -6,7 +6,7 @@ Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that t
 LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
         factory-dispatch ─► factory-implement (headless, own worktree) ─► PR
         human reviews on GitHub (docs/review-conventions.md) and merges
-LOOP 2  GlitchTip errors / restarts ─► factory-relay ─► incident issue ─► factory-triage
+LOOP 2  GlitchTip errors / restarts ─► factory-relay ─► private board issue ─► factory-triage
         ─► red test ─► factory-implement ─► PR   (or ready-for-human with the diagnosis)
         merged ─► CI green on the default branch ─► factory-autodeploy
 LOOP 3  merged PRs' `factory:` comments ─► retro ─► PRs to this repo            (todo)
@@ -26,22 +26,38 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
   - uploads `factory-metrics-implement-<n>` (numbers only, for loop 4; `.github/actions/run-metrics`).
   
   What a run may never do (merge, close issues, push to main, read the environment, ask questions) is in its `settings` deny list.
-- `skills/setup-software-factory`: wires an app repo to the factory (below), for loops 1 and 2.
+- `skills/setup-software-factory`: wires an app repo to the factory (below).
 
 Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, remove `needs-info`/`ready-for-human` first, then add `ready-for-agent` again.
 
-Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent. The loop 2 relay files with the owner's token, so its issues pass.
+Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
 
 ## Loop 2: production → incident → PR, and merge → deploy
 
-Two parts: a host side on the machine that runs the apps (bosgame), and a GitHub side.
+Incidents live on a **private board repo** (`jprevc/factory-board`), never on the public app repos. Only the fix (branch, commits, PR) is public.
 
-**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` there; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`):
-- `factory-relay`, every 5 min. For each new unresolved GlitchTip issue at level error or fatal, and each container that restarted on its own, it files an `incident` issue. The issue holds a scrubbed digest: exception types, messages with emails, numbers and query strings masked, in-app frames, counts and the release. Variables, breadcrumbs, request data and logs never leave the host. A closed issue resolves its GlitchTip issue. If the error returns more than 2 h after the close, it files a regression issue. At most 2 issues per app per run and 6 a day. Downtime (HTTP or a stopped container) goes to ntfy, not to an issue.
-- `factory-autodeploy`, every 5 min. When an app's default branch has moved and every check run on that commit is green, it runs the app's deploy script under a lock (the relay skips its container checks meanwhile) and sends the result to ntfy. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
+**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` on bosgame; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`):
+- `factory-relay`, every 5 min:
+  - **What it files.** An issue on the board, labelled `incident` and `app:<repo>`, for each new unresolved GlitchTip issue at level error or fatal, and for each container that restarted on its own.
+  - **What an issue holds.** A scrubbed digest:
+    - exception types;
+    - messages, with emails, numbers and query strings masked;
+    - in-app frames, counts and the release.
+
+    Variables, breadcrumbs, request data and logs never leave the host.
+  - **Regressions.** Closing a board issue resolves its GlitchTip issue. If the error returns more than 2 h later, it files a regression issue.
+  - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
+  - **Downtime.** HTTP failures and stopped containers go to ntfy.
+- `factory-autodeploy`, every 5 min. When an app's default branch has moved and every check run on that commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
 - Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
 
-**GitHub:** `.github/workflows/triage.yml` runs `skills/factory-triage` on an `incident` issue. If it reproduces the incident with a red test, it pushes the test to `agent/<n>` and comments the ticket; `implement.yml` then runs on the same issue and branch, and a PR comes back. Otherwise the issue gets `ready-for-human` with the diagnosis. Closing a handled incident is up to you.
+**Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the app repo named by the `app:` label:
+- `triage` runs `skills/factory-triage`. A reproduced incident gets a red test on `agent/incident-<n>` in the app repo and a ticket comment on the board. Otherwise the incident gets `ready-for-human` and the diagnosis.
+- `implement` runs `skills/factory-implement` on that branch and opens the PR on the app repo, with `Closes jprevc/factory-board#<n>`.
+
+The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PR and posts the comment, using the board's `FACTORY_APP_TOKEN` secret (Contents and Pull requests read/write on the app repos). The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
+
+To re-run triage: remove `ready-for-human` and add `incident` again.
 
 ### Adding an app repo
 

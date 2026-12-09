@@ -1,0 +1,220 @@
+# Loop 2 on the private factory board. The factory relay files each production incident as an
+# issue there, labelled `incident` and `app:<repo name>`. This workflow:
+#   triage    runs factory-triage on a checkout of the app repo. A red test is pushed to
+#             agent/incident-<n> on the app repo; the diagnosis goes on the board issue.
+#   implement runs factory-implement on the same branch when triage reproduced it, and opens
+#             the PR on the app repo ("Closes <board>#<n>").
+# Incidents never reach the public repos; only the code change and its PR do.
+#
+# Called from the board repo's .github/workflows/factory.yml. The board repo provides:
+#   - secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`);
+#   - secret FACTORY_APP_TOKEN: fine-grained, Contents and Pull requests read/write on the app repos.
+#     Only the publish steps use it; the agent never sees it, and it only commits locally.
+name: factory-board
+
+on:
+  workflow_call:
+    inputs:
+      triage-budget-usd:
+        type: string
+        default: "5"
+      implement-budget-usd:
+        type: string
+        default: "15"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      FACTORY_APP_TOKEN:
+        required: true
+
+env:
+  N: ${{ github.event.issue.number }}
+  BRANCH: agent/incident-${{ github.event.issue.number }}
+  FACTORY_BOARD: /tmp/factory-board
+  GH_TOKEN: ${{ github.token }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  triage:
+    if: >-
+      github.event.label.name == 'incident'
+      && github.event.issue.user.login == github.repository_owner
+      && !contains(github.event.issue.labels.*.name, 'agent-working')
+      && !contains(github.event.issue.labels.*.name, 'ready-for-human')
+      && !contains(github.event.issue.labels.*.name, 'wontfix')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: factory-board-${{ github.event.issue.number }}
+    permissions:
+      issues: write
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+      app-repo: ${{ steps.app.outputs.repo }}
+    steps:
+      - name: App repo from the app label
+        id: app
+        run: |
+          name=$(gh issue view "$N" -R "$GITHUB_REPOSITORY" --json labels \
+            -q '[.labels[].name | select(startswith("app:")) | ltrimstr("app:")][0] // ""')
+          if [[ -z $name ]]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 No \`app:<repo>\` label, so no repo to triage in."
+            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label ready-for-human
+            exit 1
+          fi
+          echo "repo=$GITHUB_REPOSITORY_OWNER/$name" >> "$GITHUB_OUTPUT"
+
+      - name: Claim the issue
+        run: |
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
+          gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is triaging this: $RUN_URL"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.app.outputs.repo }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Branch and inbox
+        id: start
+        run: |
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            git fetch -q origin "$BRANCH" && git switch -q -c "$BRANCH" --track "origin/$BRANCH"
+          else
+            git switch -q -c "$BRANCH"
+          fi
+          git remote set-head origin --auto >/dev/null
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$FACTORY_BOARD"
+          gh issue view "$N" -R "$GITHUB_REPOSITORY" --json title,body,comments --jq '
+            "# \(.title)\n\n\(.body)\n" + ([.comments[] | "\n---\n**\(.author.login)**:\n\n\(.body)\n"] | join(""))
+          ' > "$FACTORY_BOARD/issue.md"
+
+      - uses: jprevc/software-factory/.github/actions/run-agent@main
+        id: agent
+        with:
+          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          prompt: /software-factory:factory-triage ${{ github.event.issue.number }}
+          budget-usd: ${{ inputs.triage-budget-usd }}
+
+      - uses: jprevc/software-factory/.github/actions/board-publish@main
+        id: publish
+        if: always() && steps.agent.outcome != 'skipped'
+        with:
+          app-repo: ${{ steps.app.outputs.repo }}
+          app-token: ${{ secrets.FACTORY_APP_TOKEN }}
+          branch: ${{ env.BRANCH }}
+          start-sha: ${{ steps.start.outputs.sha }}
+          issue: ${{ github.event.issue.number }}
+
+      - name: Labels from the result
+        id: result
+        if: always()
+        env:
+          EXEC: ${{ steps.agent.outputs.execution-file }}
+          PUSHED: ${{ steps.publish.outputs.pushed }}
+        run: |
+          result=""
+          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
+          fi
+          echo "result: ${result:-none}"
+          # "fix" only counts with the red test pushed.
+          if [[ $result == fix && $PUSHED != true ]]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 Triage said fix but committed no test; over to you."
+            result=human
+          fi
+          [[ -n $result ]] || gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 Triage ended without a result: $RUN_URL"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+          if [[ $result == fix ]]; then
+            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working
+          else
+            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working --add-label ready-for-human
+          fi
+
+      - uses: jprevc/software-factory/.github/actions/run-metrics@main
+        if: always()
+        with:
+          execution-file: ${{ steps.agent.outputs.execution-file }}
+          issue: ${{ github.event.issue.number }}
+          kind: triage
+
+  implement:
+    needs: triage
+    if: needs.triage.outputs.result == 'fix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: factory-board-${{ github.event.issue.number }}
+    permissions:
+      issues: write
+    steps:
+      - name: Claim the issue
+        run: gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.triage.outputs.app-repo }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Branch and inbox
+        id: start
+        run: |
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            git fetch -q origin "$BRANCH" && git switch -q -c "$BRANCH" --track "origin/$BRANCH"
+          else
+            git switch -q -c "$BRANCH"
+          fi
+          git remote set-head origin --auto >/dev/null
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$FACTORY_BOARD"
+          gh issue view "$N" -R "$GITHUB_REPOSITORY" --json title,body,comments --jq '
+            "# \(.title)\n\n\(.body)\n" + ([.comments[] | "\n---\n**\(.author.login)**:\n\n\(.body)\n"] | join(""))
+          ' > "$FACTORY_BOARD/issue.md"
+
+      - uses: jprevc/software-factory/.github/actions/run-agent@main
+        id: agent
+        with:
+          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
+          budget-usd: ${{ inputs.implement-budget-usd }}
+
+      - uses: jprevc/software-factory/.github/actions/board-publish@main
+        id: publish
+        if: always() && steps.agent.outcome != 'skipped'
+        with:
+          app-repo: ${{ needs.triage.outputs.app-repo }}
+          app-token: ${{ secrets.FACTORY_APP_TOKEN }}
+          branch: ${{ env.BRANCH }}
+          start-sha: ${{ steps.start.outputs.sha }}
+          issue: ${{ github.event.issue.number }}
+
+      - name: Labels from the result
+        if: always()
+        env:
+          EXEC: ${{ steps.agent.outputs.execution-file }}
+          PR_URL: ${{ steps.publish.outputs.pr-url }}
+        run: |
+          result=""
+          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
+          fi
+          echo "result: ${result:-none}, PR: ${PR_URL:-none}"
+          add=ready-for-human
+          case $result in
+            pr) [[ -n $PR_URL ]] && add="" ;;
+            needs-info) add=needs-info ;;
+            stuck) ;;
+            *) gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory run ended without a result: $RUN_URL" ;;
+          esac
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working ${add:+--add-label "$add"}
+
+      - uses: jprevc/software-factory/.github/actions/run-metrics@main
+        if: always()
+        with:
+          execution-file: ${{ steps.agent.outputs.execution-file }}
+          issue: ${{ github.event.issue.number }}
+          kind: implement

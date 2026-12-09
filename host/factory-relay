@@ -2,14 +2,15 @@
 """factory-relay: loop 2's eyes on the production host.
 
 Each run (a systemd timer, every 5 min):
-  - files a scrubbed `incident` issue for each new unresolved error in GlitchTip, and for each
-    container that restarted or was OOM-killed (the factory's triage workflow takes it from there);
+  - files a scrubbed `incident` issue on the private factory board (labels `incident`, `app:<repo>`)
+    for each new unresolved error in GlitchTip, and for each container that restarted or was
+    OOM-killed (the board's workflow triages it from there);
   - files a regression issue when an incident whose issue was closed comes back;
   - marks a GlitchTip issue resolved once its GitHub issue is closed, so a recurrence shows again;
   - sends ntfy when an app stops answering HTTP or a container stops, and when it recovers.
 
-Issues are public: they carry exception types, scrubbed messages and in-app frames only, never
-variables, breadcrumbs, request data or logs.
+The board is private, but still GitHub: issues carry exception types, scrubbed messages and
+in-app frames only, never variables, breadcrumbs, request data or logs.
 
   factory-relay [--dry-run]     --dry-run prints what it would file and changes nothing
 
@@ -144,6 +145,10 @@ class GitHub:
                     {"title": title, "body": body, "labels": labels})
 
 
+def labels(app):
+    return ["incident", "app:" + app["repo"].split("/")[1]]
+
+
 class Budget:
     def __init__(self, state):
         today = date.today().isoformat()
@@ -190,11 +195,11 @@ def check_glitchtip(cfg, app, gh, state, budget, gt_token):
         if regression_of:
             body = f"Regression: #{regression_of} was closed, and this error came back.\n\n" + body
             title = f"Regression: {title}"
-        created = gh.create(app["repo"], title, body, ["incident"])
+        created = gh.create(cfg["board"], title, body, labels(app))
         budget.spend(app["name"])
         log(f"{key}: filed {created['html_url']}")
         if not DRY:
-            tracked[key] = {"issue": created["number"], "filed_at": datetime.now(timezone.utc).isoformat()}
+            tracked[key] = {"repo": cfg["board"], "issue": created["number"], "filed_at": datetime.now(timezone.utc).isoformat()}
 
 
 def sync_closed(cfg, app, gh, state, gt_token):
@@ -203,7 +208,7 @@ def sync_closed(cfg, app, gh, state, gt_token):
     for key, rec in state.get("glitchtip", {}).items():
         if not key.startswith(app["name"] + ":") or rec.get("closed_at"):
             continue
-        gh_issue = gh.issue(app["repo"], rec["issue"])
+        gh_issue = gh.issue(rec.get("repo", cfg["board"]), rec["issue"])
         if gh_issue["state"] != "closed":
             continue
         gt_id = key.split(":", 1)[1]
@@ -220,7 +225,7 @@ def inspect(name):
     return json.loads(r.stdout)[0] if r.returncode == 0 else None
 
 
-def check_runtime(app, gh, state, budget):
+def check_runtime(cfg, app, gh, state, budget):
     seen = state.setdefault("containers", {})
     for name in app.get("containers", []):
         c = inspect(name)
@@ -252,7 +257,7 @@ def check_runtime(app, gh, state, budget):
                 f"<!-- factory-relay container={name} -->",
             ])
             if budget.allows(app["name"]):
-                created = gh.create(app["repo"], f"{name} restarted: {reason}", body, ["incident"])
+                created = gh.create(cfg["board"], f"{name} restarted: {reason}", body, labels(app))
                 budget.spend(app["name"])
                 log(f"{name}: filed {created['html_url']}")
         if prev and prev.get("running", True) != running:
@@ -306,7 +311,7 @@ def main():
     for app in cfg["apps"]:
         for step in (lambda: sync_closed(cfg, app, gh, state, gt_token),
                      lambda: check_glitchtip(cfg, app, gh, state, budget, gt_token),
-                     lambda: None if deploying else check_runtime(app, gh, state, budget)):
+                     lambda: None if deploying else check_runtime(cfg, app, gh, state, budget)):
             try:
                 step()
             except Exception as e:  # one app's outage must not stop the others

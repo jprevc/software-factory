@@ -1,4 +1,5 @@
 {
+  "board": "jprevc/factory-board",
   "glitchtip": {
     "url": "http://localhost:8700",
     "public_url": "http://bosgame:8700",

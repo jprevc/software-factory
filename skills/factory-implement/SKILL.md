@@ -8,7 +8,8 @@ You run with nobody watching, usually on a disposable GitHub Actions runner. Nob
 
 - your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch (`main` or `master`; `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` says which);
 - the issue is labelled `agent-working`.
-- if the issue is an `incident`, `factory-triage` already reproduced it: its comment on the issue is your ticket, and the red test it committed on `agent/<n>` is your first acceptance criterion.
+
+If `$FACTORY_BOARD` is set, the argument is an incident on the private factory board, not an issue in this repo: follow **Board incidents** wherever it differs from the steps.
 
 After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
 
@@ -43,6 +44,18 @@ You are stuck when:
 - or the change is growing well past what the ticket describes.
 
 Commit what you have and push `agent/<n>`. Comment on the issue with what you tried, the exact failing output (trimmed), and what you think a human should decide. Print `FACTORY_RESULT: stuck`.
+
+## Board incidents
+
+`factory-triage` already reproduced the incident and committed a red test on your branch.
+
+- The default branch is `origin/HEAD`; review against it in step 4.
+- In step 1, read `$FACTORY_BOARD/issue.md`: the incident, with triage's ticket as a comment. The red test is your first acceptance criterion.
+- You have no GitHub access, so you push nothing and comment nowhere:
+  - in step 6, commit, then write the PR title to `$FACTORY_BOARD/pr-title.txt` and the body from the `pr` skill to `$FACTORY_BOARD/pr-body.md`. Leave out `Closes`: the factory adds the board link. The factory pushes the branch and opens the PR;
+  - skip step 7 and print `FACTORY_RESULT: pr` without a URL;
+  - for **Needs info** and **Stuck**, write the comment to `$FACTORY_BOARD/comment.md`. When stuck, commit what you have and the factory pushes it.
+- The board is private; the app repo is public. Commits and the PR describe the code change and never quote the incident.
 
 ## Tool economy
 
