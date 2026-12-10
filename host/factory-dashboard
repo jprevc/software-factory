@@ -1,0 +1,691 @@
+#!/usr/bin/env python3
+"""factory-dashboard: one page that shows what the software factory is doing and did.
+
+  factory-dashboard serve [--port 8600] [--interval 180]   collect every interval, serve the page
+  factory-dashboard collect                                one collection, print a summary
+
+It reads GitHub (the app repos and the private board, with the relay's token), the run
+metrics artifacts the factory uploads, and the relay's and autodeploy's state on this host.
+The page shows private incident titles: keep the port LAN/Tailscale-only.
+
+Config: ~/.config/factory-relay/apps.json and github-token, shared with factory-relay.
+State:  ~/.local/state/factory-dashboard/ (data.json, metrics cache).
+"""
+import html
+import io
+import json
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config/factory-relay"
+RELAY_STATE = Path.home() / ".local/state/factory-relay"
+STATE_DIR = Path.home() / ".local/state/factory-dashboard"
+CACHE_DIR = STATE_DIR / "metrics"
+DATA_FILE = STATE_DIR / "data.json"
+WINDOW = timedelta(days=30)
+TIMELINE = timedelta(days=14)
+API = "https://api.github.com"
+STEWARD_MARK = "<!-- factory-steward -->"
+HUMAN_LABELS = ("ready-for-human", "needs-info")
+QUEUE_LABELS = ("ready-for-agent", "agent-working")
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def parse_time(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+
+def iso(t):
+    return t.isoformat() if t else None
+
+
+# ---------------------------------------------------------------- GitHub
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+class GitHub:
+    def __init__(self, token):
+        self.token = token
+        self.calls = 0
+
+    def _req(self, url, accept="application/vnd.github+json"):
+        req = urllib.request.Request(url if url.startswith("http") else API + url)
+        req.add_header("Authorization", f"Bearer {self.token}")
+        req.add_header("Accept", accept)
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        return req
+
+    def get(self, url):
+        self.calls += 1
+        try:
+            with urllib.request.urlopen(self._req(url), timeout=30) as r:
+                return json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"GET {url.split('?')[0]}: HTTP {e.code}") from None
+
+    def artifact(self, url):
+        """An artifact zip: GitHub answers with a redirect to storage that must not get our token."""
+        self.calls += 1
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            opener.open(self._req(url), timeout=30)
+            raise RuntimeError("artifact download did not redirect")
+        except urllib.error.HTTPError as e:
+            if e.code not in (301, 302, 303, 307):
+                raise RuntimeError(f"artifact {url}: HTTP {e.code}") from None
+            location = e.headers["Location"]
+        with urllib.request.urlopen(location, timeout=60) as r:
+            return r.read()
+
+
+# ---------------------------------------------------------------- collection
+
+def ci_state(gh, repo, sha):
+    runs = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100")["check_runs"]
+    runs = [r for r in runs if not r["name"].startswith(("steward", "implement", "gate"))]
+    if not runs or any(r["status"] != "completed" for r in runs):
+        return "pending"
+    if all(r["conclusion"] in ("success", "neutral", "skipped") for r in runs):
+        return "green"
+    return "red"
+
+
+def collect_prs(gh, repo, owner, since):
+    out = []
+    for p in gh.get(f"/repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=60"):
+        if not p["head"]["ref"].startswith("agent/"):
+            continue
+        closed = parse_time(p["closed_at"])
+        if closed and closed < since:
+            continue
+        pr = {
+            "repo": repo, "number": p["number"], "title": p["title"], "url": p["html_url"],
+            "branch": p["head"]["ref"], "created": p["created_at"], "closed": p["closed_at"],
+            "merged": p["merged_at"], "state": p["state"],
+            "labels": [l["name"] for l in p["labels"]],
+        }
+        comments = gh.get(f"/repos/{repo}/issues/{p['number']}/comments?per_page=100")
+        pr["steward_rounds"] = sum(STEWARD_MARK in (c["body"] or "") for c in comments)
+        steward = [c for c in comments if STEWARD_MARK in (c["body"] or "")]
+        pr["last_steward"] = steward[-1]["created_at"] if steward else None
+        if p["state"] == "open":
+            pr["ci"] = ci_state(gh, repo, p["head"]["sha"])
+            detail = gh.get(f"/repos/{repo}/pulls/{p['number']}")
+            pr["conflict"] = detail.get("mergeable_state") == "dirty"
+            pr["status"] = pr_status(pr)
+        out.append(pr)
+    return out
+
+
+def pr_status(pr):
+    if "ready-for-human" in pr["labels"]:
+        return "handed-over"
+    if pr["conflict"]:
+        return "conflict"
+    if pr["ci"] == "red":
+        return "ci-red"
+    if pr["ci"] == "pending":
+        return "ci-running"
+    return "review"
+
+
+def collect_issues(gh, repo, since, board=False):
+    """Open issues the factory is holding or handing back, and (board) recent incidents."""
+    out = []
+    found = gh.get(f"/repos/{repo}/issues?state=open&per_page=100")
+    if board:
+        found += gh.get(f"/repos/{repo}/issues?state=closed&since={since:%Y-%m-%dT%H:%M:%SZ}&per_page=100")
+    for i in found:
+        if "pull_request" in i:
+            continue
+        labels = [l["name"] for l in i["labels"]]
+        factory = board and "incident" in labels
+        if not factory and not any(l in labels for l in HUMAN_LABELS + QUEUE_LABELS):
+            continue
+        if i["state"] == "closed" and not factory:
+            continue
+        out.append({
+            "repo": repo, "number": i["number"], "title": i["title"], "url": i["html_url"],
+            "state": i["state"], "labels": labels, "created": i["created_at"],
+            "closed": i["closed_at"], "board": board,
+            "app": next((l[4:] for l in labels if l.startswith("app:")), None),
+        })
+    return out
+
+
+def collect_running(gh, repo):
+    out = []
+    for status in ("in_progress", "queued"):
+        for run in gh.get(f"/repos/{repo}/actions/runs?status={status}&per_page=20")["workflow_runs"]:
+            if run["name"] != "factory":
+                continue
+            jobs = gh.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
+            busy = [j["name"] for j in jobs if j["status"] != "completed" and "gate" not in j["name"]]
+            if not busy:
+                continue
+            out.append({
+                "repo": repo, "jobs": busy, "title": run["display_title"], "event": run["event"],
+                "url": run["html_url"], "started": run["run_started_at"] or run["created_at"], "status": status,
+            })
+    return out
+
+
+def collect_metrics(gh, repo, since):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    out = []
+    page = gh.get(f"/repos/{repo}/actions/artifacts?per_page=100")
+    for a in page["artifacts"]:
+        if not a["name"].startswith("factory-metrics") or a["expired"]:
+            continue
+        if parse_time(a["created_at"]) < since:
+            continue
+        cached = CACHE_DIR / f"{a['id']}.json"
+        if cached.exists():
+            m = json.loads(cached.read_text())
+        else:
+            try:
+                z = zipfile.ZipFile(io.BytesIO(gh.artifact(a["archive_download_url"])))
+                m = json.loads(z.read("factory-metrics.json"))
+            except Exception as e:  # noqa: BLE001 - one bad artifact shouldn't hide the rest
+                m = {"error": str(e)}
+            cached.write_text(json.dumps(m))
+        if "error" in m:
+            continue
+        m.setdefault("kind", "implement")   # artifacts from before the kind was recorded
+        m["finished"] = a["created_at"]
+        out.append(m)
+    return out
+
+
+def collect_host():
+    host = {"units": {}, "relay": {}, "deploys": []}
+    for unit in ("factory-relay", "factory-autodeploy"):
+        try:
+            r = subprocess.run(
+                ["systemctl", "--user", "show", f"{unit}.service", "-p", "Result",
+                 "-p", "ExecMainExitTimestamp", "-p", "ExecMainStatus"],
+                capture_output=True, text=True, timeout=10)
+            props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+            t = subprocess.run(["systemctl", "--user", "is-active", f"{unit}.timer"],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+            host["units"][unit] = {"result": props.get("Result"), "exit": props.get("ExecMainStatus"),
+                                   "last": props.get("ExecMainExitTimestamp"), "timer": t}
+        except Exception as e:  # noqa: BLE001
+            host["units"][unit] = {"result": f"unknown ({e})"}
+    try:
+        host["relay"] = json.loads((RELAY_STATE / "relay.json").read_text())
+    except Exception:  # noqa: BLE001
+        pass
+    hist = RELAY_STATE / "deploys.jsonl"
+    if hist.exists():
+        host["deploys"] = [json.loads(l) for l in hist.read_text().splitlines() if l.strip()][-200:]
+    for f in RELAY_STATE.glob("deploy-*.json"):
+        host.setdefault("deployed", {})[f.stem[7:]] = json.loads(f.read_text())
+    paused = sorted(p.name for p in CONFIG_DIR.glob("autodeploy-paused*"))
+    host["paused"] = paused
+    return host
+
+
+def collect():
+    cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
+    gh = GitHub((CONFIG_DIR / "github-token").read_text().strip())
+    since = now() - WINDOW
+    board = cfg.get("board")
+    repos = [a["repo"] for a in cfg["apps"]]
+    owner = repos[0].split("/")[0]
+    data = {"collected": iso(now()), "board": board, "repos": repos, "owner": owner,
+            "prs": [], "issues": [], "running": [], "metrics": [], "errors": []}
+
+    def attempt(what, fn):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - show the gap on the page, keep the rest
+            data["errors"].append(f"{what}: {e}")
+            return []
+
+    for repo in repos:
+        data["prs"] += attempt(f"{repo} PRs", lambda: collect_prs(gh, repo, owner, since))
+        data["issues"] += attempt(f"{repo} issues", lambda: collect_issues(gh, repo, since))
+        data["running"] += attempt(f"{repo} runs", lambda: collect_running(gh, repo))
+        data["metrics"] += attempt(f"{repo} metrics", lambda: collect_metrics(gh, repo, since))
+    if board:
+        data["issues"] += attempt(f"{board} issues", lambda: collect_issues(gh, board, since, board=True))
+        data["running"] += attempt(f"{board} runs (token needs Actions: read)", lambda: collect_running(gh, board))
+        data["metrics"] += attempt(f"{board} metrics (token needs Actions: read)",
+                                   lambda: collect_metrics(gh, board, since))
+    data["host"] = attempt("host state", collect_host) or {}
+    data["api_calls"] = gh.calls
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = DATA_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(DATA_FILE)
+    return data
+
+
+# ---------------------------------------------------------------- rendering
+
+def e(s):
+    return html.escape(str(s if s is not None else ""))
+
+
+def ago(s, ref=None):
+    t = parse_time(s) if isinstance(s, str) else s
+    if not t:
+        return ""
+    d = (ref or now()) - t
+    m = int(d.total_seconds() // 60)
+    if m < 1:
+        return "just now"
+    if m < 60:
+        return f"{m} min ago"
+    if m < 48 * 60:
+        return f"{m // 60} h ago"
+    return f"{m // 1440} d ago"
+
+
+def dur(seconds):
+    if seconds is None:
+        return "–"
+    seconds = int(seconds)
+    if seconds < 3600:
+        return f"{seconds // 60} min" if seconds >= 60 else f"{seconds} s"
+    h = seconds / 3600
+    return f"{h:.1f} h" if h < 48 else f"{h / 24:.1f} d"
+
+
+def short(repo):
+    return repo.split("/")[1]
+
+
+def ref(repo, number, url):
+    return f'<a href="{e(url)}">{e(short(repo))}#{number}</a>'
+
+
+def local(s):
+    t = parse_time(s)
+    return t.astimezone().strftime("%a %d %b %H:%M") if t else ""
+
+
+PR_STATUS = {
+    "review": ("you", "Ready for your review"),
+    "handed-over": ("you", "Handed over to you"),
+    "conflict": ("busy", "Conflict, steward on it"),
+    "ci-red": ("bad", "CI red, steward on it"),
+    "ci-running": ("busy", "CI running"),
+}
+
+RESULT_TONE = {
+    "pr": "good", "pushed": "good", "fix": "good", "replied": "good",
+    "needs-info": "you", "human": "you", "stuck": "bad", "": "muted",
+}
+
+
+def section(title, body, note=""):
+    n = f'<span class="note">{note}</span>' if note else ""
+    return f'<section><h2>{e(title)}{n}</h2>{body}</section>'
+
+
+def empty(text):
+    return f'<p class="empty">{e(text)}</p>'
+
+
+def render_waiting(d):
+    rows = []
+    for pr in d["prs"]:
+        if pr["state"] == "open" and pr["status"] in ("review", "handed-over"):
+            tone, label = PR_STATUS[pr["status"]]
+            extra = f" · {pr['steward_rounds']} steward round{'s' if pr['steward_rounds'] != 1 else ''}" if pr["steward_rounds"] else ""
+            rows.append((pr["created"], f'<li><span class="pill {tone}">{label}</span>'
+                         f'{ref(pr["repo"], pr["number"], pr["url"])} {e(pr["title"])}'
+                         f'<span class="meta">opened {ago(pr["created"])}{extra}</span></li>'))
+    for i in d["issues"]:
+        if i["state"] != "open":
+            continue
+        hit = next((l for l in HUMAN_LABELS if l in i["labels"]), None)
+        if not hit:
+            continue
+        label = {"ready-for-human": "Needs you", "needs-info": "Has questions for you"}[hit]
+        where = "incident" if i["board"] else "issue"
+        app = f' · {e(i["app"])}' if i["app"] else ""
+        rows.append((i["created"], f'<li><span class="pill you">{label}</span>'
+                     f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
+                     f'<span class="meta">{where}{app} · opened {ago(i["created"])}</span></li>'))
+    rows.sort(key=lambda r: r[0])
+    body = f'<ul class="list">{"".join(r for _, r in rows)}</ul>' if rows else empty("Nothing. The factory isn't waiting on you.")
+    return section("Waiting on you", body, f"{len(rows)}" if rows else ""), len(rows)
+
+
+def render_now(d):
+    rows = []
+    for r in d["running"]:
+        rows.append(f'<li><span class="pill busy">{e(", ".join(r["jobs"]))}</span>'
+                    f'<a href="{e(r["url"])}">{e(short(r["repo"]))}</a> {e(r["title"])}'
+                    f'<span class="meta">{e(r["status"].replace("_", " "))} · started {ago(r["started"])}</span></li>')
+    for pr in d["prs"]:
+        if pr["state"] == "open" and pr["status"] in ("conflict", "ci-red", "ci-running"):
+            tone, label = PR_STATUS[pr["status"]]
+            rows.append(f'<li><span class="pill {tone}">{label}</span>'
+                        f'{ref(pr["repo"], pr["number"], pr["url"])} {e(pr["title"])}'
+                        f'<span class="meta">opened {ago(pr["created"])}</span></li>')
+    for i in d["issues"]:
+        if i["state"] == "open" and any(l in i["labels"] for l in QUEUE_LABELS) and not any(l in i["labels"] for l in HUMAN_LABELS):
+            label = "Implementing" if "agent-working" in i["labels"] else "Queued"
+            rows.append(f'<li><span class="pill busy">{label}</span>'
+                        f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
+                        f'<span class="meta">opened {ago(i["created"])}</span></li>')
+    for i in d["issues"]:
+        if i["board"] and i["state"] == "open" and not any(l in i["labels"] for l in HUMAN_LABELS + ("agent-working",)):
+            rows.append(f'<li><span class="pill busy">Incident open</span>'
+                        f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
+                        f'<span class="meta">{e(i["app"] or "")} · filed {ago(i["created"])}</span></li>')
+    body = f'<ul class="list">{"".join(rows)}</ul>' if rows else empty("Idle. No runs, no queued tickets, no PRs in CI.")
+    return section("In flight", body)
+
+
+def unit_chip(name, u):
+    ok = u.get("result") == "success" and u.get("timer") == "active"
+    tone = "good" if ok else "bad"
+    last = u.get("last") or "never"
+    return f'<span class="chip {tone}" title="last run: {e(last)}">{e(name)} {"ok" if ok else e(u.get("result") or "?")}</span>'
+
+
+def render_health(d):
+    h = d.get("host") or {}
+    chips = [unit_chip("relay", h.get("units", {}).get("factory-relay", {})),
+             unit_chip("autodeploy", h.get("units", {}).get("factory-autodeploy", {}))]
+    relay = h.get("relay") or {}
+    for name, c in sorted((relay.get("containers") or {}).items()):
+        good = c.get("running") and c.get("health") in (None, "healthy")
+        title = f"started {local(c.get('started'))}, {c.get('restarts', 0)} restarts"
+        chips.append(f'<span class="chip {"good" if good else "bad"}" title="{e(title)}">{e(name)}</span>')
+    for name, s in sorted((relay.get("http") or {}).items()):
+        good = not s.get("down_runs")
+        chips.append(f'<span class="chip {"good" if good else "bad"}">{e(name)} HTTP {"up" if good else "down"}</span>')
+    for p in h.get("paused") or []:
+        chips.append(f'<span class="chip you">{e(p)}</span>')
+    return f'<div class="chips">{"".join(chips)}</div>'
+
+
+def timeline_events(d):
+    ev = []
+    board = d.get("board")
+    for m in d["metrics"]:
+        repo = m.get("repo", "")
+        target_repo = repo
+        kind = m["kind"]
+        n = m.get("issue")
+        secs = (m.get("duration_ms") or 0) / 1000
+        cost = m.get("cost_estimate_usd")
+        result = m.get("result") or ""
+        what = {"implement": "implemented", "triage": "triaged", "steward": "steward round on"}.get(kind, kind)
+        url = m.get("run")
+        detail = f'{dur(secs)} · {m.get("turns") or "?"} turns'
+        if cost is not None:
+            detail += f" · ${cost:.2f} est."
+        # Runs before 2026-12-10 didn't record their result.
+        pill = f'<span class="pill {RESULT_TONE.get(result, "muted")}">{e(result or "run")}</span>'
+        label = "PR" if kind == "steward" else ("incident" if repo == board else "issue")
+        ev.append((m["finished"], "run",
+                   f'{pill}<a href="{e(url)}">{e(kind)}</a> {e(what)} {label} '
+                   f'{e(short(target_repo))}#{e(n)} <span class="meta">{detail}</span>'))
+    for pr in d["prs"]:
+        link = ref(pr["repo"], pr["number"], pr["url"])
+        ev.append((pr["created"], "pr", f'<span class="pill muted">PR opened</span>{link} {e(pr["title"])}'))
+        if pr["merged"]:
+            took = dur((parse_time(pr["merged"]) - parse_time(pr["created"])).total_seconds())
+            ev.append((pr["merged"], "pr", f'<span class="pill good">merged</span>{link} {e(pr["title"])}'
+                       f' <span class="meta">open {took}</span>'))
+        elif pr["closed"]:
+            ev.append((pr["closed"], "pr", f'<span class="pill bad">closed unmerged</span>{link} {e(pr["title"])}'))
+    for i in d["issues"]:
+        if i["board"]:
+            link = ref(i["repo"], i["number"], i["url"])
+            ev.append((i["created"], "incident", f'<span class="pill bad">incident</span>{link} {e(i["title"])}'
+                       f' <span class="meta">{e(i["app"] or "")}</span>'))
+            if i["closed"]:
+                ev.append((i["closed"], "incident", f'<span class="pill good">incident closed</span>{link} {e(i["title"])}'))
+    for dep in (d.get("host") or {}).get("deploys", []):
+        tone = {"deployed": "good", "failed": "bad", "ci-red": "bad"}.get(dep["result"], "muted")
+        word = {"deployed": "deployed", "failed": "deploy failed", "ci-red": "not deployed: CI red"}.get(dep["result"], dep["result"])
+        ev.append((dep["at"], "deploy", f'<span class="pill {tone}">{e(word)}</span>{e(dep["app"])} '
+                   f'<code>{e(dep["sha"][:7])}</code> {e(dep["subject"])}'))
+    cutoff = now() - TIMELINE
+    ev = [x for x in ev if parse_time(x[0]) and parse_time(x[0]) >= cutoff]
+    ev.sort(key=lambda x: x[0], reverse=True)
+    return ev
+
+
+def render_timeline(d):
+    ev = timeline_events(d)
+    if not ev:
+        return section("Last 14 days", empty("No factory activity in the last 14 days."))
+    rows, day = [], None
+    for t, kind, body in ev[:150]:
+        lt = parse_time(t).astimezone()
+        dstr = lt.strftime("%A %d %B")
+        if dstr != day:
+            rows.append(f'<li class="day">{e(dstr)}</li>')
+            day = dstr
+        rows.append(f'<li class="ev {kind}"><time>{lt.strftime("%H:%M")}</time><div>{body}</div></li>')
+    return section("Last 14 days", f'<ul class="timeline">{"".join(rows)}</ul>')
+
+
+def median(xs):
+    return statistics.median(xs) if xs else None
+
+
+def render_numbers(d):
+    prs = d["prs"]
+    merged = [p for p in prs if p["merged"]]
+    closed = [p for p in prs if p["closed"] and not p["merged"]]
+    opened = [p for p in prs if parse_time(p["created"]) >= now() - WINDOW]
+    to_merge = median([(parse_time(p["merged"]) - parse_time(p["created"])).total_seconds() for p in merged])
+    rounds = [p["steward_rounds"] for p in merged + closed]
+    decided = len(merged) + len(closed)
+    rate = f"{100 * len(merged) // decided}%" if decided else "–"
+    incidents = [i for i in d["issues"] if i["board"]]
+    deploys = (d.get("host") or {}).get("deploys", [])
+    deploys = [x for x in deploys if parse_time(x["at"]) >= now() - WINDOW]
+
+    tiles = [
+        ("PRs opened", len(opened), ""),
+        ("Merged", len(merged), f"{rate} of decided"),
+        ("Closed unmerged", len(closed), ""),
+        ("Median PR → merge", dur(to_merge) if to_merge is not None else "–", ""),
+        ("Steward rounds / PR", f"{statistics.mean(rounds):.1f}" if rounds else "–", "merged or closed PRs"),
+        ("Incidents", len(incidents), f"{sum(1 for i in incidents if i['state'] == 'open')} open"),
+        ("Deploys", sum(1 for x in deploys if x["result"] == "deployed"),
+         f"{sum(1 for x in deploys if x['result'] != 'deployed')} failed or blocked"),
+    ]
+    tile_html = "".join(f'<div class="tile"><div class="v">{e(v)}</div><div class="k">{e(k)}</div>'
+                        f'<div class="s">{e(s)}</div></div>' for k, v, s in tiles)
+
+    by_kind = {}
+    for m in d["metrics"]:
+        by_kind.setdefault(m["kind"], []).append(m)
+    rows = []
+    for kind in ("implement", "triage", "steward"):
+        ms = by_kind.get(kind, [])
+        if not ms:
+            continue
+        results = {}
+        for m in ms:
+            key = m.get("result") or "not recorded"
+            results[key] = results.get(key, 0) + 1
+        res = ", ".join(f"{v} {k}" for k, v in sorted(results.items(), key=lambda x: -x[1]))
+        cost = sum(m.get("cost_estimate_usd") or 0 for m in ms)
+        mdur = median([(m.get("duration_ms") or 0) / 1000 for m in ms])
+        mturns = median([m.get("turns") or 0 for m in ms])
+        big = sum(m.get("tool_results_over_20k") or 0 for m in ms)
+        tdd = sum(1 for m in ms if "tdd" in " ".join(m.get("skills") or []))
+        rows.append(f'<tr><td>{e(kind)}</td><td class="n">{len(ms)}</td><td>{e(res)}</td>'
+                    f'<td class="n">{dur(mdur)}</td><td class="n">{mturns:.0f}</td><td class="n">${cost:.2f}</td>'
+                    f'<td class="n">{big}</td><td class="n">{tdd}</td></tr>')
+    table = (f'<table><thead><tr><th>Runs</th><th class="n">#</th><th>Results</th><th class="n">Median time</th>'
+             f'<th class="n">Median turns</th><th class="n">Cost est.</th><th class="n">Tool results &gt;20k</th>'
+             f'<th class="n">Used tdd</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
+             if rows else empty("No run metrics yet."))
+    note = "Cost is Claude Code's API-price estimate; runs use the subscription."
+    return section("Last 30 days", f'<div class="tiles">{tile_html}</div>{table}<p class="foot">{note}</p>')
+
+
+CSS = """
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1d1b;--muted:#6b6a64;--line:#e4e2da;
+--good:#1f7a4d;--good-bg:#e3f3ea;--bad:#b3261e;--bad-bg:#fbe7e5;--you:#8a5a00;--you-bg:#fdf0d5;
+--busy:#1f5fa8;--busy-bg:#e4eefa;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#141412;--card:#1d1d1b;--ink:#ecebe6;--muted:#9a9890;
+--line:#2f2e2a;--good:#6fcf97;--good-bg:#173526;--bad:#f28b82;--bad-bg:#3c1d1a;--you:#f2c26b;
+--you-bg:#3a2c10;--busy:#8ab4f8;--busy-bg:#182a42}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:12px 24px;margin-bottom:18px}
+h1{font-size:22px;margin:0;letter-spacing:-.01em}
+.updated{color:var(--muted);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 22px}
+.chip{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);background:var(--card)}
+.chip.good{color:var(--good)}.chip.bad{color:var(--bad);background:var(--bad-bg);border-color:transparent}
+.chip.you{color:var(--you);background:var(--you-bg);border-color:transparent}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:860px){.grid{grid-template-columns:1fr}}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:18px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 12px;display:flex;gap:8px;align-items:center}
+.note{background:var(--you-bg);color:var(--you);border-radius:99px;padding:0 8px;font-size:12px;letter-spacing:0}
+.list{list-style:none;margin:0;padding:0}
+.list li{padding:8px 0;border-top:1px solid var(--line)}.list li:first-child{border-top:0}
+.meta{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.timeline .meta{display:inline;margin:0}
+a{color:inherit;text-decoration-color:var(--line);text-underline-offset:2px}a:hover{text-decoration-color:currentColor}
+.pill{display:inline-block;font-size:11.5px;font-weight:600;padding:1px 8px;border-radius:99px;margin-right:8px;vertical-align:1px}
+.pill.good{color:var(--good);background:var(--good-bg)}.pill.bad{color:var(--bad);background:var(--bad-bg)}
+.pill.you{color:var(--you);background:var(--you-bg)}.pill.busy{color:var(--busy);background:var(--busy-bg)}
+.pill.muted{color:var(--muted);background:var(--bg)}
+.empty{color:var(--muted);margin:0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin-bottom:16px}
+.tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.tile .v{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}
+.tile .k{font-size:12.5px}.tile .s{font-size:11.5px;color:var(--muted);min-height:1em}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:7px 8px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.foot{color:var(--muted);font-size:12px;margin:10px 0 0}
+.timeline{list-style:none;margin:0;padding:0}
+.timeline .day{font-weight:600;font-size:13px;padding:14px 0 4px;color:var(--muted)}
+.timeline .day:first-child{padding-top:0}
+.ev{display:grid;grid-template-columns:48px 1fr;gap:8px;padding:5px 0;font-size:14px}
+.ev time{color:var(--muted);font-family:var(--mono);font-size:12.5px;padding-top:2px}
+code{font-family:var(--mono);font-size:12.5px}
+.errors{background:var(--bad-bg);color:var(--bad);border-radius:8px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.errors ul{margin:4px 0 0;padding-left:18px}
+"""
+
+
+def render(d):
+    if not d:
+        return "<!doctype html><meta http-equiv=refresh content=10><p>Collecting… this page reloads itself.</p>"
+    waiting, n_wait = render_waiting(d)
+    errors = ""
+    if d.get("errors"):
+        items = "".join(f"<li>{e(x)}</li>" for x in d["errors"])
+        errors = f'<div class="errors">Some data is missing:<ul>{items}</ul></div>'
+    title = f"({n_wait}) Software factory" if n_wait else "Software factory"
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="60"><title>{e(title)}</title><style>{CSS}</style></head>
+<body><main>
+<header><h1>Software factory</h1><span class="updated">data from {e(ago(d["collected"]))} ({e(local(d["collected"]))}) ·
+{e(", ".join(short(r) for r in d["repos"]))}{" + board" if d.get("board") else ""}</span></header>
+{render_health(d)}{errors}
+<div class="grid"><div>{waiting}</div><div>{render_now(d)}</div></div>
+{render_numbers(d)}
+{render_timeline(d)}
+</main></body></html>"""
+
+
+# ---------------------------------------------------------------- serving
+
+def load():
+    try:
+        return json.loads(DATA_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if path == "/healthz":
+            body, ctype = b'{"ok":true}', "application/json"
+        elif path == "/data.json":
+            body, ctype = json.dumps(load()).encode(), "application/json"
+        elif path == "/":
+            body, ctype = render(load()).encode(), "text/html; charset=utf-8"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def collector(interval):
+    while True:
+        started = time.monotonic()
+        try:
+            d = collect()
+            print(f"collected: {len(d['prs'])} PRs, {len(d['issues'])} issues, {len(d['metrics'])} runs, "
+                  f"{d['api_calls']} API calls, {len(d['errors'])} errors", flush=True)
+            for err in d["errors"]:
+                print(f"  {err}", flush=True)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        time.sleep(max(30, interval - (time.monotonic() - started)))
+
+
+def arg(name, default):
+    return int(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "collect":
+        d = collect()
+        print(json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in d.items() if k != "host"}, indent=1))
+        for err in d["errors"]:
+            print("error:", err)
+    elif cmd == "serve":
+        threading.Thread(target=collector, args=(arg("--interval", 180),), daemon=True).start()
+        port = arg("--port", 8600)
+        print(f"serving on :{port}", flush=True)
+        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    elif cmd == "render":   # for checking the page without a server
+        sys.stdout.write(render(load()))
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

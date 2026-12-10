@@ -65,6 +65,7 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
   - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
   - **Downtime.** HTTP failures and stopped containers go to ntfy.
 - `factory-autodeploy`, every 5 min. When an app's default branch has moved and every check run on that commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
+- `factory-dashboard`, a long-running service on :8600 (LAN/Tailscale only, since it shows private incident titles). Every 3 min it collects the app repos' and the board's agent PRs, labelled issues, running factory jobs and `factory-metrics-*` artifacts, plus the relay's and autodeploy's state. It shows what waits on you, what is in flight, 30-day outcomes (merged vs closed, time to merge, steward rounds, cost estimate per run kind) and a 14-day timeline. `factory-autodeploy` appends each outcome to `deploys.jsonl` for it.
 - Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
 
 **Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the app repo named by the `app:` label:

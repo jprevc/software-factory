@@ -8,7 +8,7 @@ inputs:
   issue:
     required: true
   kind:
-    description: implement or triage
+    description: implement, triage or steward
     required: true
 runs:
   using: composite
@@ -21,11 +21,12 @@ runs:
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         [[ -n ${EXEC:-} && -f $EXEC ]] || exit 0
-        jq --arg repo "$GITHUB_REPOSITORY" --arg issue "$ISSUE" --arg run "$RUN_URL" --arg kind "$KIND" '
+        result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
+        jq --arg repo "$GITHUB_REPOSITORY" --arg issue "$ISSUE" --arg run "$RUN_URL" --arg kind "$KIND" --arg result "$result" '
           (map(select(.type == "result")) | last) as $r
           | [.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")] as $tools
           | [.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result") | (.content | tostring | length)] as $results
-          | {repo: $repo, issue: ($issue | tonumber), kind: $kind, run: $run,
+          | {repo: $repo, issue: ($issue | tonumber), kind: $kind, run: $run, result: $result,
              turns: $r.num_turns, duration_ms: $r.duration_ms, cost_estimate_usd: $r.total_cost_usd,
              usage: $r.usage, subtype: $r.subtype,
              tools: ($tools | group_by(.name) | map({key: .[0].name, value: length}) | from_entries),
