@@ -7,7 +7,9 @@ Each run (a systemd timer, every 5 min):
     OOM-killed (the board's workflow triages it from there);
   - files a regression issue when an incident whose issue was closed comes back;
   - marks a GlitchTip issue resolved once its GitHub issue is closed, so a recurrence shows again;
-  - sends ntfy when an app stops answering HTTP or a container stops, and when it recovers.
+  - sends ntfy when an app stops answering HTTP or a container stops, and when it recovers;
+  - loop 3: files a `retro` issue on the board for each PR closed on a factory repo that has the
+    owner's `factory:` comments (notes on improving the factory and the repos' rules), quoting them.
 
 The board is private, but still GitHub: issues carry exception types, scrubbed messages and
 in-app frames only, never variables, breadcrumbs, request data or logs.
@@ -43,6 +45,8 @@ LOG_AFTER = timedelta(minutes=1)
 LOG_LINES = 80
 LOG_CHARS = 6000
 FILED_LEVELS = {"error", "fatal"}
+RETRO_PREFIX = re.compile(r"^\s*factory:", re.I)
+RETRO_HUNK_LINES = 12
 DRY = "--dry-run" in sys.argv
 
 
@@ -234,6 +238,88 @@ class Budget:
         self.state["filed_count"] += 1
 
 
+# ---------------------------------------------------------------- loop 3: retro
+
+def factory_repos(cfg):
+    """Every repo the factory works in: each app's repos, then the factory's own."""
+    repos = []
+    for a in cfg["apps"]:
+        for r in [a["repo"], *a.get("repos", [])]:
+            if r not in repos:
+                repos.append(r)
+    owner = repos[0].split("/")[0]
+    factory = cfg.get("factory_repo", f"{owner}/software-factory")
+    return repos + ([factory] if factory not in repos else [])
+
+
+def retro_notes(gh, repo, n, owner):
+    """The owner's `factory:` comments on a PR: conversation, review bodies and inline comments."""
+    api = f"https://api.github.com/repos/{repo}"
+    notes = []
+    for c in http("GET", f"{api}/issues/{n}/comments?per_page=100", gh.token):
+        if c["user"]["login"] == owner and RETRO_PREFIX.match(c["body"] or ""):
+            notes.append({"where": "conversation", "url": c["html_url"], "body": c["body"]})
+    for r in http("GET", f"{api}/pulls/{n}/reviews?per_page=100", gh.token):
+        if r["user"]["login"] == owner and RETRO_PREFIX.match(r["body"] or ""):
+            notes.append({"where": "review", "url": r["html_url"], "body": r["body"]})
+    inline = http("GET", f"{api}/pulls/{n}/comments?per_page=100", gh.token)
+    for c in inline:
+        if c["user"]["login"] == owner and RETRO_PREFIX.match(c["body"] or ""):
+            line = c.get("line") or c.get("original_line")
+            hunk = "\n".join((c.get("diff_hunk") or "").splitlines()[-RETRO_HUNK_LINES:])
+            # A note that says "this" means the thread it replies to: give the earlier comments in it.
+            root = c.get("in_reply_to_id") or c["id"]
+            thread = [t for t in inline if (t["id"] == root or t.get("in_reply_to_id") == root)
+                      and t["created_at"] < c["created_at"] and not RETRO_PREFIX.match(t["body"] or "")]
+            notes.append({"where": f"`{c['path']}`" + (f" line {line}" if line else ""),
+                          "url": c["html_url"], "body": c["body"], "hunk": hunk,
+                          "thread": [(t["user"]["login"], t["body"]) for t in thread]})
+    return notes
+
+
+def retro_body(repo, pr, notes, repos):
+    outcome = "merged" if pr.get("merged_at") else "closed unmerged"
+    out = [f"Retro on {repo}#{pr['number']} \"{pr['title']}\" ({outcome}): {pr['html_url']}", "",
+           "Factory repos: " + ", ".join(f"`{r}`" for r in repos),
+           f"<!-- factory-repos: {json.dumps(repos)} -->", "", "## The owner's notes", ""]
+    for i, note in enumerate(notes, 1):
+        out += [f"### {i}. {note['where']} ({note['url']})", ""]
+        if note.get("hunk"):
+            out += ["```diff", note["hunk"], "```", ""]
+        for who, text in note.get("thread", []):
+            out += [f"Earlier in this thread, **{who}**:", ""] + ["> " + l for l in text.strip().splitlines()[:15]] + [""]
+        if note.get("thread"):
+            out += ["The note:", ""]
+        out += ["> " + line for line in note["body"].strip().splitlines()] + [""]
+    return "\n".join(out)
+
+
+def check_retros(cfg, gh, state):
+    """Loop 3's trigger: a closed PR with `factory:` notes becomes one `retro` issue on the board."""
+    repos = factory_repos(cfg)
+    owner = repos[0].split("/")[0]
+    since = state.setdefault("retro_since", datetime.now(timezone.utc).isoformat())
+    seen = state.setdefault("retro_prs", {})
+    for repo in repos:
+        prs = http("GET", f"https://api.github.com/repos/{repo}/pulls?state=closed&sort=updated"
+                          f"&direction=desc&per_page=30", gh.token)
+        for pr in prs:
+            key = f"{repo}#{pr['number']}"
+            if key in seen or not pr["closed_at"] or parse_time(pr["closed_at"]) < parse_time(since):
+                continue
+            notes = retro_notes(gh, repo, pr["number"], owner)
+            if notes:
+                created = gh.create(cfg["board"], f"Retro: {key} {pr['title']}"[:200],
+                                    retro_body(repo, pr, notes, repos), ["retro"])
+                log(f"retro: {key}, {len(notes)} notes -> {created['html_url']}")
+            if not DRY:
+                seen[key] = pr["closed_at"]
+    # Forget PRs closed long ago: the `since` check keeps them out anyway.
+    cutoff = datetime.now(timezone.utc) - timedelta(days=60)
+    for key in [k for k, at in seen.items() if parse_time(at) < cutoff]:
+        del seen[key]
+
+
 # ---------------------------------------------------------------- glitchtip
 
 def check_glitchtip(cfg, app, gh, state, budget, gt_token):
@@ -385,6 +471,11 @@ def main():
             except Exception as e:  # one app's outage must not stop the others
                 failed = True
                 log(f"{app['name']}: {type(e).__name__}: {e}")
+    try:
+        check_retros(cfg, gh, state)
+    except Exception as e:
+        failed = True
+        log(f"retro: {type(e).__name__}: {e}")
     if not DRY:
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=1))

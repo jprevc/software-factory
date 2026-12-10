@@ -28,6 +28,7 @@ Read; change nothing yet.
 - **Check command.** Does `CLAUDE.md` name the command or commands that run the repo's checks, plus a fast one for iterating? Note what is missing.
 - **Labels.** `gh label list --limit 200`: which of the five triage labels and the factory's own (`agent-working`, `needs-grilling`, `later`) already exist.
 - **Secret.** `gh secret list`: is `CLAUDE_CODE_OAUTH_TOKEN` set?
+- **Conventions.** The owner's rules for every repo of a kind, kept by loop 3 in the factory repo's `conventions/` (the repo `factory.yml`'s `uses:` names). Read them from its default branch, which is newer than this plugin's copy: `gh api repos/<factory repo>/contents/conventions/<file> -H "Accept: application/vnd.github.raw"`, starting from the listing of `conventions`. For each file whose first line fits this repo, list the entries the repo doesn't follow yet: a **check** missing from its configuration, a **standard** missing from its `CODING_STANDARDS.md`.
 
 ## 2. Draft and confirm
 
@@ -35,7 +36,8 @@ Show the user, in one message:
 
 - the findings: prerequisite met, labels present and missing, secret present or missing, and the CI workflow names the steward will watch;
 - `.github/factory-setup.sh` in full, or "not needed". It is bash with `set -euo pipefail`, starts each service and waits until it is ready (`pg_isready`, a health endpoint), and installs dependencies and browsers;
-- the `### Checks` section for `CLAUDE.md`, if a check command is missing. It names what CI runs and a faster single-file command for iterating, taken from the workflows you read.
+- the `### Checks` section for `CLAUDE.md`, if a check command is missing. It names what CI runs and a faster single-file command for iterating, taken from the workflows you read;
+- the conventions this repo doesn't follow yet, one line each, and where they go: into this PR when the repo's check command would still pass with them (a new or small repo), otherwise into one `needs-triage` issue, "Adopt the factory's conventions", which loop 1 takes from there.
 
 Let them edit before you write.
 
@@ -44,8 +46,9 @@ Let them edit before you write.
 1. `git fetch`, then create branch `software-factory` from the default branch on `origin`, in a worktree if the repo's `CLAUDE.md` says to work in worktrees.
 2. Copy `factory.yml` from this skill's directory to `.github/workflows/factory.yml`, verbatim except for `CI_WORKFLOW_NAME`, which becomes the list of CI workflow names. Write `.github/factory-setup.sh` if agreed, and make it executable. Add the `CLAUDE.md` section if agreed.
 3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this". For `needs-grilling`: `D93F0B`, "Decisions to settle in a live grilling session: run /triage". For `later`: `C5DEF5`, "Parked on purpose: not now".
-4. If the secret is missing and `command -v factory-token` finds the command (it is the factory repo's `bin/factory-token`), run `factory-token <owner>/<repo>`. When it says no token is saved, or isn't installed, the Token item stays ⬜.
-5. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from **Hand over** below.
+4. **Conventions**, as agreed. In this PR: copy each check's configuration from its entry's **How**, wire it into the check command and CI, add each standard's text to `CODING_STANDARDS.md` (create it if missing), and run the check command until it passes. As an issue: one `needs-triage` issue holding each entry in full, with the triage agent brief's acceptance criteria that the check command passes on the whole repo.
+5. If the secret is missing and `command -v factory-token` finds the command (it is the factory repo's `bin/factory-token`), run `factory-token <owner>/<repo>`. When it says no token is saved, or isn't installed, the Token item stays ⬜.
+6. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from **Hand over** below.
 
 ## 4. Hand over
 
@@ -54,6 +57,7 @@ End with this checklist. Mark each item ✅ if exploration showed it is done, or
 - ⬜/✅ **Token.** With `factory-token`: the user runs `! claude setup-token`, then `factory-token --store` in a terminal of their own (it asks for the token, hidden), then `! factory-token <owner>/<repo>`. The token stays in the keyring, so the next repo needs only the last command, and a renewed token goes to every repo with `factory-token --all`. Without `factory-token`: `! gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`, pasting the token at the `gh` prompt.
 - ⬜ **Claude GitHub App.** Installed on this repo at https://github.com/apps/claude. Without it, the factory's PRs are opened with the workflow's own token, and GitHub doesn't start CI for them. You can't check this from here, so leave it ⬜ and say so.
 - ⬜ **Merge the PR.** Give its URL.
+- ✅/— **Conventions.** Which went into the PR and the URL of the adoption issue, or "none apply".
 - ⬜ **First run.** The user labels a small issue they opened themselves `ready-for-agent`. The run's link appears as a comment on the issue.
 
 The skill is done when the PR is open, every label exists, and the checklist is printed.

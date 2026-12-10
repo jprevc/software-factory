@@ -30,8 +30,10 @@ jobs:
   # Questions triage asked go back to triage (triage.yml): the latest run's claim comment says whose they are.
   route:
     # Only the owner's own issues and comments: on a public repo anyone can write one, and its text reaches the agent.
+    # Issues filed by the factory's GitHub App (<owner>-factory, loop 3's retro) count as the owner's.
     if: >-
-      github.event.issue.user.login == github.repository_owner
+      (github.event.issue.user.login == github.repository_owner
+       || github.event.issue.user.login == format('{0}-factory[bot]', github.repository_owner))
       && !github.event.issue.pull_request
       && github.event.issue.state == 'open'
       && !contains(github.event.issue.labels.*.name, 'agent-working')

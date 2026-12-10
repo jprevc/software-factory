@@ -418,7 +418,7 @@ PR_STATUS = {
 
 RESULT_TONE = {
     "pr": "good", "pushed": "good", "fix": "good", "replied": "good",
-    "needs-info": "you", "human": "you", "ready": "good", "close": "you", "grill": "you", "stuck": "bad", "": "muted",
+    "needs-info": "you", "human": "you", "ready": "good", "close": "you", "grill": "you", "done": "good", "stuck": "bad", "": "muted",
 }
 
 
@@ -566,14 +566,14 @@ def timeline_events(d):
         cost = m.get("cost_estimate_usd")
         result = m.get("result") or ""
         what = {"implement": "implemented", "triage": "triaged", "steward": "steward round on",
-                "audit": "audited"}.get(kind, kind)
+                "audit": "audited", "retro": "ran a retro on"}.get(kind, kind)
         url = m.get("run")
         detail = f'{dur(secs)} · {m.get("turns") or "?"} turns'
         if cost is not None:
             detail += f" · ${cost:.2f} est."
         # Runs before 2026-12-10 didn't record their result.
         pill = f'<span class="pill {RESULT_TONE.get(result, "muted")}">{e(result or "run")}</span>'
-        label = ("PR" if kind == "steward" else "weekly report" if kind == "audit"
+        label = ("PR" if kind == "steward" else "weekly report" if kind == "audit" else "retro" if kind == "retro"
                  else "incident" if repo == board else "issue")
         ev.append((m["finished"], "run",
                    f'{pill}<a href="{e(url)}">{e(kind)}</a> {e(what)} {label} '
@@ -662,7 +662,7 @@ def render_numbers(d):
     for m in d["metrics"]:
         by_kind.setdefault(m["kind"], []).append(m)
     rows = []
-    for kind in ("implement", "triage", "steward", "audit"):
+    for kind in ("implement", "triage", "steward", "audit", "retro"):
         ms = by_kind.get(kind, [])
         if not ms:
             continue

@@ -11,7 +11,8 @@ LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
 LOOP 2  GlitchTip errors / restarts ─► factory-relay ─► private board issue ─► factory-triage
         ─► red test ─► factory-implement ─► PR   (or ready-for-human with the diagnosis)
         merged ─► CI green on the default branch ─► factory-autodeploy
-LOOP 3  merged PRs' `factory:` comments ─► retro ─► PRs to this repo            (todo)
+LOOP 3  a closed PR's `factory:` comments ─► factory-relay ─► retro on the board ─► factory-retro
+        ─► needs-triage issue per repo (checks, CODING_STANDARDS.md) + conventions/ PR here
 LOOP 4  factory-report (weekly) ─► report on the board ─► factory-audit ─► PR to this repo
         + suggestions for your own sessions on the report
 ```
@@ -95,6 +96,17 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
 The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, with a 1-hour token of the factory's own GitHub App (the board's `FACTORY_APP_ID` and `FACTORY_APP_KEY` secrets), minted per job and limited to the incident's repos. The app is installed on all the owner's repos, so a new app repo needs no token change: only an entry in the board's `apps.json` if it has more than one repo. PRs and relay-filed incidents show as `<app>[bot]`. The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
 
 Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
+
+## Loop 3: your `factory:` comments → better rules everywhere
+
+Start a PR comment (conversation, review or inline) with `factory:` to say how work should be done from now on, such as `factory: always sort imports with ruff, as pursegraph does`. The steward leaves these alone. When the PR is merged or closed, `host/factory-relay` files a `retro` issue on the private board quoting every such note, with the file, diff hunk and earlier thread it was left on. The board's `retro` job (`.github/workflows/board.yml`) runs `skills/factory-retro`, which, after mattpocock-skills' `retro`:
+
+- turns each note into a rule and decides its kind: a **check** (a linter or type-checker setting, run by the repo's check command and CI), a **standard** (an entry in the repo's `CODING_STANDARDS.md`, which `code-review` reads), or a **factory** change (a skill or workflow here);
+- decides its scope from your words: "always", "every project" or "in the future" make it a **convention**, binding every factory repo it fits; otherwise it binds the PR's repo;
+- files one `needs-triage` issue per repo that doesn't follow it yet, filed by the factory's GitHub App (triage and implement treat its issues as yours). Loop 1 takes it from there: triage, your `ready-for-agent`, a PR you review;
+- adds conventions to `conventions/` here (and any factory change), as a PR on this repo, and answers on the retro, which then closes.
+
+**New repos start with the latest rules.** `setup-software-factory` reads `conventions/` from this repo's default branch and brings each one that fits into the new repo: in its setup PR when the checks still pass, otherwise as one `needs-triage` issue, "Adopt the factory's conventions". Each repo keeps its own copy of its rules; `conventions/` is the template.
 
 ## Loop 4: the weekly report
 

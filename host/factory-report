@@ -306,7 +306,7 @@ def factory_section(data, since):
 
     md.append("\n### Outcomes\n")
     rows = []
-    for kind in ("implement", "triage", "steward", "audit"):
+    for kind in ("implement", "triage", "steward", "audit", "retro"):
         k = [m for m in runs if m.get("kind") == kind]
         if not k:
             continue

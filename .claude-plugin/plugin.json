@@ -1,6 +1,6 @@
 {
   "name": "software-factory",
-  "version": "0.6.6",
+  "version": "0.7.0",
   "description": "Headless loops around mattpocock-skills: ticket \u2192 PR without a human in the session, production \u2192 ticket, review \u2192 factory, sessions \u2192 efficiency.",
   "author": {
     "name": "jprevc"
@@ -9,6 +9,7 @@
   "skills": [
     "./skills/factory-audit",
     "./skills/factory-implement",
+    "./skills/factory-retro",
     "./skills/factory-steward",
     "./skills/factory-triage",
     "./skills/factory-triage-issue",
