@@ -74,7 +74,7 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
 
 The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PR and posts the comment, using the board's `FACTORY_APP_TOKEN` secret (Contents and Pull requests read/write on the app repos). The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
 
-To re-run triage: remove `ready-for-human` and add `incident` again.
+Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
 
 ### Adding an app repo
 

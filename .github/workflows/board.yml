@@ -4,6 +4,9 @@
 #             agent/incident-<n> on the app repo; the diagnosis goes on the board issue.
 #   implement runs factory-implement on the same branch when triage reproduced it, and opens
 #             the PR on the app repo ("Closes <board>#<n>").
+# The owner's comment on an incident is answered too: on one waiting for them it reruns triage
+# (which reads the comment first), on `needs-info` it reruns implement, and with a fix PR open it
+# points at the PR, where the steward answers.
 # Incidents never reach the public repos; only the code change and its PR do.
 #
 # Called from the board repo's .github/workflows/factory.yml. The board repo provides:
@@ -35,13 +38,61 @@ env:
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
-  triage:
+  # Decides what this event starts: triage, implement, a pointer to the PR, or nothing.
+  route:
     if: >-
-      github.event.label.name == 'incident'
-      && github.event.issue.user.login == github.repository_owner
+      github.event.issue.user.login == github.repository_owner
+      && contains(github.event.issue.labels.*.name, 'incident')
       && !contains(github.event.issue.labels.*.name, 'agent-working')
-      && !contains(github.event.issue.labels.*.name, 'ready-for-human')
       && !contains(github.event.issue.labels.*.name, 'wontfix')
+      && (
+        (github.event_name == 'issues' && github.event.label.name == 'incident'
+         && !contains(github.event.issue.labels.*.name, 'ready-for-human'))
+        || (github.event_name == 'issue_comment' && github.event.issue.state == 'open'
+            && github.event.comment.user.login == github.repository_owner)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      app-repo: ${{ steps.route.outputs.repo }}
+    steps:
+      - id: route
+        env:
+          APP_TOKEN: ${{ secrets.FACTORY_APP_TOKEN }}
+          BODY: ${{ github.event.comment.body }}
+          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
+        run: |
+          mode() { echo "mode=$1" >> "$GITHUB_OUTPUT"; echo "mode: $1"; exit 0; }
+          name=$(jq -r '[.[] | select(startswith("app:")) | ltrimstr("app:")][0] // ""' <<<"$LABELS")
+          if [[ -z $name ]]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 No \`app:<repo>\` label, so no repo to work in."
+            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label ready-for-human
+            mode none
+          fi
+          repo=$GITHUB_REPOSITORY_OWNER/$name
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          [[ $GITHUB_EVENT_NAME == issues ]] && mode triage
+
+          # A `factory:` comment is a note for improving the factory, not for this incident.
+          grep -qviE '^[[:space:]]*(factory:|$)' <<<"$BODY" || mode none
+          pr=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$repo" --head "$BRANCH" --state open --json url -q '.[0].url')
+          if [[ -n $pr ]]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The fix is in review at $pr. Comment there and the steward answers."
+            mode none
+          fi
+          if jq -e 'index("needs-info")' <<<"$LABELS" >/dev/null; then
+            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label needs-info
+            mode implement
+          fi
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label ready-for-human
+          mode triage
+
+  triage:
+    needs: route
+    if: needs.route.outputs.mode == 'triage'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -50,20 +101,7 @@ jobs:
       issues: write
     outputs:
       result: ${{ steps.result.outputs.result }}
-      app-repo: ${{ steps.app.outputs.repo }}
     steps:
-      - name: App repo from the app label
-        id: app
-        run: |
-          name=$(gh issue view "$N" -R "$GITHUB_REPOSITORY" --json labels \
-            -q '[.labels[].name | select(startswith("app:")) | ltrimstr("app:")][0] // ""')
-          if [[ -z $name ]]; then
-            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 No \`app:<repo>\` label, so no repo to triage in."
-            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label ready-for-human
-            exit 1
-          fi
-          echo "repo=$GITHUB_REPOSITORY_OWNER/$name" >> "$GITHUB_OUTPUT"
-
       - name: Claim the issue
         run: |
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
@@ -71,7 +109,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          repository: ${{ steps.app.outputs.repo }}
+          repository: ${{ needs.route.outputs.app-repo }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -102,7 +140,7 @@ jobs:
         id: publish
         if: always() && steps.agent.outcome != 'skipped'
         with:
-          app-repo: ${{ steps.app.outputs.repo }}
+          app-repo: ${{ needs.route.outputs.app-repo }}
           app-token: ${{ secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
           start-sha: ${{ steps.start.outputs.sha }}
@@ -141,8 +179,11 @@ jobs:
           kind: triage
 
   implement:
-    needs: triage
-    if: needs.triage.outputs.result == 'fix'
+    needs: [route, triage]
+    if: >-
+      always()
+      && (needs.triage.outputs.result == 'fix'
+          || (needs.route.outputs.mode == 'implement' && needs.triage.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:
@@ -151,11 +192,15 @@ jobs:
       issues: write
     steps:
       - name: Claim the issue
-        run: gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
+        run: |
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
+          if [[ ${{ needs.route.outputs.mode }} == implement ]]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is implementing this with your answers: $RUN_URL"
+          fi
 
       - uses: actions/checkout@v4
         with:
-          repository: ${{ needs.triage.outputs.app-repo }}
+          repository: ${{ needs.route.outputs.app-repo }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -186,7 +231,7 @@ jobs:
         id: publish
         if: always() && steps.agent.outcome != 'skipped'
         with:
-          app-repo: ${{ needs.triage.outputs.app-repo }}
+          app-repo: ${{ needs.route.outputs.app-repo }}
           app-token: ${{ secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
           start-sha: ${{ steps.start.outputs.sha }}
