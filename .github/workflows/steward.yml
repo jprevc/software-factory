@@ -226,7 +226,8 @@ jobs:
           fi
           echo "result: ${result:-none}"
           case $result in
-            "FACTORY_RESULT: pushed"|"FACTORY_RESULT: replied") ;;
+            # A round that did its work hands the PR back to the steward, whatever an earlier round left.
+            "FACTORY_RESULT: pushed"|"FACTORY_RESULT: replied") gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --remove-label ready-for-human ;;
             "FACTORY_RESULT: stuck") gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label ready-for-human ;;
             *)
               gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward's round ended without a result, so this PR is yours now: $RUN_URL"
