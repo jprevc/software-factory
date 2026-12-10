@@ -13,6 +13,9 @@ inputs:
     required: true
   budget-usd:
     required: true
+  allowed-bots:
+    description: Bots whose events may start the run (the factory's own app files incidents and reports).
+    default: ""
 outputs:
   execution-file:
     value: ${{ steps.claude.outputs.execution_file }}
@@ -32,6 +35,7 @@ runs:
         claude_code_oauth_token: ${{ inputs.oauth-token }}
         github_token: ${{ inputs.github-token }}
         prompt: ${{ inputs.prompt }}
+        allowed_bots: ${{ inputs.allowed-bots }}
         plugin_marketplaces: |
           https://github.com/anthropics/claude-plugins-official.git
           https://github.com/jprevc/software-factory.git

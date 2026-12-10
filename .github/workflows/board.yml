@@ -179,6 +179,7 @@ jobs:
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+          allowed-bots: ${{ steps.app.outputs.app-slug }}
           prompt: /software-factory:factory-triage ${{ github.event.issue.number }}
           budget-usd: ${{ inputs.triage-budget-usd }}
 
@@ -267,6 +268,7 @@ jobs:
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+          allowed-bots: ${{ steps.app.outputs.app-slug }}
           prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
           budget-usd: ${{ inputs.implement-budget-usd }}
 
@@ -355,6 +357,7 @@ jobs:
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+          allowed-bots: ${{ steps.app.outputs.app-slug }}
           prompt: /software-factory:factory-audit ${{ github.event.issue.number }}
           budget-usd: ${{ inputs.audit-budget-usd }}
 
