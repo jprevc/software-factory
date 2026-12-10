@@ -45,6 +45,8 @@ runs:
           echo "pushed $repo $BRANCH"
           pr=$FACTORY_BOARD/pr/$name
           [[ -s $pr/title.txt && -s $pr/body.md ]] || continue
+          # No tool attribution in PR text (the owner's rule; the agent's settings turn it off too).
+          sed -i -E '/Generated with \[Claude Code\]|^Co-Authored-By: /Id' "$pr/body.md"
           printf '\n\nCloses %s#%s\n' "$GITHUB_REPOSITORY" "$N" >> "$pr/body.md"
           url=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$repo" --head "$BRANCH" --state open --json url -q '.[0].url')
           if [[ -z $url ]]; then

@@ -96,6 +96,14 @@ def describe(name, inp):
     return ""
 
 
+def outcome(m):
+    """A run's FACTORY_RESULT; `none (<how the session ended>)` without one; `not recorded` for
+    artifacts from before the result was recorded."""
+    if "result" not in m:
+        return "not recorded"
+    return m["result"] or (f"none ({m['subtype']})" if m.get("subtype") else "none")
+
+
 def result_size(content):
     if isinstance(content, str):
         return len(content)
@@ -302,10 +310,10 @@ def factory_section(data, since):
         k = [m for m in runs if m.get("kind") == kind]
         if not k:
             continue
-        res = collections.Counter(m.get("result") or "none" for m in k)
+        res = collections.Counter(outcome(m) for m in k)
         rows.append([kind, len(k), ", ".join(f"{r} {n}" for r, n in res.most_common()),
                      f"${sum(m.get('cost_estimate_usd') or 0 for m in k):.2f}",
-                     f"{statistics.median((m.get('duration_ms') or 0) / 60000 for m in k):.0f} min",
+                     f"{statistics.median((m.get('duration_ms') or 0) / 60000 for m in k):.1f} min",
                      f"{statistics.median(m.get('turns') or 0 for m in k):.0f}"])
     md.append(table(["kind", "runs", "results", "cost", "median time", "median turns"], rows))
     if merged:
@@ -319,7 +327,7 @@ def factory_section(data, since):
     md.append("\n### The most expensive runs\n")
     top = sorted(runs, key=lambda m: -(m.get("cost_estimate_usd") or 0))[:3]
     md.append(table(["run", "kind", "result", "cost", "turns", "tools", "results > 20k"], [
-        [f"[{m['repo'].split('/')[1]}#{m['issue']}]({m['run']})", m.get("kind"), m.get("result") or "none",
+        [f"[{m['repo'].split('/')[1]}#{m['issue']}]({m['run']})", m.get("kind"), outcome(m),
          f"${m.get('cost_estimate_usd') or 0:.2f}", m.get("turns"),
          ", ".join(f"{k} {v}" for k, v in sorted((m.get("tools") or {}).items(), key=lambda x: -x[1])[:5]),
          "; ".join(f"{t} {w} {c // 1000}k".replace("  ", " ") for t, w, c in m.get("big_results") or [])

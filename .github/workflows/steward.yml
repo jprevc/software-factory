@@ -185,6 +185,8 @@ jobs:
             --allowedTools Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch
           settings: |
             {
+              "attribution": {"commit": "", "pr": ""},
+              "includeCoAuthoredBy": false,
               "permissions": {
                 "deny": [
                   "AskUserQuestion",

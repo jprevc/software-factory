@@ -11,5 +11,10 @@
       "Bash(git push origin main:*)",
       "Bash(git push origin HEAD:main:*)"
     ]
-  }
+  },
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "includeCoAuthoredBy": false
 }

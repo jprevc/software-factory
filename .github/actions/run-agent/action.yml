@@ -48,6 +48,8 @@ runs:
         # The agent only commits. The workflow pushes, opens the PR and posts on the board.
         settings: |
           {
+            "attribution": {"commit": "", "pr": ""},
+            "includeCoAuthoredBy": false,
             "permissions": {
               "deny": [
                 "AskUserQuestion",
