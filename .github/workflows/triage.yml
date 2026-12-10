@@ -120,7 +120,7 @@ jobs:
                 jq -r '"# PR #\(.number) \(.title)\n\(.state), branch \(.headRefName), opened \(.createdAt[:10])\(if .mergedAt then ", merged \(.mergedAt[:10])" elif .closedAt then ", closed \(.closedAt[:10])" else "" end)\n\n\(.body)"' \
                   <<<"$p" > "$dir/history/pr-$(jq -r .number <<<"$p").md"
               done
-          echo "history: $(ls "$dir/history" | wc -l) files"
+          echo "history: $(find "$dir/history" -type f | wc -l) files"
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
