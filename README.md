@@ -108,6 +108,10 @@ Your comment on an incident gets an answer: on one waiting for you, triage runs 
 - The board's `audit` job runs `skills/factory-audit` on it, on a checkout of this repo. Where a factory-run number has a cause in a skill or workflow line, it changes at most two things and opens a PR here (`agent/report-<n>`). With thin data it changes nothing. It always answers on the report: what it changed or why not, the leads it couldn't explain, and suggestions for your own sessions, which stay on the private board because this repo is public. An answered report is closed; a report the audit couldn't answer stays open.
 - The dashboard's **Weekly report** section is where you read it: the headline numbers with their change from last week, the audit's answer, the waste suspects in your sessions and the trend. `factory-report weekly` saves the numbers for it in `latest.json`; the issue is the record.
 
+### How an app repo calls the factory
+
+Each app repo has one file, `.github/workflows/factory.yml`, a verbatim copy of `skills/setup-software-factory/factory.yml` with the repo's CI workflow names filled in. It forwards every event the factory might need (labels, comments, reviews, closed PRs, CI results, pushes to the default branch) to the router `.github/workflows/factory.yml` in this repo, with the most permissions any factory job needs. The router decides what runs: triage, implement, the steward, and later loop 3. Each job re-checks its event and asks only for its own permissions. A change to the factory, even a new job or loop, is a change to this repo only; the app repos' file changes only if the factory ever needs an event it doesn't forward.
+
 ### Adding an app repo
 
 Install the plugin once (`claude plugin marketplace add jprevc/software-factory`, then `claude plugin install software-factory@software-factory`). Then, in the app repo, after `/setup-matt-pocock-skills`, run:

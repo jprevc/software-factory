@@ -1,0 +1,53 @@
+# The factory's router. Each app repo's .github/workflows/factory.yml (skills/setup-software-factory/factory.yml)
+# forwards every event the factory might need to this workflow and never changes, so new jobs, new routing
+# and new loops are changes to this repo only. Each job below re-checks its event and asks only for the
+# permissions it needs; the app repo's caller grants the ceiling.
+name: factory
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  # A comment on an issue goes to both triage and implement: the one whose questions it answers runs.
+  triage:
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'needs-triage')
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+    uses: jprevc/software-factory/.github/workflows/triage.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    permissions:
+      contents: write
+      issues: write
+
+  implement:
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent')
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+    uses: jprevc/software-factory/.github/workflows/implement.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+
+  steward:
+    if: >-
+      github.event_name == 'pull_request_review'
+      || github.event_name == 'workflow_run'
+      || github.event_name == 'push'
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+    uses: jprevc/software-factory/.github/workflows/steward.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write

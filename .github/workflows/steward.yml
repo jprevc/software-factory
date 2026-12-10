@@ -2,8 +2,8 @@
 # It wakes on the owner's review or comment, a red CI run, or a conflict with the default branch,
 # and pushes a fix or replies. It never merges.
 #
-# Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml),
-# which subscribes to pull_request_review, issue_comment, workflow_run (the repo's CI) and push.
+# Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
+# It acts on pull_request_review, issue_comment on a PR, workflow_run (the repo's CI) and push.
 name: factory-steward
 
 on:

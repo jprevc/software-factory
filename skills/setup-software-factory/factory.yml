@@ -1,8 +1,8 @@
-# Software factory.
-# Loop 1: label one of your own issues `needs-triage` and the factory checks it and writes a brief;
-# label it `ready-for-agent` and a PR comes back.
-# Steward: the factory keeps its agent/* PRs mergeable and answers your reviews until you merge.
-# The shared workflows and skills live in jprevc/software-factory.
+# Software factory. This file forwards the repo's events to the factory and never needs to change:
+# what runs is decided in jprevc/software-factory/.github/workflows/factory.yml.
+# - Label one of your own issues `needs-triage`: the factory checks it and writes an agent brief.
+# - Label one `ready-for-agent`: a PR comes back, and the steward keeps it mergeable and answers
+#   your reviews until you merge.
 # (Loop 2's incidents live on the private factory board, not here.)
 # Needs: secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) and the Claude GitHub App
 # installed on this repo. Repo-specific setup for the checks: .github/factory-setup.sh.
@@ -11,10 +11,12 @@ name: factory
 on:
   issues:
     types: [labeled]
-  pull_request_review:
-    types: [submitted]
   issue_comment:
     types: [created]
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [closed]
   workflow_run:
     # The repo's CI workflows, by name.
     workflows: [CI_WORKFLOW_NAME]
@@ -23,36 +25,11 @@ on:
     branches: [main, master]
 
 jobs:
-  triage:
-    if: >-
-      (github.event_name == 'issues' && github.event.label.name == 'needs-triage')
-      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
-    uses: jprevc/software-factory/.github/workflows/triage.yml@main
+  factory:
+    uses: jprevc/software-factory/.github/workflows/factory.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-    permissions:
-      contents: write
-      issues: write
-
-  # A comment on an issue goes to both: the one whose questions it answers runs.
-  implement:
-    if: >-
-      (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent')
-      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
-    uses: jprevc/software-factory/.github/workflows/implement.yml@main
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
-
-  steward:
-    if: github.event_name != 'issues'
-    uses: jprevc/software-factory/.github/workflows/steward.yml@main
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    # The most any factory job needs; each job inside asks only for its own share.
     permissions:
       actions: write
       contents: write

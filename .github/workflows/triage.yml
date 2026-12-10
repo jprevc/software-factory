@@ -4,7 +4,7 @@
 # (needs-info) or a case for closing (ready-for-human: the owner closes it). It never starts
 # implement itself. The owner's comment on a needs-info issue whose questions triage asked runs it again.
 #
-# Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml).
+# Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
 # The agent has no GitHub access: the workflow gives it the issue and the repo's recent issues and
 # PRs as files, then posts its comment, sets the labels and pushes the red test it may commit.
 name: factory-triage-issue
