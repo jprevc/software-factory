@@ -112,6 +112,10 @@ Your comment on an incident gets an answer: on one waiting for you, triage runs 
 
 Each app repo has one file, `.github/workflows/factory.yml`, a verbatim copy of `skills/setup-software-factory/factory.yml` with the repo's CI workflow names filled in. It forwards every event the factory might need (labels, comments, reviews, closed PRs, CI results, pushes to the default branch) to the router `.github/workflows/factory.yml` in this repo, with the most permissions any factory job needs. The router decides what runs: triage, implement, the steward, and later loop 3. Each job re-checks its event and asks only for its own permissions. A change to the factory, even a new job or loop, is a change to this repo only; the app repos' file changes only if the factory ever needs an event it doesn't forward.
 
+### The factory on its own repo
+
+The factory runs on this repo like on an app repo: `needs-triage` and `ready-for-agent` issues, the steward on its PRs, the audit's PRs from loop 4. Its trigger is `.github/workflows/self.yml`, a copy of the app repos' file under another name, because `.github/workflows/factory.yml` here is the router. Its check is `scripts/check` (CI: `.github/workflows/check.yml`, plus `actionlint`). A merged change reaches every app repo at once, so review factory PRs with that blast radius in mind.
+
 ### Adding an app repo
 
 Install the plugin once (`claude plugin marketplace add jprevc/software-factory`, then `claude plugin install software-factory@software-factory`). Then, in the app repo, after `/setup-matt-pocock-skills`, run:

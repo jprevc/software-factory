@@ -1,0 +1,41 @@
+# This repo's own trigger: the factory runs on the factory repo too. It is a copy of
+# skills/setup-software-factory/factory.yml under another name, because .github/workflows/factory.yml
+# here is the router every app repo calls. Like the app repos' copy, it never needs to change.
+# Software factory. This file forwards the repo's events to the factory and never needs to change:
+# what runs is decided in jprevc/software-factory/.github/workflows/factory.yml.
+# - Label one of your own issues `needs-triage`: the factory checks it and writes an agent brief.
+# - Label one `ready-for-agent`: a PR comes back, and the steward keeps it mergeable and answers
+#   your reviews until you merge.
+# (Loop 2's incidents live on the private factory board, not here.)
+# Needs: secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) and the Claude GitHub App
+# installed on this repo. Repo-specific setup for the checks: .github/factory-setup.sh.
+name: factory
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [closed]
+  workflow_run:
+    # The repo's CI workflows, by name.
+    workflows: [check]
+    types: [completed]
+  push:
+    branches: [main, master]
+
+jobs:
+  factory:
+    uses: jprevc/software-factory/.github/workflows/factory.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    # The most any factory job needs; each job inside asks only for its own share.
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write

@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 The factory's loop 1 runs on GitHub Actions. When the repo owner labels one of their own issues `needs-triage`, the shared `triage.yml` checks it and writes an agent brief. When they label one `ready-for-agent`, the shared workflow `jprevc/software-factory/.github/workflows/implement.yml` runs `factory-implement` on a disposable runner and opens a PR. The shared `steward.yml` then keeps that PR mergeable and answers the owner's reviews until they merge it. This skill wires one repo to all three:
 
-- `.github/workflows/factory.yml`: the caller, copied from `factory.yml` in this skill's directory, **verbatim** except for `CI_WORKFLOW_NAME`. It forwards the repo's events to the factory's router (`.github/workflows/factory.yml` in the factory repo) and never needs to change;
+- `.github/workflows/factory.yml`: the caller, copied from `factory.yml` in this skill's directory, **verbatim** except for `CI_WORKFLOW_NAME`. It forwards the repo's events to the factory's router (`.github/workflows/factory.yml` in the factory repo) and never needs to change. In jprevc/software-factory itself, that path is the router, so the copy there is `.github/workflows/self.yml`;
 - `.github/factory-setup.sh`, only when the repo's checks need something the shared workflow doesn't already provide (it provides uv and Node 22);
 - a check command named in `CLAUDE.md`, because `factory-implement` runs the one it finds there;
 - the labels the factory moves issues through.
