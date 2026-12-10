@@ -404,7 +404,10 @@ def sessions_section(files, since):
     md.append("\nLargest sessions: " + "; ".join(
         f"{s['project']} {s['id']} ({fmt_tokens(size([s]))} input, {s['requests']} requests, "
         f"{s['compactions']} compactions)" for s in heavy) + ".\n")
-    return "".join(md), totals
+    detail = {"big": rows, "extra_reads": sum(rep.values()), "tool_errors": errors, "denials": denials,
+              "cache_share": round(tok["cache_read_input_tokens"] / max(total_in, 1), 3),
+              "largest": [[s["project"], s["host"], size([s]), s["requests"], s["compactions"]] for s in heavy]}
+    return "".join(md), totals, detail
 
 
 def trend(history):
@@ -435,7 +438,7 @@ def weekly(args):
                        capture_output=True, text=True, check=True)
     mine.write_text(r.stdout)
     fmd, ftot = factory_section(data, since)
-    smd, stot = sessions_section(sorted(STATE.glob("sessions-*.json")), since)
+    smd, stot, sdetail = sessions_section(sorted(STATE.glob("sessions-*.json")), since)
     hist_file = STATE / "history.jsonl"
     history = [json.loads(l) for l in hist_file.read_text().splitlines()] if hist_file.exists() else []
     history = [h for h in history if h["week"] != week] + [{"week": week, "factory": ftot, "sessions": stot}]
@@ -450,6 +453,11 @@ def weekly(args):
     issue = github_post(f"/repos/{board}/issues", {
         "title": f"Factory report: week from {week}", "body": body, "labels": ["report"]})
     hist_file.write_text("".join(json.dumps(h) + "\n" for h in history))
+    # For the dashboard's Weekly report section; the issue stays the record and the audit's trigger.
+    (STATE / "latest.json").write_text(json.dumps({
+        "week": week, "filed": now().isoformat(timespec="seconds"), "board": board,
+        "issue": issue["number"], "url": issue["html_url"], "factory": ftot, "sessions": stot,
+        "detail": sdetail}))
     print(f"filed {issue['html_url']}")
 
 

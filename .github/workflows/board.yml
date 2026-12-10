@@ -311,6 +311,7 @@ jobs:
   # Loop 4: factory-report files the weekly report on the board, labelled `report`. factory-audit
   # reads it, changes the factory where a number has a cause in this repo (a PR on the factory
   # repo), and answers on the issue with what it changed and what it suggests for your own sessions.
+  # An answered report is closed: the dashboard shows it. One without an answer stays open.
   audit:
     if: >-
       github.event_name == 'issues'
@@ -381,8 +382,14 @@ jobs:
             result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
           fi
           echo "result: ${result:-none}, PR: ${PR_URL:-none}"
-          [[ -n $result ]] || gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The audit ended without a result: $RUN_URL"
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working
+          if [[ -z $result ]]; then
+            # Left open, so it shows on GitHub that the audit needs a look.
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The audit ended without a result: $RUN_URL"
+          else
+            # The dashboard shows the report and this answer; the closed issue is the record.
+            gh issue close "$N" -R "$GITHUB_REPOSITORY" --reason completed
+          fi
 
       - uses: jprevc/software-factory/.github/actions/run-metrics@main
         if: always()

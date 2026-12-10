@@ -15,6 +15,7 @@ State:  ~/.local/state/factory-dashboard/ (data.json, metrics cache).
 import html
 import io
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -33,6 +34,7 @@ RELAY_STATE = Path.home() / ".local/state/factory-relay"
 STATE_DIR = Path.home() / ".local/state/factory-dashboard"
 CACHE_DIR = STATE_DIR / "metrics"
 DATA_FILE = STATE_DIR / "data.json"
+REPORT_STATE = Path.home() / ".local/state/factory-report"
 WINDOW = timedelta(days=30)
 TIMELINE = timedelta(days=14)
 API = "https://api.github.com"
@@ -106,7 +108,9 @@ class GitHub:
 def ci_state(gh, repo, sha):
     runs = gh.get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100")["check_runs"]
     runs = [r for r in runs if not r["name"].startswith(("steward", "implement", "gate"))]
-    if not runs or any(r["status"] != "completed" for r in runs):
+    if not runs:
+        return "none"
+    if any(r["status"] != "completed" for r in runs):
         return "pending"
     if all(r["conclusion"] in ("success", "neutral", "skipped") for r in runs):
         return "green"
@@ -147,7 +151,7 @@ def pr_status(pr):
         return "conflict"
     if pr["ci"] == "red":
         return "ci-red"
-    if pr["ci"] == "pending":
+    if pr["ci"] == "pending" or (pr["ci"] == "none" and now() - parse_time(pr["created"]) < timedelta(minutes=10)):
         return "ci-running"
     return "review"
 
@@ -240,6 +244,24 @@ def collect_metrics(gh, repo, since):
     return out
 
 
+def collect_report(gh):
+    """The latest weekly report (factory-report's latest.json) and the audit's answer on its issue."""
+    f = REPORT_STATE / "latest.json"
+    if not f.exists():
+        return None
+    r = json.loads(f.read_text())
+    hist = REPORT_STATE / "history.jsonl"
+    r["history"] = [json.loads(l) for l in hist.read_text().splitlines() if l.strip()][-6:] if hist.exists() else []
+    issue = gh.get(f"/repos/{r['board']}/issues/{r['issue']}")
+    r["state"] = issue["state"]
+    r["auditing"] = any(l["name"] == "agent-working" for l in issue["labels"])
+    answers = [c for c in gh.get(f"/repos/{r['board']}/issues/{r['issue']}/comments?per_page=50")
+               if c["user"]["type"] == "Bot" and not (c["body"] or "").lstrip().startswith("🏭")]
+    r["audit"] = ({"text": answers[-1]["body"], "url": answers[-1]["html_url"], "at": answers[-1]["created_at"]}
+                  if answers else None)
+    return r
+
+
 def collect_host():
     host = {"units": {}, "relay": {}, "deploys": []}
     for unit in ("factory-relay", "factory-autodeploy"):
@@ -290,6 +312,10 @@ def collect():
             data["errors"].append(f"{what}: {e}")
             return []
 
+    # The audit's PRs (loop 4) are on the factory repo itself.
+    factory_repo = cfg.get("factory_repo", f"{owner}/software-factory")
+    data["prs"] += attempt(f"{factory_repo} PRs", lambda: collect_prs(gh, factory_repo, owner, since))
+    data["report"] = attempt("weekly report", lambda: collect_report(gh)) if board else None
     for repo in repos:
         data["prs"] += attempt(f"{repo} PRs", lambda: collect_prs(gh, repo, owner, since))
         data["issues"] += attempt(f"{repo} issues", lambda: collect_issues(gh, repo, since))
@@ -561,7 +587,7 @@ def render_numbers(d):
     for m in d["metrics"]:
         by_kind.setdefault(m["kind"], []).append(m)
     rows = []
-    for kind in ("implement", "triage", "steward"):
+    for kind in ("implement", "triage", "steward", "audit"):
         ms = by_kind.get(kind, [])
         if not ms:
             continue
@@ -584,6 +610,101 @@ def render_numbers(d):
              if rows else empty("No run metrics yet."))
     note = "Cost is Claude Code's API-price estimate; runs use the subscription."
     return section("Last 30 days", f'<div class="tiles">{tile_html}</div>{table}<p class="foot">{note}</p>')
+
+
+def md_inline(t):
+    t = e(t)
+    t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
+    t = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)
+    t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', t)
+    return re.sub(r'(?<![=">])(https?://[^\s<]+)', r'<a href="\1">\1</a>', t)
+
+
+def md_block(text):
+    """Enough markdown for the audit's answer: paragraphs, lists, headings, code, bold, links."""
+    out, lst = [], None
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:([-*])|(\d+)\.)\s+(.*)", line)
+        kind = ("ul" if m.group(1) else "ol") if m else None
+        if lst and kind != lst:
+            out.append(f"</{lst}>")
+            lst = None
+        if m:
+            if not lst:
+                out.append(f"<{kind}>")
+                lst = kind
+            out.append(f"<li>{md_inline(m.group(3))}</li>")
+        elif line.startswith("#"):
+            out.append(f"<h3>{md_inline(line.lstrip('# '))}</h3>")
+        elif line.strip():
+            out.append(f"<p>{md_inline(line)}</p>")
+    if lst:
+        out.append(f"</{lst}>")
+    return "".join(out)
+
+
+def tokens(n):
+    return f"{n / 1e6:.0f} M" if n >= 1e7 else f"{n / 1e6:.1f} M" if n >= 1e6 else f"{n / 1e3:.0f} k"
+
+
+def render_report(d):
+    r = d.get("report")
+    if not r:
+        return section("Weekly report", empty("No report yet: factory-report files one every Monday at 07:00."))
+    prev = next((h for h in reversed(r["history"]) if h["week"] < r["week"]), None)
+
+    def delta(group, key, fmt, better="down"):
+        if not prev or prev[group].get(key) is None or r[group].get(key) is None:
+            return "no earlier week"
+        diff = r[group][key] - prev[group][key]
+        if not diff:
+            return "same as last week"
+        good = (diff < 0) == (better == "down")
+        return f'<span class="{"up" if good else "worse"}">{"+" if diff > 0 else "−"}{fmt(abs(diff))}</span> vs last week'
+    f, ss, det = r["factory"], r["sessions"], r.get("detail") or {}
+    tiles = [
+        ("Factory runs", f["runs"], delta("factory", "runs", str, "none")),
+        ("Factory cost est.", f"${f['cost']:.2f}", delta("factory", "cost", lambda x: f"${x:.2f}")),
+        ("Agent PRs merged", f["merged"], delta("factory", "merged", str, "up")),
+        ("Median PR → merge", f"{f['median_hours_to_merge']} h" if "median_hours_to_merge" in f else "–",
+         delta("factory", "median_hours_to_merge", lambda x: f"{x:.1f} h")),
+        ("Your sessions", ss["sessions"], delta("sessions", "sessions", str, "none")),
+        ("Your input tokens", tokens(ss["input_tokens"]),
+         f'{det["cache_share"]:.0%} from cache' if "cache_share" in det else ""),
+        ("Results > 20k chars", ss["big_results"], delta("sessions", "big_results", str)),
+        ("Compactions", ss["compactions"], delta("sessions", "compactions", str)),
+    ]
+    tile_html = "".join(f'<div class="tile"><div class="v">{e(v)}</div><div class="k">{e(k)}</div>'
+                        f'<div class="s">{sub}</div></div>' for k, v, sub in tiles)
+    if r.get("audit"):
+        audit = (f'<div class="audit">{md_block(r["audit"]["text"])}</div>'
+                 f'<p class="foot">The audit\'s answer, {e(ago(r["audit"]["at"]))} · '
+                 f'<a href="{e(r["audit"]["url"])}">on the issue</a></p>')
+    elif r.get("auditing"):
+        audit = '<p class="empty"><span class="pill busy">Auditing</span>The factory is reading this report.</p>'
+    else:
+        audit = empty("No answer from the audit yet.")
+    big = "".join(f'<tr><td><code>{e(w)}</code></td><td class="n">{n}</td><td class="n">{e(c)}</td></tr>'
+                  for w, n, c in det.get("big", [])[:6])
+    waste = (f'<table><thead><tr><th>Results over 20k characters from</th><th class="n">Times</th>'
+             f'<th class="n">Characters</th></tr></thead><tbody>{big}</tbody></table>' if big else "")
+    waste += (f'<p class="foot">{det.get("extra_reads", 0)} repeated reads · {det.get("tool_errors", 0)} failed '
+              f'tool calls, {det.get("denials", 0)} of them denied</p>' if det else "")
+    trend_rows = "".join(
+        f'<tr><td>{e(h["week"])}</td><td class="n">{h["factory"]["runs"]}</td><td class="n">${h["factory"]["cost"]:.2f}</td>'
+        f'<td class="n">{h["factory"]["merged"]}</td><td class="n">{h["sessions"]["sessions"]}</td>'
+        f'<td class="n">{tokens(h["sessions"]["input_tokens"])}</td><td class="n">{h["sessions"]["big_results"]}</td></tr>'
+        for h in reversed(r["history"]))
+    trend = (f'<table><thead><tr><th>Week from</th><th class="n">Runs</th><th class="n">Cost</th><th class="n">Merged</th>'
+             f'<th class="n">Your sessions</th><th class="n">Input tokens</th><th class="n">&gt;20k</th></tr></thead>'
+             f'<tbody>{trend_rows}</tbody></table>')
+    body = (f'<div class="tiles">{tile_html}</div>'
+            f'<div class="grid"><div><h3 class="sub">What the audit says</h3>{audit}</div>'
+            f'<div><h3 class="sub">Waste suspects in your sessions</h3>{waste or empty("None this week.")}'
+            f'<h3 class="sub">Trend</h3>{trend}</div></div>'
+            f'<p class="foot"><a href="{e(r["url"])}">The full report</a> (board issue, '
+            f'{"closed once audited" if r["state"] == "closed" else "open"}) · filed {e(local(r["filed"]))}</p>')
+    return section(f"Weekly report · week from {r['week']}", body)
 
 
 CSS = """
@@ -635,6 +756,10 @@ code{font-family:var(--mono);font-size:12.5px}
 .quote{color:var(--muted)}
 .errors{background:var(--bad-bg);color:var(--bad);border-radius:8px;padding:10px 14px;font-size:13px;margin-bottom:18px}
 .errors ul{margin:4px 0 0;padding-left:18px}
+h3.sub{font-size:13px;margin:4px 0 8px}h3.sub:not(:first-child){margin-top:18px}
+.audit{font-size:14px}.audit p{margin:0 0 8px}.audit ul,.audit ol{margin:0 0 10px;padding-left:20px}
+.audit li{margin:2px 0}.audit h3{font-size:13px;margin:12px 0 6px}
+.up{color:var(--good)}.worse{color:var(--bad)}
 """
 
 
@@ -656,6 +781,7 @@ def render(d):
 {render_health(d)}{errors}
 <div class="grid"><div>{waiting}</div><div>{render_now(d)}</div></div>
 {render_numbers(d)}
+{render_report(d)}
 {render_timeline(d)}
 </main></body></html>"""
 
