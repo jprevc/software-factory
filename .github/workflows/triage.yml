@@ -104,7 +104,10 @@ jobs:
           dir=$RUNNER_TEMP/factory-triage
           mkdir -p "$dir/history"
           echo "FACTORY_TRIAGE=$dir" >> "$GITHUB_ENV"
-          gh issue view "$N" --comments > "$dir/issue.md"
+          # Not `gh issue view --comments`: without a terminal it prints the comments only.
+          gh issue view "$N" --json title,body,author,createdAt,labels,comments | jq -r --arg n "$N" '
+            "# #\($n) \(.title)\nOpened by \(.author.login) on \(.createdAt[:10]). Labels: \([.labels[].name] | join(", "))\n\n\(.body)\n\n## Comments\n"
+            + ([.comments[] | "\n### \(.author.login), \(.createdAt[:16] | sub("T"; " "))\n\n\(.body)\n"] | join(""))' > "$dir/issue.md"
           gh issue list --state all --limit 300 --author "$OWNER" --json number,title,body,state,createdAt,closedAt \
             | jq -c --argjson n "$N" '.[] | select(.number != $n)' \
             | while IFS= read -r i; do
