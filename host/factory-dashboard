@@ -8,7 +8,8 @@ It reads GitHub (the app repos and the private board, with the relay's token), t
 metrics artifacts the factory uploads, and the relay's and autodeploy's state on this host.
 The page shows private incident titles: keep the port LAN/Tailscale-only.
 
-Config: ~/.config/factory-relay/apps.json and github-token, shared with factory-relay.
+Config: ~/.config/factory-relay/apps.json, shared with factory-relay; the GitHub token comes from
+factory-github-token (the factory app's).
 State:  ~/.local/state/factory-dashboard/ (data.json, metrics cache).
 """
 import html
@@ -42,6 +43,12 @@ QUEUE_LABELS = ("ready-for-agent", "agent-working")
 
 def now():
     return datetime.now(timezone.utc)
+
+
+def github_token():
+    """The factory app's installation token (factory-github-token caches it), or the old personal token."""
+    return subprocess.run([str(Path.home() / ".local/bin/factory-github-token")],
+                          capture_output=True, text=True, check=True).stdout.strip()
 
 
 def parse_time(s):
@@ -264,7 +271,7 @@ def collect_host():
 
 def collect():
     cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
-    gh = GitHub((CONFIG_DIR / "github-token").read_text().strip())
+    gh = GitHub(github_token())
     since = now() - WINDOW
     board = cfg.get("board")
     repos = [a["repo"] for a in cfg["apps"]]

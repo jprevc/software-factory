@@ -19,7 +19,7 @@ NTFY=$HOME/.local/bin/notify-ntfy.sh
 DRY=${1:-}
 mkdir -p "$STATE_DIR"
 [[ -e $CFG/autodeploy-paused ]] && { echo "paused"; exit 0; }
-TOKEN=$(<"$CFG/github-token")
+TOKEN=$("$HOME/.local/bin/factory-github-token")   # the factory app's, or the old personal token
 
 say() { printf '%s\n' "$*"; }
 notify() { say "ntfy [$3] $1: $2"; [[ $DRY == --dry-run ]] || "$NTFY" "$1" "$2" "$3"; }

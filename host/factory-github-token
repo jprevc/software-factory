@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# factory-github-token: print a GitHub token for the factory's host scripts (relay, autodeploy,
+# dashboard), minted from the factory's GitHub App. Installation tokens live 1 h; this one is cached
+# and reused until 10 min before it expires.
+#
+# Config in ~/.config/factory-relay/ (mode 600):
+#   app.json      {"app_id": <id>, "owner": "<account the app is installed on>"}
+#   app-key.pem   the app's private key
+# Without app.json it prints the old personal token from github-token, so either works.
+set -euo pipefail
+
+CFG=$HOME/.config/factory-relay
+STATE=$HOME/.local/state/factory-relay
+CACHE=$STATE/app-token.json
+# What the host scripts need, and nothing else: file issues on the board, read CI and runs.
+PERMISSIONS='{"issues":"write","contents":"read","pull_requests":"read","actions":"read","checks":"read","metadata":"read"}'
+
+if [[ ! -f $CFG/app.json ]]; then
+  exec cat "$CFG/github-token"
+fi
+
+mkdir -p "$STATE"
+exec 9>"$STATE/app-token.lock"
+flock 9
+
+if [[ -f $CACHE ]] && jq -e --arg t "$(date -u -d '+10 min' +%FT%TZ)" '.expires_at > $t' "$CACHE" >/dev/null 2>&1; then
+  jq -r .token "$CACHE"
+  exit 0
+fi
+
+app_id=$(jq -r .app_id "$CFG/app.json")
+owner=$(jq -r .owner "$CFG/app.json")
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+now=$(date +%s)
+header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
+sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$CFG/app-key.pem" | b64url)
+jwt="$header.$payload.$sig"
+
+api() { curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" "$@"; }
+installation=$(api "https://api.github.com/users/$owner/installation" | jq -r .id)
+umask 077
+api -X POST -d "{\"permissions\":$PERMISSIONS}" \
+  "https://api.github.com/app/installations/$installation/access_tokens" | jq '{token, expires_at}' >"$CACHE.tmp"
+mv "$CACHE.tmp" "$CACHE"
+jq -r .token "$CACHE"

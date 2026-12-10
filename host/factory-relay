@@ -15,7 +15,8 @@ in-app frames only, never variables, breadcrumbs, request data or logs.
   factory-relay [--dry-run]     --dry-run prints what it would file and changes nothing
 
 Config: ~/.config/factory-relay/apps.json (see apps.example.json in the factory repo), with the
-tokens beside it in github-token and glitchtip-token (mode 600).
+glitchtip-token beside it (mode 600). The GitHub token comes from factory-github-token: the factory
+GitHub App's, so issues on the board are filed by the app.
 """
 import fcntl
 import json
@@ -69,6 +70,12 @@ def ntfy(title, msg, prio="default"):
     log(f"ntfy [{prio}] {title}: {msg}")
     if not DRY and NTFY.exists():
         subprocess.run([str(NTFY), title, msg, prio], check=False)
+
+
+def github_token():
+    """The factory app's installation token (factory-github-token caches it), or the old personal token."""
+    return subprocess.run([str(Path.home() / ".local/bin/factory-github-token")],
+                          capture_output=True, text=True, check=True).stdout.strip()
 
 
 def parse_time(s):
@@ -354,7 +361,7 @@ def check_runtime(cfg, app, gh, state, budget):
 
 def main():
     cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
-    gh = GitHub((CONFIG_DIR / "github-token").read_text().strip())
+    gh = GitHub(github_token())
     gt_token = (CONFIG_DIR / "glitchtip-token").read_text().strip()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
