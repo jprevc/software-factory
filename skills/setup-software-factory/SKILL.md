@@ -26,7 +26,7 @@ Read; change nothing yet.
 - **CI workflow names.** The `name:` of each workflow that runs the repo's checks on a push or PR. They replace `CI_WORKFLOW_NAME` in `factory.yml`, so the steward wakes when they fail.
 - **What the checks need.** Read every workflow in `.github/workflows/`, plus the check command or script the repo's `CLAUDE.md` and README name. List the job's services (databases, queues), language setup beyond uv and Node 22, dependency installs, and browsers for screenshot or e2e scripts. If the repo already has a local way to start a service, such as a `compose.test.yaml`, use it rather than copying the CI service block.
 - **Check command.** Does `CLAUDE.md` name the command or commands that run the repo's checks, plus a fast one for iterating? Note what is missing.
-- **Labels.** `gh label list --limit 200`: which of the five triage labels and `agent-working` already exist.
+- **Labels.** `gh label list --limit 200`: which of the five triage labels and the factory's own (`agent-working`, `needs-grilling`, `later`) already exist.
 - **Secret.** `gh secret list`: is `CLAUDE_CODE_OAUTH_TOKEN` set?
 
 ## 2. Draft and confirm
@@ -43,7 +43,7 @@ Let them edit before you write.
 
 1. `git fetch`, then create branch `software-factory` from the default branch on `origin`, in a worktree if the repo's `CLAUDE.md` says to work in worktrees.
 2. Copy `factory.yml` from this skill's directory to `.github/workflows/factory.yml`, verbatim except for `CI_WORKFLOW_NAME`, which becomes the list of CI workflow names. Write `.github/factory-setup.sh` if agreed, and make it executable. Add the `CLAUDE.md` section if agreed.
-3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this".
+3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this". For `needs-grilling`: `D93F0B`, "Decisions to settle in a live grilling session: run /triage". For `later`: `C5DEF5`, "Parked on purpose: not now".
 4. If the secret is missing and `command -v factory-token` finds the command (it is the factory repo's `bin/factory-token`), run `factory-token <owner>/<repo>`. When it says no token is saved, or isn't installed, the Token item stays ⬜.
 5. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from **Hand over** below.
 

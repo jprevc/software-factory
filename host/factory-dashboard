@@ -171,7 +171,7 @@ def collect_issues(gh, repo, since, board=False):
             continue
         labels = [l["name"] for l in i["labels"]]
         factory = board and "incident" in labels
-        if not factory and not any(l in labels for l in HUMAN_LABELS + QUEUE_LABELS):
+        if not factory and ("later" in labels or not any(l in labels for l in HUMAN_LABELS + QUEUE_LABELS)):
             continue
         if i["state"] == "closed" and not factory:
             continue

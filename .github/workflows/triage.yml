@@ -26,6 +26,7 @@ on:
 
 jobs:
   # Starts triage on needs-triage, or on the owner's answer to the questions triage asked.
+  # A `later` issue is parked: comments leave it alone, and adding needs-triage unparks it.
   # Questions implement asked go back to implement (implement.yml): the latest run's claim comment says whose they are.
   route:
     # Only the owner's own issues and comments: on a public repo anyone can write one, and its text reaches the agent.
@@ -40,6 +41,7 @@ jobs:
         || (github.event_name == 'issue_comment'
             && github.event.comment.user.login == github.repository_owner
             && !startsWith(github.event.comment.body, 'factory:')
+            && !contains(github.event.issue.labels.*.name, 'later')
             && contains(github.event.issue.labels.*.name, 'needs-info'))
       )
     runs-on: ubuntu-latest
@@ -89,7 +91,7 @@ jobs:
         run: |
           gh issue edit "$N" --add-label agent-working --add-label needs-triage \
             --remove-label needs-info --remove-label needs-grilling --remove-label ready-for-human \
-            --remove-label ready-for-agent
+            --remove-label ready-for-agent --remove-label later
           gh issue comment "$N" --body "🏭 The factory is triaging this: $RUN_URL <!-- factory-triage -->"
 
       - name: Branch agent/<n>

@@ -29,6 +29,8 @@ An issue written in the moment is a hypothesis. Label it `needs-triage` instead,
 - **Grill this first**: the decisions depend on each other, or the direction or a domain term is open, so comments won't settle them. An agenda (the open decisions in order, each with a recommended answer) and `needs-grilling`, a label triage creates the first time. You run `/triage #<n>` in a live session: it grills you, writes the brief and moves the issue to `ready-for-agent`.
 - **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
 
+**Parking:** label an issue `later` to keep it open but out of the way. Triage and implement ignore your comments on it, the dashboard leaves it out, and Matt Pocock's `/triage` doesn't list it as untriaged. Adding `needs-triage` or `ready-for-agent` picks it up again and removes `later`; triage then re-checks it against the code as it is by then. Triage notes when an issue is more than one PR and suggests `/wayfinder` or `later`, but never parks one itself.
+
 Triage never starts implement: adding `ready-for-agent` is your go-ahead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
 
 - `skills/factory-implement`: the headless contract. It ends with a PR, with `needs-info` (questions on the issue) or with `ready-for-human` (stuck).

@@ -35,7 +35,7 @@ You finish in exactly one of four ways, and your last line of output says which:
    Name each place you looked: the verdict rests on them.
 3. **Reproduce.** For a bug, write the smallest test at the nearest existing seam that fails for the reason the issue describes: the **red** test. Use the Skill tool with `tdd` for its seam discipline, and stop at red. Run that one test and see it fail with the issue's symptom; a test that fails for another reason doesn't count. A bug you can't make red after two genuine attempts is evidence too: it may already be fixed, or the issue lacks the detail to reach it. For an enhancement, skip this step.
 4. **Right fix?** Find where the behaviour comes from. Compare the cause with the fix the issue proposes, if it proposes one. When they differ, the brief takes the fix the code supports and says plainly how it differs from the proposal and why. When choosing between them is a judgement call, it is a `needs-info` question.
-5. **Decide**: `ready`, `needs-info`, `grill` or `close`, by the definitions above. Between `needs-info` and `grill`: if answering one question would change another, grill.
+5. **Decide**: `ready`, `needs-info`, `grill` or `close`, by the definitions above. Between `needs-info` and `grill`: if answering one question would change another, grill. Size is not a verdict: whether to do it now is the owner's call. When the work is clearly more than one PR, say so in the comment's second line and suggest planning it with `/wayfinder` when they take it up, or parking it with the `later` label.
 6. With `ready` and a red test, commit only the test: `test: reproduce #<n>`.
 7. Write `comment.md` (see **The comment**) and print the result line.
 
