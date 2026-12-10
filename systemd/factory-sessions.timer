@@ -1,0 +1,9 @@
+[Unit]
+Description=Send Claude Code session numbers to bosgame daily (before Monday's factory report)
+
+[Timer]
+OnCalendar=*-*-* 06:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

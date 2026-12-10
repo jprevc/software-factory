@@ -274,7 +274,11 @@ def collect():
     gh = GitHub(github_token())
     since = now() - WINDOW
     board = cfg.get("board")
-    repos = [a["repo"] for a in cfg["apps"]]
+    repos = []   # each app's main repo, then the other repos it deploys with (deploy_also)
+    for a in cfg["apps"]:
+        for r in [a["repo"], *a.get("repos", [])]:
+            if r not in repos:
+                repos.append(r)
     owner = repos[0].split("/")[0]
     data = {"collected": iso(now()), "board": board, "repos": repos, "owner": owner,
             "prs": [], "issues": [], "running": [], "metrics": [], "comments": [], "errors": []}

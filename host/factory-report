@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""factory-report: loop 4, the weekly efficiency report.
+
+  factory-report execution FILE --repo R --issue N --kind K --run URL
+      Summarise one factory run's claude-code-action execution file into factory-metrics.json
+      (numbers and tool names only: the artifact of a public repo is public). Used by
+      .github/actions/run-metrics.
+  factory-report sessions [--days 8] [--root ~/.claude/projects]
+      Summarise this machine's Claude Code sessions as JSON (numbers, tool names, command
+      names; never prompt or tool text). The desktop pipes it to bosgame daily.
+  factory-report weekly [--days 7] [--dry-run]
+      On bosgame: the factory's runs and PRs (from the dashboard's data) plus every machine's
+      sessions, as a report issue on the private board, labelled `report`. The board then runs
+      factory-audit on it.
+
+Standard library only.
+"""
+import argparse
+import collections
+import datetime as dt
+import json
+import os
+import re
+import shlex
+import socket
+import statistics
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+BIG = 20_000            # characters: a tool result this large is a waste suspect
+REPEAT = 3              # the same Read this many times in a session is a waste suspect
+STATE = Path.home() / ".local/state/factory-report"
+DASHBOARD_DATA = Path.home() / ".local/state/factory-dashboard/data.json"
+CONFIG_DIR = Path.home() / ".config/factory-relay"
+TOKEN_CMD = Path.home() / ".local/bin/factory-github-token"
+# Commands named with their first argument too (`git status`, `gh pr`): the rest of a command
+# line can hold paths and values, so it is never recorded.
+SUBCOMMANDS = {"git", "gh", "docker", "uv", "npm", "npx", "pnpm", "yarn", "systemctl", "journalctl",
+               "kubectl", "make", "cargo", "go", "pip", "python", "python3", "pytest", "just", "claude"}
+CMD_SAFE = re.compile(r"^[a-z][a-z0-9._-]{0,30}$")
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_time(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+
+# ---------------------------------------------------------------- what a tool call was
+
+def command_name(cmd):
+    """`cd x && FOO=1 uv run pytest -q tests/` -> `uv run`. Only the program and its first argument."""
+    try:
+        words = shlex.split(cmd, comments=True)
+    except ValueError:
+        words = cmd.split()
+    while words:
+        while words and ("=" in words[0] and not words[0].startswith("-")):
+            words.pop(0)            # VAR=value prefixes
+        if words and words[0] in ("cd", "pushd"):
+            seps = [i for i, w in enumerate(words) if w in ("&&", ";", "||") or w.endswith(";")]
+            words = words[seps[0] + 1:] if seps else []
+            continue
+        if words and words[0] in ("sudo", "env", "time", "nice", "timeout", "exec"):
+            words.pop(0)
+            if words and re.fullmatch(r"\d+[smh]?", words[0]):
+                words.pop(0)        # timeout 60
+            continue
+        break
+    if not words:
+        return "?"
+    prog = os.path.basename(words[0])
+    if not CMD_SAFE.match(prog):
+        return "?"
+    if prog in SUBCOMMANDS and len(words) > 1 and CMD_SAFE.match(words[1]) and not words[1].startswith("-"):
+        return f"{prog} {words[1]}"
+    return prog
+
+
+def describe(name, inp):
+    """A tool call as tool plus a coarse 'what': the command name, a file's extension, an agent type."""
+    inp = inp or {}
+    if name == "Bash":
+        return command_name(inp.get("command", ""))
+    if name in ("Read", "Edit", "Write", "NotebookEdit"):
+        ext = os.path.splitext(inp.get("file_path") or inp.get("notebook_path") or "")[1]
+        return ext.lower()[:10] or "(no ext)"
+    if name in ("Agent", "Task"):
+        return inp.get("subagent_type") or "general"
+    if name == "Skill":
+        return inp.get("skill", "?")
+    return ""
+
+
+def result_size(content):
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(len(c.get("text", "")) if isinstance(c, dict) else len(str(c)) for c in content)
+    return len(json.dumps(content)) if content is not None else 0
+
+
+class Tally:
+    """Tool calls and their results, from either transcript format."""
+
+    def __init__(self):
+        self.calls = {}                       # tool_use id -> (name, what, read key)
+        self.tools = collections.Counter()
+        self.big = []                         # [tool, what, chars]
+        self.reads = collections.Counter()    # (path, offset, limit) -> count
+        self.read_names = {}
+        self.errors = 0
+        self.denials = 0
+
+    def use(self, block):
+        name, inp = block.get("name", "?"), block.get("input") or {}
+        what = describe(name, inp)
+        key = None
+        if name == "Read" and inp.get("file_path"):
+            key = (inp["file_path"], inp.get("offset"), inp.get("limit"))
+            self.reads[key] += 1
+            self.read_names[key] = os.path.basename(inp["file_path"])
+        self.calls[block.get("id")] = (name, what)
+        self.tools[name] += 1
+
+    def result(self, block, denied=False):
+        name, what = self.calls.get(block.get("tool_use_id"), ("?", ""))
+        size = result_size(block.get("content"))
+        if size > BIG:
+            self.big.append([name, what, size])
+        if block.get("is_error"):
+            self.errors += 1
+        if denied:
+            self.denials += 1
+
+    def repeats(self, names=False):
+        out = [(self.read_names[k] if names else os.path.splitext(k[0])[1] or "(no ext)", n)
+               for k, n in self.reads.items() if n >= REPEAT]
+        return sorted(out, key=lambda x: -x[1])
+
+
+# ---------------------------------------------------------------- one factory run
+
+def execution(args):
+    msgs = json.load(open(args.file))
+    t = Tally()
+    for m in msgs:
+        content = (m.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            if m.get("type") == "assistant" and b.get("type") == "tool_use":
+                t.use(b)
+            elif m.get("type") == "user" and b.get("type") == "tool_result":
+                t.result(b)
+    r = ([m for m in msgs if m.get("type") == "result"] or [{}])[-1]
+    text = open(args.file).read()
+    found = re.findall(r"FACTORY_RESULT: ([a-z-]+)", text)
+    sizes = [s for _, _, s in t.big]
+    out = {
+        "repo": args.repo, "issue": int(args.issue), "kind": args.kind, "run": args.run,
+        "result": found[-1] if found else "",
+        "turns": r.get("num_turns"), "duration_ms": r.get("duration_ms"),
+        "cost_estimate_usd": r.get("total_cost_usd"), "usage": r.get("usage"), "subtype": r.get("subtype"),
+        "tools": dict(t.tools),
+        "skills": [w for (n, w) in t.calls.values() if n == "Skill"],
+        "tool_results_over_20k": len(t.big),
+        "big_results": sorted(t.big, key=lambda x: -x[2])[:10],
+        "largest_tool_result": max(sizes, default=0),
+        "repeat_reads": t.repeats(names=True)[:10],     # file names of a public repo
+        "tool_errors": t.errors,
+    }
+    json.dump(out, sys.stdout, indent=1)
+    print()
+
+
+# ---------------------------------------------------------------- this machine's sessions
+
+def project_name(dirname):
+    home = str(Path.home()).replace("/", "-")
+    name = dirname[len(home):] if dirname.startswith(home) else dirname
+    return name.strip("-") or "~"
+
+
+def session_files(root, since):
+    """(project, session id, path, is subagent) for transcripts touched since the window began."""
+    for proj in sorted(Path(root).iterdir()):
+        if not proj.is_dir():
+            continue
+        for f in proj.glob("*.jsonl"):
+            if f.stat().st_mtime >= since.timestamp():
+                yield proj.name, f.stem, f, False
+        for f in proj.glob("*/subagents/*.jsonl"):
+            if f.stat().st_mtime >= since.timestamp():
+                yield proj.name, f.parent.parent.name, f, True
+
+
+def sessions(args):
+    since = now() - dt.timedelta(days=args.days)
+    by_id = {}
+    for proj, sid, path, sub in session_files(os.path.expanduser(args.root), since):
+        s = by_id.setdefault(sid, {
+            "project": project_name(proj), "id": sid[:8], "start": None, "end": None,
+            "requests": 0, "subagents": 0, "compactions": 0, "models": collections.Counter(),
+            "tokens": collections.Counter(), "_t": Tally()})
+        s["subagents"] += sub
+        t, usage = s["_t"], {}
+        for line in open(path, errors="replace"):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            ts = parse_time(e.get("timestamp"))
+            if not ts or ts < since:
+                continue
+            s["start"] = min(filter(None, [s["start"], e["timestamp"]]))
+            s["end"] = max(filter(None, [s["end"], e["timestamp"]]))
+            msg = e.get("message") or {}
+            if e.get("isCompactSummary"):
+                s["compactions"] += 1
+            if e.get("type") == "assistant":
+                if msg.get("usage") and msg.get("id"):
+                    usage[msg["id"]] = (msg.get("model") or "?", msg["usage"])   # split entries repeat it
+                for b in msg.get("content") or []:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        t.use(b)
+            elif e.get("type") == "user" and isinstance(msg.get("content"), list):
+                for b in msg["content"]:
+                    if isinstance(b, dict) and b.get("type") == "tool_result":
+                        t.result(b, denied=bool(e.get("toolDenialKind")))
+        for model, u in usage.values():
+            s["requests"] += 1
+            s["models"][model] += 1
+            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"):
+                s["tokens"][k] += u.get(k) or 0
+    out = []
+    for s in by_id.values():
+        if not s["requests"]:
+            continue
+        t = s.pop("_t")
+        s.update(models=dict(s["models"]), tokens=dict(s["tokens"]), tools=dict(t.tools),
+                 big_results=sorted(t.big, key=lambda x: -x[2])[:20], repeat_reads=t.repeats()[:10],
+                 tool_errors=t.errors, denials=t.denials)
+        out.append(s)
+    json.dump({"host": socket.gethostname(), "generated": now().isoformat(timespec="seconds"),
+               "days": args.days, "sessions": out}, sys.stdout)
+    print()
+
+
+# ---------------------------------------------------------------- the weekly report
+
+def fmt_tokens(n):
+    return f"{n / 1e6:.1f} M" if n >= 1e6 else f"{n / 1e3:.0f} k"
+
+
+def hours(a, b):
+    return (parse_time(b) - parse_time(a)).total_seconds() / 3600
+
+
+def table(head, rows):
+    if not rows:
+        return "_none_\n"
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return "\n".join(lines) + "\n"
+
+
+def in_window(t, since):
+    return bool(t) and parse_time(t) >= since
+
+
+def factory_section(data, since):
+    runs = [m for m in data.get("metrics", []) if in_window(m.get("finished"), since)]
+    prs = data.get("prs", [])
+    merged = [p for p in prs if in_window(p.get("merged"), since)]
+    opened = [p for p in prs if in_window(p.get("created"), since)]
+    stale = [p for p in prs if p["state"] == "open" and hours(p["created"], now().isoformat()) > 72]
+    board = [i for i in data.get("issues", []) if i.get("board")]
+    inc_new = [i for i in board if in_window(i.get("created"), since)]
+    inc_closed = [i for i in board if in_window(i.get("closed"), since)]
+    cost = sum(m.get("cost_estimate_usd") or 0 for m in runs)
+    totals = {"runs": len(runs), "cost": round(cost, 2), "merged": len(merged), "opened": len(opened),
+              "incidents": len(inc_new)}
+    md = ["## Factory runs\n"]
+    if merged:
+        ttm = statistics.median(hours(p["created"], p["merged"]) for p in merged)
+        totals["median_hours_to_merge"] = round(ttm, 1)
+    md.append(f"{len(runs)} runs, ${cost:.2f} (API-equivalent, from the subscription). "
+              f"Agent PRs: {len(opened)} opened, {len(merged)} merged"
+              + (f", median {totals['median_hours_to_merge']} h from PR to merge" if merged else "")
+              + f". Incidents: {len(inc_new)} filed, {len(inc_closed)} closed.\n")
+
+    md.append("\n### Outcomes\n")
+    rows = []
+    for kind in ("implement", "triage", "steward", "audit"):
+        k = [m for m in runs if m.get("kind") == kind]
+        if not k:
+            continue
+        res = collections.Counter(m.get("result") or "none" for m in k)
+        rows.append([kind, len(k), ", ".join(f"{r} {n}" for r, n in res.most_common()),
+                     f"${sum(m.get('cost_estimate_usd') or 0 for m in k):.2f}",
+                     f"{statistics.median((m.get('duration_ms') or 0) / 60000 for m in k):.0f} min",
+                     f"{statistics.median(m.get('turns') or 0 for m in k):.0f}"])
+    md.append(table(["kind", "runs", "results", "cost", "median time", "median turns"], rows))
+    if merged:
+        md.append("\nMerged:\n")
+        md += [f"- {p['repo']}#{p['number']} {p['title']}: {hours(p['created'], p['merged']):.0f} h, "
+               f"{p.get('steward_rounds', 0)} steward rounds\n" for p in merged]
+    if stale:
+        md.append("\nOpen for more than 3 days (waiting on you?):\n")
+        md += [f"- {p['url']} ({', '.join(p['labels']) or 'no labels'})\n" for p in stale]
+
+    md.append("\n### The most expensive runs\n")
+    top = sorted(runs, key=lambda m: -(m.get("cost_estimate_usd") or 0))[:3]
+    md.append(table(["run", "kind", "result", "cost", "turns", "tools", "results > 20k"], [
+        [f"[{m['repo'].split('/')[1]}#{m['issue']}]({m['run']})", m.get("kind"), m.get("result") or "none",
+         f"${m.get('cost_estimate_usd') or 0:.2f}", m.get("turns"),
+         ", ".join(f"{k} {v}" for k, v in sorted((m.get("tools") or {}).items(), key=lambda x: -x[1])[:5]),
+         "; ".join(f"{t} {w} {c // 1000}k".replace("  ", " ") for t, w, c in m.get("big_results") or [])
+         or m.get("tool_results_over_20k", 0)]
+        for m in top]))
+    skills = collections.Counter(s for m in runs for s in m.get("skills") or [])
+    impl = [m for m in runs if m.get("kind") == "implement"]
+    if impl:
+        md.append(f"\nSkills used: {', '.join(f'{s} {n}' for s, n in skills.most_common()) or 'none'}. "
+                  f"`tdd` in {sum('tdd' in str(m.get('skills')) for m in impl)} of {len(impl)} implement runs.\n")
+    return "".join(md), totals
+
+
+def sessions_section(files, since):
+    sess = []
+    hosts = []
+    for f in files:
+        d = json.loads(f.read_text())
+        age = (now() - parse_time(d["generated"])).total_seconds() / 3600
+        hosts.append(f"{d['host']} ({'collected ' + str(round(age)) + ' h ago' if age > 30 else 'fresh'})")
+        for s in d["sessions"]:
+            if s["end"] and parse_time(s["end"]) >= since:
+                s["host"] = d["host"]
+                sess.append(s)
+    tok = collections.Counter()
+    for s in sess:
+        tok.update(s["tokens"])
+    total_in = tok["input_tokens"] + tok["cache_creation_input_tokens"] + tok["cache_read_input_tokens"]
+    totals = {"sessions": len(sess), "requests": sum(s["requests"] for s in sess),
+              "input_tokens": total_in, "output_tokens": tok["output_tokens"],
+              "big_results": sum(len(s["big_results"]) for s in sess),
+              "compactions": sum(s["compactions"] for s in sess)}
+    md = ["## Your sessions\n",
+          f"From {', '.join(hosts) or 'no machine'}. {len(sess)} sessions, {totals['requests']} requests, "
+          f"{fmt_tokens(total_in)} input tokens ({tok['cache_read_input_tokens'] / max(total_in, 1):.0%} "
+          f"from cache), {fmt_tokens(tok['output_tokens'])} output, {totals['compactions']} compactions.\n"]
+    by_proj = collections.defaultdict(list)
+    for s in sess:
+        by_proj[(s["host"], s["project"])].append(s)
+
+    def size(ss):
+        return sum(sum(s["tokens"].get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                       "cache_read_input_tokens")) for s in ss)
+    rows = []
+    for (host, proj), ss in sorted(by_proj.items(), key=lambda kv: -size(kv[1]))[:12]:
+        rows.append([proj, host, len(ss), sum(s["requests"] for s in ss), fmt_tokens(size(ss)),
+                     fmt_tokens(sum(s["tokens"].get("output_tokens", 0) for s in ss)),
+                     sum(len(s["big_results"]) for s in ss), sum(s["compactions"] for s in ss),
+                     sum(s["subagents"] for s in ss)])
+    md.append("\n" + table(["project", "machine", "sessions", "requests", "input", "output",
+                            "results > 20k", "compactions", "subagents"], rows))
+
+    md.append("\n### Waste suspects\n")
+    big = collections.defaultdict(lambda: [0, 0])
+    for s in sess:
+        for t, w, c in s["big_results"]:
+            big[(t, w)][0] += 1
+            big[(t, w)][1] += c
+    rows = [[f"{t} {w}".strip(), n, f"{c // 1000}k"] for (t, w), (n, c) in
+            sorted(big.items(), key=lambda kv: -kv[1][1])[:8]]
+    md.append("Tool results over 20k characters, by what made them (each one is read again on every "
+              "later turn of the session, until a compaction):\n\n")
+    md.append(table(["tool", "times", "characters"], rows))
+    rep = collections.Counter()
+    for s in sess:
+        for ext, n in s["repeat_reads"]:
+            rep[ext] += n - 1
+    errors = sum(s["tool_errors"] for s in sess)
+    denials = sum(s["denials"] for s in sess)
+    md.append(f"\nSame file region read {REPEAT}+ times in a session: "
+              f"{sum(rep.values())} extra reads ({', '.join(f'{e} {n}' for e, n in rep.most_common(5)) or 'none'}). "
+              f"Failed tool calls: {errors}, of them {denials} denied.\n")
+    heavy = sorted(sess, key=lambda s: -size([s]))[:3]
+    md.append("\nLargest sessions: " + "; ".join(
+        f"{s['project']} {s['id']} ({fmt_tokens(size([s]))} input, {s['requests']} requests, "
+        f"{s['compactions']} compactions)" for s in heavy) + ".\n")
+    return "".join(md), totals
+
+
+def trend(history):
+    rows = [[h["week"], h["factory"]["runs"], f"${h['factory']['cost']:.2f}", h["factory"]["merged"],
+             h["factory"].get("median_hours_to_merge", "-"), h["sessions"]["sessions"],
+             fmt_tokens(h["sessions"]["input_tokens"]), h["sessions"]["big_results"]]
+            for h in history[-6:]]
+    return "## Trend\n\n" + table(["week", "factory runs", "cost", "PRs merged", "h to merge",
+                                   "your sessions", "your input tokens", "results > 20k"], rows)
+
+
+def github_post(path, body):
+    token = subprocess.run([str(TOKEN_CMD)], capture_output=True, text=True, check=True).stdout.strip()
+    req = urllib.request.Request("https://api.github.com" + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def weekly(args):
+    since = now() - dt.timedelta(days=args.days)
+    week = (now() - dt.timedelta(days=args.days)).date().isoformat()
+    data = json.loads(DASHBOARD_DATA.read_text())
+    STATE.mkdir(parents=True, exist_ok=True)
+    mine = STATE / f"sessions-{socket.gethostname()}.json"
+    r = subprocess.run([sys.executable, __file__, "sessions", "--days", str(args.days + 1)],
+                       capture_output=True, text=True, check=True)
+    mine.write_text(r.stdout)
+    fmd, ftot = factory_section(data, since)
+    smd, stot = sessions_section(sorted(STATE.glob("sessions-*.json")), since)
+    hist_file = STATE / "history.jsonl"
+    history = [json.loads(l) for l in hist_file.read_text().splitlines()] if hist_file.exists() else []
+    history = [h for h in history if h["week"] != week] + [{"week": week, "factory": ftot, "sessions": stot}]
+    body = (f"Week from {week}. Numbers only: no prompt, transcript or tool text. "
+            f"factory-audit reads this and proposes changes to the factory as a PR, or says why not.\n\n"
+            f"{fmd}\n{smd}\n{trend(history)}\n<!-- factory-report {week} -->\n")
+    (STATE / f"report-{week}.md").write_text(body)
+    if args.dry_run:
+        print(body)
+        return
+    board = data["board"]
+    issue = github_post(f"/repos/{board}/issues", {
+        "title": f"Factory report: week from {week}", "body": body, "labels": ["report"]})
+    hist_file.write_text("".join(json.dumps(h) + "\n" for h in history))
+    print(f"filed {issue['html_url']}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("execution")
+    e.add_argument("file")
+    for a in ("--repo", "--issue", "--kind", "--run"):
+        e.add_argument(a, required=True)
+    s = sub.add_parser("sessions")
+    s.add_argument("--days", type=int, default=8)
+    s.add_argument("--root", default="~/.claude/projects")
+    w = sub.add_parser("weekly")
+    w.add_argument("--days", type=int, default=7)
+    w.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    {"execution": execution, "sessions": sessions, "weekly": weekly}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+[Unit]
+Description=Factory report: the week's factory runs and Claude Code sessions, as a report issue on the board
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-report weekly
+TimeoutStartSec=5min

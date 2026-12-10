@@ -1,0 +1,9 @@
+# On a machine where you run Claude Code (the desktop): sends this machine's session numbers
+# (no prompt or tool text) to bosgame, where factory-report weekly reads them.
+[Unit]
+Description=Software factory: send this machine's Claude Code session numbers to bosgame
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '%h/git/software-factory/host/factory-report sessions --days 8 | ssh -o BatchMode=yes -o ConnectTimeout=20 bosgame "mkdir -p .local/state/factory-report && cat > .local/state/factory-report/sessions-$$(hostname).json.tmp && mv .local/state/factory-report/sessions-$$(hostname).json.tmp .local/state/factory-report/sessions-$$(hostname).json"'

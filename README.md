@@ -11,7 +11,8 @@ LOOP 2  GlitchTip errors / restarts ─► factory-relay ─► private board is
         ─► red test ─► factory-implement ─► PR   (or ready-for-human with the diagnosis)
         merged ─► CI green on the default branch ─► factory-autodeploy
 LOOP 3  merged PRs' `factory:` comments ─► retro ─► PRs to this repo            (todo)
-LOOP 4  weekly session audit ─► token-waste findings ─► issue on this repo      (todo)
+LOOP 4  factory-report (weekly) ─► report on the board ─► factory-audit ─► PR to this repo
+        + suggestions for your own sessions on the report
 ```
 
 ## Loop 1: ticket → PR
@@ -68,7 +69,7 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
   - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
   - **Downtime.** HTTP failures and stopped containers go to ntfy.
 - `factory-autodeploy`, every 5 min. When an app's default branch, or that of a `deploy_also` repo (a plugin the deploy builds in), has moved and every check run on each changed commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
-- `factory-dashboard`, a long-running service on :8600 (LAN/Tailscale only, since it shows private incident titles). Every 3 min it collects the app repos' and the board's agent PRs, labelled issues, running factory jobs and `factory-metrics-*` artifacts, plus the relay's and autodeploy's state. It shows what waits on you, what is in flight, 30-day outcomes (merged vs closed, time to merge, steward rounds, cost estimate per run kind) and a 14-day timeline. `factory-autodeploy` appends each outcome to `deploys.jsonl` for it.
+- `factory-dashboard`, a long-running service on :8600 (LAN/Tailscale only, since it shows private incident titles). Every minute it collects the app repos' (each app's `repos` too) and the board's agent PRs, labelled issues, running factory jobs and `factory-metrics-*` artifacts, plus the relay's and autodeploy's state. It shows what waits on you, what is in flight, 30-day outcomes (merged vs closed, time to merge, steward rounds, cost estimate per run kind) and a 14-day timeline. `factory-autodeploy` appends each outcome to `deploys.jsonl` for it.
 - Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
 
 **Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the repos of the app named by the `app:` label: the board's `apps.json` lists them when there is more than one, such as listing-watch's private Spiders plugin. The main repo is the working directory and the others are under `.factory/<name>` (`.github/actions/board-checkout`); a fix goes in whichever repo the bug is in, with a PR in each repo it touches:
@@ -78,6 +79,20 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
 The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, with a 1-hour token of the factory's own GitHub App (the board's `FACTORY_APP_ID` and `FACTORY_APP_KEY` secrets), minted per job and limited to the incident's repos. The app is installed on all the owner's repos, so a new app repo needs no token change: only an entry in the board's `apps.json` if it has more than one repo. PRs and relay-filed incidents show as `<app>[bot]`. The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
 
 Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
+
+## Loop 4: the weekly report
+
+`host/factory-report` makes the numbers, and only numbers: tool names and command names (`uv run`, `gh pr`, never their arguments), counts, sizes, tokens and costs. No prompt, transcript or tool output leaves a machine.
+
+- `factory-report execution` summarises each factory run into its `factory-metrics-*` artifact (`.github/actions/run-metrics`): result, turns, cost, tools, skills, tool results over 20k characters and what made them, repeated reads, failed calls.
+- `factory-report sessions` does the same for a machine's interactive Claude Code sessions (`~/.claude/projects`, subagents included). On the desktop, `systemd/factory-sessions.timer` sends it to bosgame daily at 06:30.
+- `factory-report weekly` (bosgame, `host/systemd/factory-report.timer`, Mondays 07:00) adds the dashboard's runs and PRs and bosgame's own sessions, and files **Factory report: week from <date>** on the board, labelled `report`:
+  - **Factory runs**: outcomes per run kind, merged agent PRs with time to merge and steward rounds, PRs open more than 3 days, the most expensive runs, skill use;
+  - **Your sessions**: per project and machine, tokens, cache share, compactions, subagents; waste suspects (tool results over 20k by what made them, repeated reads, failed and denied calls); the largest sessions;
+  - **Trend**: the last six weeks (`~/.local/state/factory-report/history.jsonl`).
+
+  `factory-report weekly --dry-run` prints it without filing.
+- The board's `audit` job runs `skills/factory-audit` on it, on a checkout of this repo. Where a factory-run number has a cause in a skill or workflow line, it changes at most two things and opens a PR here (`agent/report-<n>`). With thin data it changes nothing. It always answers on the report: what it changed or why not, the leads it couldn't explain, and suggestions for your own sessions, which stay on the private board because this repo is public.
 
 ### Adding an app repo
 

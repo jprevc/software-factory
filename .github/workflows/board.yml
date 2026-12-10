@@ -9,6 +9,7 @@
 # (which reads the comment first), on `needs-info` it reruns implement, and with a fix PR open it
 # points at the PR, where the steward answers.
 # Incidents never reach the public repos; only the code change and its PR do.
+# audit (loop 4) runs factory-audit on the weekly report that factory-report files, labelled `report`.
 #
 # Called from the board repo's .github/workflows/factory.yml. The board repo provides:
 #   - secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`);
@@ -28,6 +29,9 @@ on:
       implement-budget-usd:
         type: string
         default: "15"
+      audit-budget-usd:
+        type: string
+        default: "3"
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -301,3 +305,85 @@ jobs:
           execution-file: ${{ steps.agent.outputs.execution-file }}
           issue: ${{ github.event.issue.number }}
           kind: implement
+
+  # Loop 4: factory-report files the weekly report on the board, labelled `report`. factory-audit
+  # reads it, changes the factory where a number has a cause in this repo (a PR on the factory
+  # repo), and answers on the issue with what it changed and what it suggests for your own sessions.
+  audit:
+    if: >-
+      github.event_name == 'issues'
+      && github.event.label.name == 'report'
+      && (github.event.issue.user.login == github.repository_owner || github.event.issue.user.type == 'Bot')
+      && !contains(github.event.issue.labels.*.name, 'agent-working')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: factory-board-${{ github.event.issue.number }}
+    permissions:
+      contents: read
+      issues: write
+    env:
+      BRANCH: agent/report-${{ github.event.issue.number }}
+      FACTORY_REPO: ${{ github.repository_owner }}/software-factory
+    steps:
+      - name: Claim the issue
+        run: |
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
+          gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is auditing this report: $RUN_URL"
+
+      - uses: actions/create-github-app-token@v2
+        id: app
+        if: env.HAS_APP == 'true'
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: software-factory
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: jprevc/software-factory/.github/actions/board-checkout@main
+        id: start
+        with:
+          repos: '["${{ env.FACTORY_REPO }}"]'
+          app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
+          branch: ${{ env.BRANCH }}
+          issue: ${{ github.event.issue.number }}
+
+      - uses: jprevc/software-factory/.github/actions/run-agent@main
+        id: agent
+        with:
+          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          prompt: /software-factory:factory-audit ${{ github.event.issue.number }}
+          budget-usd: ${{ inputs.audit-budget-usd }}
+
+      - uses: jprevc/software-factory/.github/actions/board-publish@main
+        id: publish
+        if: always() && steps.agent.outcome != 'skipped'
+        with:
+          repos: ${{ steps.start.outputs.repos }}
+          app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
+          branch: ${{ env.BRANCH }}
+          issue: ${{ github.event.issue.number }}
+
+      - name: Labels from the result
+        if: always()
+        env:
+          EXEC: ${{ steps.agent.outputs.execution-file }}
+          PR_URL: ${{ steps.publish.outputs.pr-url }}
+        run: |
+          result=""
+          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
+          fi
+          echo "result: ${result:-none}, PR: ${PR_URL:-none}"
+          [[ -n $result ]] || gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The audit ended without a result: $RUN_URL"
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working
+
+      - uses: jprevc/software-factory/.github/actions/run-metrics@main
+        if: always()
+        with:
+          execution-file: ${{ steps.agent.outputs.execution-file }}
+          issue: ${{ github.event.issue.number }}
+          kind: audit
