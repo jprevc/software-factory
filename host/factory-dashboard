@@ -72,10 +72,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Conditional requests: GitHub answers 304 Not Modified to an unchanged list, and a 304 doesn't count
+# against the rate limit. Kept across collections; a URL a collection didn't ask for is dropped.
+ETAGS = {}  # url -> (etag, raw body): parsed afresh each time, because callers extend the lists they get
+
+
 class GitHub:
     def __init__(self, token):
         self.token = token
         self.calls = 0
+        self.unchanged = 0
+        self.asked = set()
+
+    def forget_unasked(self):
+        for url in set(ETAGS) - self.asked:
+            del ETAGS[url]
 
     def _req(self, url, accept="application/vnd.github+json"):
         req = urllib.request.Request(url if url.startswith("http") else API + url)
@@ -86,10 +97,20 @@ class GitHub:
 
     def get(self, url):
         self.calls += 1
+        self.asked.add(url)
+        req = self._req(url)
+        if url in ETAGS:
+            req.add_header("If-None-Match", ETAGS[url][0])
         try:
-            with urllib.request.urlopen(self._req(url), timeout=30) as r:
-                return json.loads(r.read() or b"null")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read() or b"null"
+                if r.headers.get("ETag"):
+                    ETAGS[url] = (r.headers["ETag"], raw)
+                return json.loads(raw)
         except urllib.error.HTTPError as e:
+            if e.code == 304 and url in ETAGS:
+                self.unchanged += 1
+                return json.loads(ETAGS[url][1])
             raise RuntimeError(f"GET {url.split('?')[0]}: HTTP {e.code}") from None
 
     def artifact(self, url):
@@ -299,6 +320,8 @@ def collect():
     cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
     gh = GitHub(github_token())
     since = now() - WINDOW
+    # A `since` in a URL moves every minute, and a new URL is never Not Modified: round it to the day.
+    url_since = since.replace(hour=0, minute=0, second=0, microsecond=0)
     board = cfg.get("board")
     repos = []   # each app's main repo, then the other repos it deploys with (deploy_also)
     for a in cfg["apps"]:
@@ -325,13 +348,15 @@ def collect():
         data["running"] += attempt(f"{repo} runs", lambda: collect_running(gh, repo))
         data["metrics"] += attempt(f"{repo} metrics", lambda: collect_metrics(gh, repo, since))
     if board:
-        data["issues"] += attempt(f"{board} issues", lambda: collect_issues(gh, board, since, board=True))
-        data["comments"] = attempt(f"{board} comments", lambda: collect_comments(gh, board, owner, since))
+        data["issues"] += attempt(f"{board} issues", lambda: collect_issues(gh, board, url_since, board=True))
+        data["comments"] = attempt(f"{board} comments", lambda: collect_comments(gh, board, owner, url_since))
         data["running"] += attempt(f"{board} runs (token needs Actions: read)", lambda: collect_running(gh, board))
         data["metrics"] += attempt(f"{board} metrics (token needs Actions: read)",
                                    lambda: collect_metrics(gh, board, since))
     data["host"] = attempt("host state", collect_host) or {}
     data["api_calls"] = gh.calls
+    data["api_unchanged"] = gh.unchanged
+    gh.forget_unasked()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = DATA_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data))
@@ -874,7 +899,7 @@ def collector(interval):
         try:
             d = collect()
             print(f"collected: {len(d['prs'])} PRs, {len(d['issues'])} issues, {len(d['metrics'])} runs, "
-                  f"{d['api_calls']} API calls, {len(d['errors'])} errors", flush=True)
+                  f"{d['api_calls']} API calls ({d.get('api_unchanged', 0)} not modified, free), {len(d['errors'])} errors", flush=True)
             for err in d["errors"]:
                 print(f"  {err}", flush=True)
         except Exception:  # noqa: BLE001
