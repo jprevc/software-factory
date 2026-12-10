@@ -2,7 +2,7 @@
 # factory-implement on it on a disposable runner, with the owner's Claude subscription.
 # Adding ready-for-agent is the owner's go-ahead, so it also clears ready-for-human and needs-info:
 # after triage's brief, or to retry a stuck run, that one label is all it takes.
-# The owner's comment on a needs-info issue whose questions implement asked runs it again.
+# The owner's comment on an issue waiting for them (needs-info or ready-for-human) runs it again when implement spoke last.
 #
 # Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
 # The app repo provides:
@@ -46,7 +46,8 @@ jobs:
             && github.event.comment.user.login == github.repository_owner
             && !startsWith(github.event.comment.body, 'factory:')
             && !contains(github.event.issue.labels.*.name, 'later')
-            && contains(github.event.issue.labels.*.name, 'needs-info'))
+            && (contains(github.event.issue.labels.*.name, 'needs-info')
+                || contains(github.event.issue.labels.*.name, 'ready-for-human')))
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -65,8 +66,8 @@ jobs:
           if [[ $GITHUB_EVENT_NAME == issue_comment ]]; then
             last=$(gh issue view "$N" --json comments --jq \
               '[.comments[].body | capture("<!-- factory-(?<k>triage|implement) -->").k] | last // ""')
-            echo "questions from: ${last:-unmarked, so implement}"
-            [[ $last == triage ]] && go=false
+            echo "last factory run: ${last:-none, so triage}"
+            [[ $last == implement ]] || go=false
           fi
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 

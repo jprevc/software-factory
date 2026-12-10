@@ -65,7 +65,7 @@ At most 60 lines. Its first line is the verdict in bold: **Ready for an agent**,
 
 ## Replies
 
-The owner wrote after the factory's last comment, so they are answering it.
+The owner wrote after the last triage comment: they are answering it, pushing back on it, or asking you something new. On an issue triaged before the factory existed, the last brief or notes on it play the part of that comment.
 
 - Their answers settle the questions they answer, and their word overrides your earlier findings: a fact they give is evidence, an instruction is the call.
 - Open `comment.md` after the verdict line with a direct answer to anything they asked.

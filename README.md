@@ -25,7 +25,7 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
 An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and `.github/workflows/triage.yml` runs `skills/factory-triage-issue` on it. The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
 
 - **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-human`. A red test, if any, is on `agent/<n>`. You read the brief and add `ready-for-agent`; implement builds from the brief and the red test.
-- **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again with your answers.
+- **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again with your answers. A comment on a brief or a close suggestion does too: triage answers it and revises.
 - **Grill this first**: the decisions depend on each other, or the direction or a domain term is open, so comments won't settle them. An agenda (the open decisions in order, each with a recommended answer) and `needs-grilling`, a label triage creates the first time. You run `/triage #<n>` in a live session: it grills you, writes the brief and moves the issue to `ready-for-agent`.
 - **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
 
@@ -46,7 +46,7 @@ Triage never starts implement: adding `ready-for-agent` is your go-ahead. The ag
 
 Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info`, `needs-grilling` and `ready-for-human`.
 
-Your comment on a `needs-info` issue goes back to whichever agent asked: each run's claim comment carries a hidden `<!-- factory-triage -->` or `<!-- factory-implement -->` marker, and a `route` job in both workflows reads the latest one. Implement's questions are answered by implement, triage's by triage.
+Your comment on an issue waiting for you (`needs-info` or `ready-for-human`, not `later`) goes back to whichever agent spoke last: each run's claim comment carries a hidden `<!-- factory-triage -->` or `<!-- factory-implement -->` marker, and a `route` job in both workflows reads the latest one. Implement's questions and stuck reports are answered by implement; triage's briefs, questions and close suggestions by triage, which also answers on issues no factory run has touched yet.
 
 Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
 
