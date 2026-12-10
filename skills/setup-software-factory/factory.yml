@@ -34,8 +34,11 @@ jobs:
       contents: write
       issues: write
 
+  # A comment on an issue goes to both: the one whose questions it answers runs.
   implement:
-    if: github.event_name == 'issues' && github.event.label.name == 'ready-for-agent'
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent')
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
     uses: jprevc/software-factory/.github/workflows/implement.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

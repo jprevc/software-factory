@@ -25,7 +25,7 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
 An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and `.github/workflows/triage.yml` runs `skills/factory-triage-issue` on it. The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
 
 - **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-human`. A red test, if any, is on `agent/<n>`. You read the brief and add `ready-for-agent`; implement builds from the brief and the red test.
-- **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again.
+- **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again with your answers.
 - **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
 
 Triage never starts implement: adding `ready-for-agent` is your go-ahead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
@@ -42,6 +42,8 @@ Triage never starts implement: adding `ready-for-agent` is your go-ahead. The ag
 - `skills/setup-software-factory`: wires an app repo to the factory (below).
 
 Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info` and `ready-for-human`.
+
+Your comment on a `needs-info` issue goes back to whichever agent asked: each run's claim comment carries a hidden `<!-- factory-triage -->` or `<!-- factory-implement -->` marker, and a `route` job in both workflows reads the latest one. Implement's questions are answered by implement, triage's by triage.
 
 Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
 
