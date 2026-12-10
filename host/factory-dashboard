@@ -492,14 +492,16 @@ def timeline_events(d):
         secs = (m.get("duration_ms") or 0) / 1000
         cost = m.get("cost_estimate_usd")
         result = m.get("result") or ""
-        what = {"implement": "implemented", "triage": "triaged", "steward": "steward round on"}.get(kind, kind)
+        what = {"implement": "implemented", "triage": "triaged", "steward": "steward round on",
+                "audit": "audited"}.get(kind, kind)
         url = m.get("run")
         detail = f'{dur(secs)} · {m.get("turns") or "?"} turns'
         if cost is not None:
             detail += f" · ${cost:.2f} est."
         # Runs before 2026-12-10 didn't record their result.
         pill = f'<span class="pill {RESULT_TONE.get(result, "muted")}">{e(result or "run")}</span>'
-        label = "PR" if kind == "steward" else ("incident" if repo == board else "issue")
+        label = ("PR" if kind == "steward" else "weekly report" if kind == "audit"
+                 else "incident" if repo == board else "issue")
         ev.append((m["finished"], "run",
                    f'{pill}<a href="{e(url)}">{e(kind)}</a> {e(what)} {label} '
                    f'{e(short(target_repo))}#{e(n)} <span class="meta">{detail}</span>'))
