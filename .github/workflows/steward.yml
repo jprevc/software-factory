@@ -173,6 +173,10 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # A red CI run after the steward's own push is credited to the app.
           allowed_bots: claude
+          # The action denies running the checkout's code (uv, docker, npm, the tests) on a PR whose author
+          # it can't confirm has write access, and the Claude app is such an author. The gate only lets
+          # through agent/* branches of this repo, never a fork's, so the code is the factory's own.
+          restrict_untrusted_prs: "false"
           prompt: /software-factory:factory-steward ${{ matrix.pr }} ${{ matrix.trigger }}
           plugin_marketplaces: |
             https://github.com/anthropics/claude-plugins-official.git
