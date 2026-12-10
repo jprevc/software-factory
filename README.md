@@ -26,6 +26,7 @@ An issue written in the moment is a hypothesis. Label it `needs-triage` instead,
 
 - **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-human`. A red test, if any, is on `agent/<n>`. You read the brief and add `ready-for-agent`; implement builds from the brief and the red test.
 - **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again with your answers.
+- **Grill this first**: the decisions depend on each other, or the direction or a domain term is open, so comments won't settle them. An agenda (the open decisions in order, each with a recommended answer) and `needs-grilling`, a label triage creates the first time. You run `/triage #<n>` in a live session: it grills you, writes the brief and moves the issue to `ready-for-agent`.
 - **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
 
 Triage never starts implement: adding `ready-for-agent` is your go-ahead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
@@ -41,7 +42,7 @@ Triage never starts implement: adding `ready-for-agent` is your go-ahead. The ag
   What a run may never do (merge, close issues, push to main, read the environment, ask questions) is in its `settings` deny list.
 - `skills/setup-software-factory`: wires an app repo to the factory (below).
 
-Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info` and `ready-for-human`.
+Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info`, `needs-grilling` and `ready-for-human`.
 
 Your comment on a `needs-info` issue goes back to whichever agent asked: each run's claim comment carries a hidden `<!-- factory-triage -->` or `<!-- factory-implement -->` marker, and a `route` job in both workflows reads the latest one. Implement's questions are answered by implement, triage's by triage.
 

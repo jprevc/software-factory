@@ -92,7 +92,7 @@ jobs:
 
       - name: Claim the issue
         run: |
-          gh issue edit "$N" --add-label agent-working --remove-label ready-for-human --remove-label needs-info
+          gh issue edit "$N" --add-label agent-working --remove-label ready-for-human --remove-label needs-info --remove-label needs-grilling
           gh issue comment "$N" --body "🏭 The factory picked this up: $RUN_URL <!-- factory-implement -->"
 
       - name: Branch agent/<n>

@@ -39,7 +39,7 @@ WINDOW = timedelta(days=30)
 TIMELINE = timedelta(days=14)
 API = "https://api.github.com"
 STEWARD_MARK = "<!-- factory-steward -->"
-HUMAN_LABELS = ("ready-for-human", "needs-info")
+HUMAN_LABELS = ("ready-for-human", "needs-info", "needs-grilling")
 QUEUE_LABELS = ("ready-for-agent", "agent-working", "needs-triage")
 START_LABELS = ("needs-triage", "ready-for-agent")
 # A start label that nothing picked up this long after the issue last changed: added before the
@@ -394,7 +394,7 @@ PR_STATUS = {
 
 RESULT_TONE = {
     "pr": "good", "pushed": "good", "fix": "good", "replied": "good",
-    "needs-info": "you", "human": "you", "ready": "good", "close": "you", "stuck": "bad", "": "muted",
+    "needs-info": "you", "human": "you", "ready": "good", "close": "you", "grill": "you", "stuck": "bad", "": "muted",
 }
 
 
@@ -439,7 +439,7 @@ def render_waiting(d):
         hit = next((l for l in HUMAN_LABELS if l in i["labels"]), None)
         if not hit:
             continue
-        label = {"ready-for-human": "Needs you", "needs-info": "Has questions for you"}[hit]
+        label = {"ready-for-human": "Needs you", "needs-info": "Has questions for you", "needs-grilling": "Grill"}[hit]
         where = "incident" if i["board"] else "issue"
         app = f' · {e(i["app"])}' if i["app"] else ""
         rows.append((i["created"], f'<li><span class="pill you">{label}</span>'

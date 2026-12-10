@@ -1,7 +1,8 @@
 # Loop 1's front door: when the repo owner labels one of their own issues needs-triage, run
 # factory-triage-issue on it. It checks the issue is still a problem and its proposed fix is right,
 # and ends with an agent brief (ready-for-human: the owner adds ready-for-agent), questions
-# (needs-info) or a case for closing (ready-for-human: the owner closes it). It never starts
+# (needs-info), an agenda for a live grilling session (needs-grilling: the owner runs /triage) or a
+# case for closing (ready-for-human: the owner closes it). It never starts
 # implement itself. The owner's comment on a needs-info issue whose questions triage asked runs it again.
 #
 # Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
@@ -87,7 +88,8 @@ jobs:
       - name: Claim the issue
         run: |
           gh issue edit "$N" --add-label agent-working --add-label needs-triage \
-            --remove-label needs-info --remove-label ready-for-human --remove-label ready-for-agent
+            --remove-label needs-info --remove-label needs-grilling --remove-label ready-for-human \
+            --remove-label ready-for-agent
           gh issue comment "$N" --body "🏭 The factory is triaging this: $RUN_URL <!-- factory-triage -->"
 
       - name: Branch agent/<n>
@@ -146,6 +148,10 @@ jobs:
           case $result in
             ready|close) ;;
             needs-info) add=needs-info ;;
+            grill)
+              add=needs-grilling
+              gh label create needs-grilling --color D93F0B \
+                --description "Decisions to settle in a live grilling session: run /triage" 2>/dev/null || true ;;
             *) result="" ;;
           esac
           if [[ -n $result && -s $comment ]]; then
