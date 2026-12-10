@@ -494,7 +494,7 @@ def timeline_events(d):
         tone = {"deployed": "good", "failed": "bad", "ci-red": "bad"}.get(dep["result"], "muted")
         word = {"deployed": "deployed", "failed": "deploy failed", "ci-red": "not deployed: CI red"}.get(dep["result"], dep["result"])
         ev.append((dep["at"], "deploy", f'<span class="pill {tone}">{e(word)}</span>{e(dep["app"])} '
-                   f'<code>{e(dep["sha"][:7])}</code> {e(dep["subject"])}'))
+                   f'<code>{e(dep["sha"][:15])}</code> {e(dep["subject"])}'))
     cutoff = now() - TIMELINE
     ev = [x for x in ev if parse_time(x[0]) and parse_time(x[0]) >= cutoff]
     ev.sort(key=lambda x: x[0], reverse=True)

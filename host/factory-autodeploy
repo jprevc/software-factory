@@ -5,8 +5,9 @@
 #   factory-autodeploy [--dry-run]
 #
 # For each app in ~/.config/factory-relay/apps.json with a "deploy" command:
-#   - fetch the checkout; nothing to do if origin/<branch> is the commit last deployed or last failed;
-#   - every check run on that commit must have finished as success, neutral or skipped (waits otherwise);
+#   - fetch the checkout, and those of its "deploy_also" repos (a plugin the deploy builds in);
+#     nothing to do if the commits are the ones last deployed or last failed;
+#   - every check run on each changed commit must have finished as success, neutral or skipped (waits otherwise);
 #   - run the app's deploy command under the deploy lock (factory-relay skips container checks meanwhile);
 #   - ntfy the result. A failed commit is not retried: the next merge is.
 # Pause one app: touch ~/.config/factory-relay/autodeploy-paused-<name>; all: autodeploy-paused.
@@ -39,29 +40,52 @@ ci_state() {
       else "red" end'
 }
 
+# An app deploys from its repo plus any "deploy_also" repos (a plugin). Their commits together are
+# the deploy key "<main>-<plugin>", the same pair the app's release is named after.
 status=0
-while IFS=$'\t' read -r name repo checkout branch deploy; do
+while IFS=$'\t' read -r name deploy sources; do
   [[ -e $CFG/autodeploy-paused-$name ]] && { say "$name: paused"; continue; }
-  checkout=${checkout/#\~/$HOME}; deploy=${deploy/#\~/$HOME}
+  deploy=${deploy/#\~/$HOME}
   sf=$STATE_DIR/deploy-$name.json
-  if ! git -C "$checkout" fetch -q origin "$branch"; then
-    say "$name: fetch failed"; status=1; continue
-  fi
-  target=$(git -C "$checkout" rev-parse "origin/$branch")
-  [[ -f $sf ]] || echo "{\"deployed\":\"$(git -C "$checkout" rev-parse HEAD)\"}" >"$sf"
+  keys=() heads=() changed=() ok=true
+  while IFS=$'\t' read -r repo checkout branch; do
+    checkout=${checkout/#\~/$HOME}
+    if ! git -C "$checkout" fetch -q origin "$branch"; then say "$name: fetch of $repo failed"; ok=false; break; fi
+    keys+=("$(git -C "$checkout" rev-parse "origin/$branch")")
+    heads+=("$(git -C "$checkout" rev-parse HEAD)")
+  done < <(jq -r '.[] | [.repo, .checkout, .branch] | @tsv' <<<"$sources")
+  $ok || { status=1; continue; }
+  target=$(IFS=-; echo "${keys[*]}")
+  # A state file from before plugins counted holds the main commit only: the checkouts' HEADs are what runs.
+  [[ -f $sf ]] || echo "{\"deployed\":\"$(IFS=-; echo "${heads[*]}")\"}" >"$sf"
   deployed=$(jq -r '.deployed // ""' "$sf"); failed=$(jq -r '.failed // ""' "$sf")
+  if (( ${#keys[@]} > 1 )) && [[ $deployed != *-* ]]; then
+    deployed="$deployed-$(IFS=-; echo "${heads[*]:1}")"
+    [[ $DRY == --dry-run ]] || { jq --arg s "$deployed" '.deployed = $s' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"; }
+  fi
   [[ $target == "$deployed" || $target == "$failed" ]] && continue
 
-  short=${target:0:7}
-  subject=$(git -C "$checkout" log -1 --format=%s "$target")
-  ci=$(ci_state "$repo" "$target") || { say "$name: CI status lookup failed"; status=1; continue; }
+  IFS=- read -ra was <<<"$deployed"
+  short="" subject="" ci=green i=0
+  while IFS=$'\t' read -r repo checkout branch; do
+    checkout=${checkout/#\~/$HOME}
+    sha=${keys[$i]}
+    short+="${short:+-}${sha:0:7}"
+    if [[ $sha != "${was[$i]:-}" ]]; then
+      label=$([[ $i == 0 ]] && echo "" || echo "${repo#*/}: ")
+      subject+="${subject:+; }$label$(git -C "$checkout" log -1 --format=%s "$sha")"
+      c=$(ci_state "$repo" "$sha") || { say "$name: CI status lookup failed for $repo"; c=error; }
+      case $c in red) ci=red ;; pending|error) [[ $ci == red ]] || ci=pending ;; esac
+    fi
+    i=$((i + 1))
+  done < <(jq -r '.[] | [.repo, .checkout, .branch] | @tsv' <<<"$sources")
   case $ci in
     pending) say "$name: $short waits for CI"; continue ;;
     red)
-      notify "$name: not deploying $short" "CI failed on $branch: $subject" high
+      notify "$name: not deploying $short" "CI failed: $subject" high
       if [[ $DRY != --dry-run ]]; then
         jq --arg s "$target" '.failed = $s' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"
-        history "$name" "$target" ci-red "$subject"
+        history "$name" "$short" ci-red "$subject"
       fi
       continue ;;
   esac
@@ -71,14 +95,15 @@ while IFS=$'\t' read -r name repo checkout branch deploy; do
   if out=$(flock "$STATE_DIR/deploy.lock" "$deploy" 2>&1); then
     say "$out"
     jq --arg s "$target" '.deployed = $s | del(.failed)' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"
-    history "$name" "$target" deployed "$subject"
+    history "$name" "$short" deployed "$subject"
     notify "$name deployed $short" "$subject" default
   else
     say "$out"
     jq --arg s "$target" '.failed = $s' "$sf" >"$sf.tmp" && mv "$sf.tmp" "$sf"
-    history "$name" "$target" failed "$subject"
+    history "$name" "$short" failed "$subject"
     notify "$name: deploy of $short failed" "$(tail -n 3 <<<"$out")" urgent
     status=1
   fi
-done < <(jq -r '.apps[] | select(.deploy) | [.name, .repo, .checkout, .branch, .deploy] | @tsv' "$CFG/apps.json")
+done < <(jq -r '.apps[] | select(.deploy)
+  | [.name, .deploy, ([{repo, checkout, branch}] + (.deploy_also // []) | tojson)] | @tsv' "$CFG/apps.json")
 exit $status

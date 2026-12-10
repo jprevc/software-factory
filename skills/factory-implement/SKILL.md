@@ -47,15 +47,16 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
 
 ## Board incidents
 
-`factory-triage` already reproduced the incident and committed a red test on your branch.
+`factory-triage` already reproduced the incident and committed a red test on your branch, in the repo where the fix belongs.
 
-- The default branch is `origin/HEAD`; review against it in step 4.
+- `$FACTORY_BOARD/repos.md` lists the app's repos. Your working directory is the main one; the others are cloned under `.factory/<name>` on the same branch. Work in the repo that holds the red test, and in another only if the fix needs it there too. Each repo's default branch is its `origin/HEAD`.
 - In step 1, read `$FACTORY_BOARD/issue.md`: the incident, with triage's ticket as a comment. The red test is your first acceptance criterion.
+- Steps 3 to 5 apply to every repo you change: its fast check while you work, `code-review` against its `origin/HEAD`, and its own full check at the Green gate. A plugin's check command is in its `CLAUDE.md` or its CI workflow.
 - You have no GitHub access, so you push nothing and comment nowhere:
-  - in step 6, commit, then write the PR title to `$FACTORY_BOARD/pr-title.txt` and the body from the `pr` skill to `$FACTORY_BOARD/pr-body.md`. Leave out `Closes`: the factory adds the board link. The factory pushes the branch and opens the PR;
+  - in step 6, commit in each repo you changed, then for each write the PR title to `$FACTORY_BOARD/pr/<repo name>/title.txt` and the body from the `pr` skill to `$FACTORY_BOARD/pr/<repo name>/body.md`. Leave out `Closes`: the factory adds the board link. The factory pushes the branches and opens the PRs;
   - skip step 7 and print `FACTORY_RESULT: pr` without a URL;
   - for **Needs info** and **Stuck**, write the comment to `$FACTORY_BOARD/comment.md`. When stuck, commit what you have and the factory pushes it.
-- The board is private; the app repo is public. Commits and the PR describe the code change and never quote the incident.
+- The board is private; the app repos may be public. Commits and PRs describe the code change and never quote the incident.
 
 ## Tool economy
 

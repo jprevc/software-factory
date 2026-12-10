@@ -37,6 +37,10 @@ NTFY = Path.home() / ".local/bin/notify-ntfy.sh"
 MAX_NEW_PER_RUN = 2          # per app
 MAX_NEW_PER_DAY = 6          # all apps together
 REGRESSION_GRACE = timedelta(hours=2)   # merge -> CI -> deploy can take this long
+LOG_BEFORE = timedelta(minutes=30)       # log excerpt window around the event (apps with log_excerpt)
+LOG_AFTER = timedelta(minutes=1)
+LOG_LINES = 80
+LOG_CHARS = 6000
 FILED_LEVELS = {"error", "fatal"}
 DRY = "--dry-run" in sys.argv
 
@@ -86,9 +90,18 @@ def scrub(text, limit=300):
     return t[:limit] + ("…" if len(t) > limit else "")
 
 
-def frames_of(exc):
+def scrub_line(text, limit=300):
+    """scrub() for a log line: keeps the indentation a traceback needs."""
+    indent = len(text) - len(text.lstrip())
+    return text[:indent] + scrub(text, limit)
+
+
+def frames_of(exc, packages=()):
+    """The app's frames: GlitchTip's in-app ones, plus the app's own packages installed into
+    site-packages (a plugin), which GlitchTip counts as library code."""
     frames = ((exc.get("stacktrace") or {}).get("frames")) or []
-    in_app = [f for f in frames if f.get("inApp", f.get("in_app"))]
+    in_app = [f for f in frames if f.get("inApp", f.get("in_app"))
+              or any(f"/{p}/" in (f.get("filename") or f.get("absPath") or "") for p in packages)]
     out = []
     for f in (in_app or frames)[-8:]:
         line = f.get("lineNo", f.get("lineno"))
@@ -107,6 +120,9 @@ def digest(app, gt, issue, event):
         f"first seen {issue.get('firstSeen', '')[:16]}Z · last seen {issue.get('lastSeen', '')[:16]}Z",
         f"- Release: `{tags.get('release', 'unknown')}` · environment: {tags.get('environment', 'unknown')}",
     ]
+    repos_line = release_line(app, tags.get("release"))
+    if repos_line:
+        lines.append(repos_line)
     excs = []
     for e in event.get("entries", []):
         if e.get("type") == "exception":
@@ -115,17 +131,62 @@ def digest(app, gt, issue, event):
         lines += ["", "### Exception (outermost first)"]
         for exc in excs:
             lines += ["", f"`{exc.get('type')}`: {scrub(exc.get('value')) or '(no message)'}", ""]
-            lines += frames_of(exc) or ["- (no frames)"]
+            lines += frames_of(exc, app.get("frame_packages", ())) or ["- (no frames)"]
     else:
         lines += ["", "### Message", "", scrub(event.get("message") or issue.get("title"))]
+    excerpt = log_excerpt(app, issue.get("lastSeen")) if app.get("log_excerpt") else ""
+    if excerpt:
+        lines += ["", f"### Container log around the last event (scrubbed, from {LOG_BEFORE.seconds // 60} min before it)",
+                  "", "```", excerpt, "```"]
+    left_out = "Variables, breadcrumbs and request data are left out" if excerpt else \
+        "Variables, breadcrumbs, request data and logs are left out"
     lines += [
         "",
-        "Variables, breadcrumbs, request data and logs are left out: they can hold personal data. "
-        "The full event is in GlitchTip on the LAN.",
+        f"{left_out}: they can hold personal data. The full event is in GlitchTip on the LAN.",
         "",
         f"<!-- factory-relay glitchtip={issue['id']} -->",
     ]
     return "\n".join(lines)
+
+
+def release_line(app, release):
+    """`core-plugin` releases name one commit per repo, in apps.json's `repos` order."""
+    repos = app.get("repos") or [app["repo"]]
+    parts = (release or "").split("-")
+    if len(repos) > 1 and len(parts) == len(repos):
+        return "- Repos at this release: " + ", ".join(f"`{r}` at `{c}`" for r, c in zip(repos, parts))
+    return None
+
+
+def log_excerpt(app, around):
+    """The app's container log from LOG_BEFORE before the event to just after it: scrubbed line by
+    line, repeats collapsed, the last LOG_LINES lines. Only for apps with "log_excerpt": true."""
+    t = parse_time(around) if around else datetime.now(timezone.utc)
+    rows = []
+    # A deploy keeps the old container as <name>-previous until the next one: its log covers
+    # errors from just before the deploy.
+    for c in [n for name in app.get("containers", []) for n in (name, f"{name}-previous")]:
+        try:
+            r = subprocess.run(["docker", "logs", "--timestamps", "--since", (t - LOG_BEFORE).isoformat(),
+                                "--until", (t + LOG_AFTER).isoformat(), c],
+                               capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log(f"{c}: docker logs failed: {e}")
+            continue
+        for line in (r.stdout + r.stderr).splitlines():
+            ts, _, msg = line.partition(" ")
+            if msg.strip():
+                rows.append((ts, msg.rstrip()))
+    rows.sort(key=lambda x: x[0])
+    out = []
+    for ts, msg in rows:
+        if out and out[-1][1] == msg:
+            out[-1][2] += 1
+            continue
+        out.append([ts, msg, 1])
+    text = [f"{ts[11:19]} {scrub_line(msg)}" + (f"   (x{n})" if n > 1 else "") for ts, msg, n in out[-LOG_LINES:]]
+    joined = "\n".join(text).replace("`" * 3, "` ` `")
+    return joined[-LOG_CHARS:]
 
 
 # ---------------------------------------------------------------- github

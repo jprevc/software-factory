@@ -1,0 +1,65 @@
+# Before a board run: clone every repo of the incident's app on branch agent/incident-<n>
+# (tracking it if an earlier run pushed it), and write the agent's inbox.
+# The first repo is the working directory; the others go under .factory/<name>.
+# The app token is sent as a header for these clones only: no clone keeps it in its config.
+name: factory board checkout
+description: Clone an app's repos for a board agent run and write issue.md and repos.md.
+inputs:
+  repos:
+    description: JSON list of owner/name, the app's main repo first.
+    required: true
+  app-token:
+    required: true
+  branch:
+    required: true
+  issue:
+    description: The board issue number.
+    required: true
+outputs:
+  repos:
+    description: JSON list of {repo, dir, start} for board-publish.
+    value: ${{ steps.checkout.outputs.repos }}
+runs:
+  using: composite
+  steps:
+    - id: checkout
+      shell: bash
+      env:
+        REPOS: ${{ inputs.repos }}
+        APP_TOKEN: ${{ inputs.app-token }}
+        BRANCH: ${{ inputs.branch }}
+        N: ${{ inputs.issue }}
+      run: |
+        set -euo pipefail
+        auth="Authorization: Basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
+        out='[]'
+        mkdir -p "$FACTORY_BOARD"
+        {
+          echo "# Repos of this app"
+          echo
+          echo "Each is a clone on branch \`$BRANCH\`, made from its default branch (\`origin/HEAD\`)."
+          echo
+        } > "$FACTORY_BOARD/repos.md"
+        first=true
+        for repo in $(jq -r '.[]' <<<"$REPOS"); do
+          if $first; then dir=$GITHUB_WORKSPACE; role="main repo, your working directory"; else
+            dir=$GITHUB_WORKSPACE/.factory/${repo#*/}; role="plugin or library, at \`.factory/${repo#*/}\`"; fi
+          git -c http.extraHeader="$auth" clone -q "https://github.com/$repo.git" "$dir"
+          if git -C "$dir" -c http.extraHeader="$auth" fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null; then
+            git -C "$dir" switch -q -c "$BRANCH" --track "origin/$BRANCH"
+          else
+            git -C "$dir" switch -q -c "$BRANCH"
+          fi
+          git -C "$dir" config user.name "claude[bot]"
+          git -C "$dir" config user.email "41898282+claude[bot]@users.noreply.github.com"
+          echo "- \`$repo\`: $role" >> "$FACTORY_BOARD/repos.md"
+          out=$(jq -c --arg r "$repo" --arg d "$dir" --arg s "$(git -C "$dir" rev-parse HEAD)" \
+            '. + [{repo: $r, dir: $d, start: $s}]' <<<"$out")
+          first=false
+        done
+        echo ".factory/" >> "$GITHUB_WORKSPACE/.git/info/exclude"
+        gh issue view "$N" -R "$GITHUB_REPOSITORY" --json title,body,comments --jq '
+          "# \(.title)\n\n\(.body)\n" + ([.comments[] | "\n---\n**\(.author.login)**:\n\n\(.body)\n"] | join(""))
+        ' > "$FACTORY_BOARD/issue.md"
+        echo "repos=$out" >> "$GITHUB_OUTPUT"
+        cat "$FACTORY_BOARD/repos.md"

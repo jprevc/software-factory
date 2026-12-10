@@ -60,19 +60,22 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
     - messages, with emails, numbers and query strings masked;
     - in-app frames, counts and the release.
 
-    Variables, breadcrumbs, request data and logs never leave the host.
+    - for an app with more than one repo (`repos` in `apps.json`), each repo's commit at the release;
+    - for apps with `"log_excerpt": true` (listing-watch only), the container log from 30 min before the event, scrubbed line by line, repeats collapsed, at most 80 lines. Plugin frames count as the app's own through `frame_packages`.
+
+    Variables, breadcrumbs and request data never leave the host, and neither do logs of apps without `log_excerpt` (pursegraph's can hold financial details).
   - **Regressions.** Closing a board issue resolves its GlitchTip issue. If the error returns more than 2 h later, it files a regression issue.
   - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
   - **Downtime.** HTTP failures and stopped containers go to ntfy.
-- `factory-autodeploy`, every 5 min. When an app's default branch has moved and every check run on that commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
+- `factory-autodeploy`, every 5 min. When an app's default branch, or that of a `deploy_also` repo (a plugin the deploy builds in), has moved and every check run on each changed commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
 - `factory-dashboard`, a long-running service on :8600 (LAN/Tailscale only, since it shows private incident titles). Every 3 min it collects the app repos' and the board's agent PRs, labelled issues, running factory jobs and `factory-metrics-*` artifacts, plus the relay's and autodeploy's state. It shows what waits on you, what is in flight, 30-day outcomes (merged vs closed, time to merge, steward rounds, cost estimate per run kind) and a 14-day timeline. `factory-autodeploy` appends each outcome to `deploys.jsonl` for it.
 - Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
 
-**Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the app repo named by the `app:` label:
+**Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the repos of the app named by the `app:` label: the board's `apps.json` lists them when there is more than one, such as listing-watch's private Spiders plugin. The main repo is the working directory and the others are under `.factory/<name>` (`.github/actions/board-checkout`); a fix goes in whichever repo the bug is in, with a PR in each repo it touches:
 - `triage` runs `skills/factory-triage`. A reproduced incident gets a red test on `agent/incident-<n>` in the app repo and a ticket comment on the board. Otherwise the incident gets `ready-for-human` and the diagnosis.
-- `implement` runs `skills/factory-implement` on that branch and opens the PR on the app repo, with `Closes jprevc/factory-board#<n>`.
+- `implement` runs `skills/factory-implement` on that branch and opens the PR, with `Closes jprevc/factory-board#<n>`.
 
-The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PR and posts the comment, using the board's `FACTORY_APP_TOKEN` secret (Contents and Pull requests read/write on the app repos). The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
+The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, using the board's `FACTORY_APP_TOKEN` secret (Contents and Pull requests read/write on the app repos and their plugins). The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
 
 Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
 

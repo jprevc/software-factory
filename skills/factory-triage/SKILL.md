@@ -7,7 +7,7 @@ disable-model-invocation: true
 You run with nobody watching, on a disposable GitHub Actions runner. Nobody will answer a question. The argument is one incident number on the private factory board, where the factory relay files production errors and container restarts.
 
 - The incident, with its comments, is in `$FACTORY_BOARD/issue.md`. It is a scrubbed digest: exception types, scrubbed messages, in-app frames, counts, release. Production data, logs and GlitchTip are out of your reach; the code, its tests and its git history are in it.
-- Your working directory is a checkout of the app's repo on your branch (`git branch --show-current`), made from the default branch.
+- Your working directory is a checkout of the app's main repo on your branch (`git branch --show-current`), made from the default branch. `$FACTORY_BOARD/repos.md` lists the app's other repos, such as a plugin, each cloned under `.factory/<name>` on the same branch. The bug may live in any of them.
 - You have no GitHub access. You commit; the factory pushes your branch to the app repo and posts `$FACTORY_BOARD/comment.md` on the board issue.
 - When the owner's comment is the last one in `issue.md`, this run is your **reply** to them (see **Replies**).
 
@@ -23,14 +23,14 @@ You finish in exactly one of two ways, and your last line of output says which:
 
 ## Steps
 
-1. Read `$FACTORY_BOARD/issue.md`. Find each frame in the code at the incident's release (`git log` around it; the release is a short commit, or `<core>-<plugin>` for a plugin build: the first part is this repo's).
+1. Read `$FACTORY_BOARD/issue.md` and `$FACTORY_BOARD/repos.md`. Find each frame and log line in the code at the incident's release. The release is a short commit, or `<main>-<plugin>` for a plugin build, in the order `repos.md` lists the repos; the incident may also name each repo's commit. A frame under `site-packages/<package>/` belongs to the repo that ships that package.
 2. **Diagnose.** Classify the incident as one of:
    - **bug**: the code does the wrong thing on an input or state it will meet again;
    - **noise**: the code reacts wrongly to something outside it that is routine, such as a timeout, a flaky upstream or a rate limit. The bug is the reaction: logging a routine failure as an error, crashing on it, or never retrying. That is a code change too;
    - **host**: the cause is on the production host: config, a credential, resources, an outage that has ended. No code change helps;
    - **unclear**: the frames and message don't narrow it to one cause.
 3. For **bug** and **noise**, reproduce. Write the smallest test at the nearest existing seam that fails for the reason you diagnosed: the **red** test. Use the Skill tool with `tdd` for its seam discipline, and stop at red. Run that one test and see it fail with the error the incident shows, or with the behaviour that needs to change. A test that fails for another reason doesn't count.
-4. **Red:** commit only the test (`test: reproduce incident <n>`). Write `$FACTORY_BOARD/comment.md` with the ticket the fix needs:
+4. **Red:** commit only the test (`test: reproduce incident <n>`), in the repo where the fix belongs (`git -C .factory/<name> commit` for another repo). Write `$FACTORY_BOARD/comment.md` with the ticket the fix needs:
    - **What happens**: the diagnosis, citing files and lines;
    - **Acceptance criteria**: what is true after the fix, including the red test passing;
    - **Out of scope**: what the fix leaves alone.

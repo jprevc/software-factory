@@ -1,7 +1,8 @@
 # Loop 2 on the private factory board. The factory relay files each production incident as an
 # issue there, labelled `incident` and `app:<repo name>`. This workflow:
-#   triage    runs factory-triage on a checkout of the app repo. A red test is pushed to
-#             agent/incident-<n> on the app repo; the diagnosis goes on the board issue.
+#   triage    runs factory-triage on a checkout of the app's repos (the board's apps.json lists
+#             them when there is more than one, such as a plugin). A red test is pushed to
+#             agent/incident-<n> in the repo it belongs to; the diagnosis goes on the board issue.
 #   implement runs factory-implement on the same branch when triage reproduced it, and opens
 #             the PR on the app repo ("Closes <board>#<n>").
 # The owner's comment on an incident is answered too: on one waiting for them it reruns triage
@@ -11,7 +12,8 @@
 #
 # Called from the board repo's .github/workflows/factory.yml. The board repo provides:
 #   - secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`);
-#   - secret FACTORY_APP_TOKEN: fine-grained, Contents and Pull requests read/write on the app repos.
+#   - secret FACTORY_APP_TOKEN: fine-grained, Contents and Pull requests read/write on the app repos
+#     and their plugins.
 #     Only the publish steps use it; the agent never sees it, and it only commits locally.
 name: factory-board
 
@@ -54,10 +56,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     outputs:
       mode: ${{ steps.route.outputs.mode }}
       app-repo: ${{ steps.route.outputs.repo }}
+      repos: ${{ steps.route.outputs.repos }}
     steps:
       - id: route
         env:
@@ -74,13 +78,21 @@ jobs:
           fi
           repo=$GITHUB_REPOSITORY_OWNER/$name
           echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          # The board's apps.json lists an app's repos when it has more than one (a plugin, say).
+          apps=$(gh api "repos/$GITHUB_REPOSITORY/contents/apps.json" -q .content 2>/dev/null | base64 -d || echo '{}')
+          repos=$(jq -c --arg n "$name" --arg r "$repo" '.[$n].repos // [$r]' <<<"$apps" 2>/dev/null || jq -nc --arg r "$repo" '[$r]')
+          echo "repos=$repos" >> "$GITHUB_OUTPUT"
+          echo "repos: $repos"
           [[ $GITHUB_EVENT_NAME == issues ]] && mode triage
 
           # A `factory:` comment is a note for improving the factory, not for this incident.
           grep -qviE '^[[:space:]]*(factory:|$)' <<<"$BODY" || mode none
-          pr=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$repo" --head "$BRANCH" --state open --json url -q '.[0].url')
-          if [[ -n $pr ]]; then
-            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The fix is in review at $pr. Comment there and the steward answers."
+          prs=""
+          for r in $(jq -r '.[]' <<<"$repos"); do
+            prs+=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$r" --head "$BRANCH" --state open --json url -q '.[] | .url + " "')
+          done
+          if [[ -n $prs ]]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The fix is in review: $prs. Comment there and the steward answers."
             mode none
           fi
           if jq -e 'index("needs-info")' <<<"$LABELS" >/dev/null; then
@@ -107,26 +119,13 @@ jobs:
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is triaging this: $RUN_URL"
 
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.route.outputs.app-repo }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Branch and inbox
+      - uses: jprevc/software-factory/.github/actions/board-checkout@main
         id: start
-        run: |
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
-            git fetch -q origin "$BRANCH" && git switch -q -c "$BRANCH" --track "origin/$BRANCH"
-          else
-            git switch -q -c "$BRANCH"
-          fi
-          git remote set-head origin --auto >/dev/null
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          mkdir -p "$FACTORY_BOARD"
-          gh issue view "$N" -R "$GITHUB_REPOSITORY" --json title,body,comments --jq '
-            "# \(.title)\n\n\(.body)\n" + ([.comments[] | "\n---\n**\(.author.login)**:\n\n\(.body)\n"] | join(""))
-          ' > "$FACTORY_BOARD/issue.md"
+        with:
+          repos: ${{ needs.route.outputs.repos }}
+          app-token: ${{ secrets.FACTORY_APP_TOKEN }}
+          branch: ${{ env.BRANCH }}
+          issue: ${{ github.event.issue.number }}
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
@@ -140,10 +139,9 @@ jobs:
         id: publish
         if: always() && steps.agent.outcome != 'skipped'
         with:
-          app-repo: ${{ needs.route.outputs.app-repo }}
+          repos: ${{ steps.start.outputs.repos }}
           app-token: ${{ secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
-          start-sha: ${{ steps.start.outputs.sha }}
           issue: ${{ github.event.issue.number }}
 
       - name: Labels from the result
@@ -198,26 +196,13 @@ jobs:
             gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is implementing this with your answers: $RUN_URL"
           fi
 
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.route.outputs.app-repo }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Branch and inbox
+      - uses: jprevc/software-factory/.github/actions/board-checkout@main
         id: start
-        run: |
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
-            git fetch -q origin "$BRANCH" && git switch -q -c "$BRANCH" --track "origin/$BRANCH"
-          else
-            git switch -q -c "$BRANCH"
-          fi
-          git remote set-head origin --auto >/dev/null
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          mkdir -p "$FACTORY_BOARD"
-          gh issue view "$N" -R "$GITHUB_REPOSITORY" --json title,body,comments --jq '
-            "# \(.title)\n\n\(.body)\n" + ([.comments[] | "\n---\n**\(.author.login)**:\n\n\(.body)\n"] | join(""))
-          ' > "$FACTORY_BOARD/issue.md"
+        with:
+          repos: ${{ needs.route.outputs.repos }}
+          app-token: ${{ secrets.FACTORY_APP_TOKEN }}
+          branch: ${{ env.BRANCH }}
+          issue: ${{ github.event.issue.number }}
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
@@ -231,10 +216,9 @@ jobs:
         id: publish
         if: always() && steps.agent.outcome != 'skipped'
         with:
-          app-repo: ${{ needs.route.outputs.app-repo }}
+          repos: ${{ steps.start.outputs.repos }}
           app-token: ${{ secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
-          start-sha: ${{ steps.start.outputs.sha }}
           issue: ${{ github.event.issue.number }}
 
       - name: Labels from the result
