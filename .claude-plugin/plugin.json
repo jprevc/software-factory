@@ -1,6 +1,6 @@
 {
   "name": "software-factory",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Headless loops around mattpocock-skills: ticket \u2192 PR without a human in the session, production \u2192 ticket, review \u2192 factory, sessions \u2192 efficiency.",
   "author": {
     "name": "jprevc"

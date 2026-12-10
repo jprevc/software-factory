@@ -25,11 +25,12 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 
 1. Read the issue with its comments, as the repo's `CLAUDE.md` describes. Print its title. When the factory's triage posted an **Agent brief**, the brief is the spec and the issue body is context; the owner's comments after it override both. A red test triage committed is already on your branch (`git log origin/<default>..HEAD`): it is your first acceptance criterion. When the owner's latest comment answers questions the factory asked, their answers settle them: don't ask them again.
 2. **Readiness gate.** The ticket is ready when you can name its acceptance criteria and none of its open decisions belong to the human: product behaviour, visual direction, a one-way door. If it isn't ready, go to **Needs info**. A decision the repo's docs already settle, such as test seams per `CLAUDE.md`, is yours: decide it and name it in the PR body.
-3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go,. The full check comes at step 5.
+3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go. The full check comes at step 5.
 4. Call the Skill tool with `code-review`, reviewing against the default branch on `origin`. Fix what it finds.
 5. **Green gate.** The repo's full check command has passed on your final commit, after the review fixes. A check you haven't run counts as failing. Put its passing summary line in the PR body's Evidence.
-6. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, and put `Closes #<n>` in it. If the repo's docs describe screenshots for a PR, follow them.
-7. Comment on the issue with the PR link. The factory updates the labels. Print `FACTORY_RESULT: pr <url>`.
+6. **Evidence.** The `pr` skill's Evidence is a before and after; screenshots are its best tier. When the change shows in the UI and the repo's docs describe before/after screenshots, take them now, on your final commit, and publish them for the PR as those docs say. Where the docs wait for the user to ask for the PR, opening it is that ask. Without such docs, the red and green test runs are the before and after.
+7. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, with the screenshot rows from step 6 in its Evidence, and put `Closes #<n>` in it.
+8. Comment on the issue with the PR link. The factory updates the labels. Print `FACTORY_RESULT: pr <url>`.
 
 ## Needs info
 
@@ -53,8 +54,9 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
 - In step 1, read `$FACTORY_BOARD/issue.md`: the incident, with triage's ticket as a comment. The red test is your first acceptance criterion.
 - Steps 3 to 5 apply to every repo you change: its fast check while you work, `code-review` against its `origin/HEAD`, and its own full check at the Green gate. A plugin's check command is in its `CLAUDE.md` or its CI workflow.
 - You have no GitHub access, so you push nothing and comment nowhere:
-  - in step 6, commit in each repo you changed, then for each write the PR title to `$FACTORY_BOARD/pr/<repo name>/title.txt` and the body from the `pr` skill to `$FACTORY_BOARD/pr/<repo name>/body.md`. Leave out `Closes`: the factory adds the board link. The factory pushes the branches and opens the PRs;
-  - skip step 7 and print `FACTORY_RESULT: pr` without a URL;
+  - in step 6, the red and green test runs are the before and after: screenshots can't be published from here;
+  - in step 7, commit in each repo you changed, then for each write the PR title to `$FACTORY_BOARD/pr/<repo name>/title.txt` and the body from the `pr` skill to `$FACTORY_BOARD/pr/<repo name>/body.md`. Leave out `Closes`: the factory adds the board link. The factory pushes the branches and opens the PRs;
+  - skip step 8 and print `FACTORY_RESULT: pr` without a URL;
   - for **Needs info** and **Stuck**, write the comment to `$FACTORY_BOARD/comment.md`. When stuck, commit what you have and the factory pushes it.
 - The board is private; the app repos may be public. Commits and PRs describe the code change and never quote the incident.
 
