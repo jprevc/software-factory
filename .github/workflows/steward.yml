@@ -1,0 +1,235 @@
+# The PR steward: the factory owns its PRs (branches agent/*) until the owner merges or closes them.
+# It wakes on the owner's review or comment, a red CI run, or a conflict with the default branch,
+# and pushes a fix or replies. It never merges.
+#
+# Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml),
+# which subscribes to pull_request_review, issue_comment, workflow_run (the repo's CI) and push.
+name: factory-steward
+
+on:
+  workflow_call:
+    inputs:
+      budget-usd:
+        description: "Cap on Claude Code's API-price estimate for one round (nothing is charged on a subscription)."
+        type: string
+        default: "10"
+      max-auto-rounds:
+        description: "Rounds started by CI or a conflict, with no review or comment from the owner in between, before the PR goes to the human."
+        type: number
+        default: 2
+      timeout-minutes:
+        type: number
+        default: 60
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  # Decides which PRs need a round, without a checkout or an agent. Most events end here.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      work: ${{ steps.gate.outputs.work }}
+    steps:
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          MAX_AUTO: ${{ inputs.max-auto-rounds }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          ev=$GITHUB_EVENT_PATH
+          work='[]'
+          finish() { echo "work=$work" >> "$GITHUB_OUTPUT"; echo "work: $work"; exit 0; }
+          skip() { echo "skip: $*"; finish; }
+
+          # An open PR from an agent/ branch of this repo: prints its branch and head sha.
+          agent_pr() {
+            gh pr view "$1" --json state,headRefName,headRefOid,isCrossRepository -q \
+              'select(.state == "OPEN" and (.headRefName | startswith("agent/")) and (.isCrossRepository | not))
+               | "\(.headRefName) \(.headRefOid)"'
+          }
+
+          # CI and conflicts are automatic: they stop after MAX_AUTO rounds with no word from the owner.
+          auto_ok() {
+            local pr=$1 info rounds
+            info=$(gh pr view "$pr" --json comments,reviews,labels)
+            if jq -e '.labels | any(.name == "ready-for-human")' <<<"$info" >/dev/null; then
+              echo "#$pr is with the human"; return 1
+            fi
+            rounds=$(jq --arg o "$OWNER" '
+              ([.comments[] | select(.author.login == $o) | .createdAt]
+               + [.reviews[] | select(.author.login == $o) | .submittedAt] | max // "") as $last
+              | [.comments[] | select((.body | contains("<!-- factory-steward -->")) and .createdAt > $last)] | length' <<<"$info")
+            if (( rounds >= MAX_AUTO )); then
+              gh pr edit "$pr" --add-label ready-for-human
+              gh pr comment "$pr" --body "🏭 The steward made $rounds rounds without a word from you in between, so this PR is yours now. A review or comment hands it back."
+              return 1
+            fi
+          }
+
+          add() { work=$(jq -c --argjson pr "$1" --arg t "$2" --arg b "$3" '. + [{pr: $pr, trigger: $t, branch: $b}]' <<<"$work"); }
+
+          # Owner text that is for the steward: not empty, and not a `factory:` note for loop 3.
+          for_steward() { grep -qviE '^[[:space:]]*(factory:|$)' <<<"$1"; }
+
+          case $GITHUB_EVENT_NAME in
+            pull_request_review)
+              pr=$(jq .pull_request.number "$ev"); id=$(jq .review.id "$ev")
+              [[ $(jq -r .review.user.login "$ev") == "$OWNER" ]] || skip "review not by the owner"
+              read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+              text=$(jq -r '.review.body // ""' "$ev"; gh api "repos/$GH_REPO/pulls/$pr/reviews/$id/comments" --jq '.[].body')
+              for_steward "$text" || skip "nothing in the review for the steward"
+              add "$pr" "review:$id" "$branch" ;;
+            issue_comment)
+              [[ $(jq -r '.issue.pull_request.url // ""' "$ev") ]] || skip "comment on an issue"
+              [[ $(jq -r .comment.user.login "$ev") == "$OWNER" ]] || skip "comment not by the owner"
+              pr=$(jq .issue.number "$ev")
+              read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+              for_steward "$(jq -r .comment.body "$ev")" || skip "nothing in the comment for the steward"
+              add "$pr" "comment:$(jq .comment.id "$ev")" "$branch" ;;
+            workflow_run)
+              [[ $(jq -r .workflow_run.conclusion "$ev") == failure ]] || skip "CI did not fail"
+              [[ $(jq -r .workflow_run.head_repository.full_name "$ev") == "$GH_REPO" ]] || skip "CI ran a fork"
+              run_branch=$(jq -r .workflow_run.head_branch "$ev")
+              [[ $run_branch == agent/* ]] || skip "not an agent branch"
+              pr=$(gh pr list --head "$run_branch" --state open --json number -q '.[0].number // empty')
+              [[ $pr ]] || skip "no open PR for $run_branch"
+              read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+              [[ $sha == $(jq -r .workflow_run.head_sha "$ev") ]] || skip "CI failed on an older commit"
+              auto_ok "$pr" || finish
+              add "$pr" "ci:$(jq .workflow_run.id "$ev")" "$branch" ;;
+            push)
+              [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]] || skip "push to another branch"
+              # GitHub works out mergeability lazily after a push: ask until it stops saying UNKNOWN.
+              for _ in 1 2 3 4 5 6; do
+                prs=$(gh pr list --state open --json number,headRefName,isCrossRepository,mergeable -q \
+                  '[.[] | select((.headRefName | startswith("agent/")) and (.isCrossRepository | not))]')
+                jq -e 'any(.mergeable == "UNKNOWN")' <<<"$prs" >/dev/null || break
+                sleep 10
+              done
+              while read -r pr branch; do
+                auto_ok "$pr" && add "$pr" conflict "$branch"
+              done < <(jq -r '.[] | select(.mergeable == "CONFLICTING") | "\(.number) \(.headRefName)"' <<<"$prs") ;;
+            *) skip "event $GITHUB_EVENT_NAME" ;;
+          esac
+          finish
+
+  steward:
+    needs: gate
+    if: needs.gate.outputs.work != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.gate.outputs.work) }}
+    # One round per PR at a time. A round reads all unanswered feedback, so a queued event that
+    # GitHub drops (it keeps one pending per group) loses nothing.
+    concurrency:
+      group: factory-steward-${{ github.repository }}-${{ matrix.pr }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    env:
+      PR: ${{ matrix.pr }}
+      TRIGGER: ${{ matrix.trigger }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # The marker counts automatic rounds in the gate.
+      - name: Claim the round
+        run: |
+          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward is on it (${TRIGGER%%:*}): $RUN_URL <!-- factory-steward -->"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Repo setup
+        run: if [[ -x .github/factory-setup.sh ]]; then .github/factory-setup.sh; fi
+
+      # No github_token input: the Claude GitHub App's token pushes, so the push starts CI.
+      - name: factory-steward
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # A red CI run after the steward's own push is credited to the app.
+          allowed_bots: claude
+          prompt: /software-factory:factory-steward ${{ matrix.pr }} ${{ matrix.trigger }}
+          plugin_marketplaces: |
+            https://github.com/anthropics/claude-plugins-official.git
+            https://github.com/jprevc/software-factory.git
+          plugins: |
+            mattpocock-skills@claude-plugins-official
+            software-factory@software-factory
+          claude_args: >-
+            --max-budget-usd ${{ inputs.budget-usd }}
+            --allowedTools Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch
+          settings: |
+            {
+              "permissions": {
+                "deny": [
+                  "AskUserQuestion",
+                  "Bash(gh pr merge:*)",
+                  "Bash(gh pr close:*)",
+                  "Bash(gh pr review:*)",
+                  "Bash(gh pr edit:*)",
+                  "Bash(gh issue close:*)",
+                  "Bash(gh repo delete:*)",
+                  "Bash(gh secret:*)",
+                  "Bash(git push --force:*)",
+                  "Bash(git push -f:*)",
+                  "Bash(git push --force-with-lease:*)",
+                  "Bash(git push origin main:*)",
+                  "Bash(git push origin HEAD:main:*)",
+                  "Bash(git push origin master:*)",
+                  "Bash(git push origin HEAD:master:*)",
+                  "Bash(git rebase:*)",
+                  "Bash(env)",
+                  "Bash(printenv:*)"
+                ]
+              }
+            }
+
+      - name: Hand over when stuck
+        if: always()
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          result=""
+          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 || true)
+          fi
+          echo "result: ${result:-none}"
+          case $result in
+            "FACTORY_RESULT: pushed"|"FACTORY_RESULT: replied") ;;
+            "FACTORY_RESULT: stuck") gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label ready-for-human ;;
+            *)
+              gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward's round ended without a result, so this PR is yours now: $RUN_URL"
+              gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label ready-for-human ;;
+          esac
+
+      - uses: jprevc/software-factory/.github/actions/run-metrics@main
+        if: always()
+        with:
+          execution-file: ${{ steps.claude.outputs.execution_file }}
+          issue: ${{ matrix.pr }}
+          kind: steward

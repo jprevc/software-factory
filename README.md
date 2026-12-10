@@ -5,6 +5,7 @@ Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that t
 ```
 LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
         factory-dispatch ─► factory-implement (headless, own worktree) ─► PR
+        review / comment / red CI / conflict ─► factory-steward ─► push or reply
         human reviews on GitHub (docs/review-conventions.md) and merges
 LOOP 2  GlitchTip errors / restarts ─► factory-relay ─► private board issue ─► factory-triage
         ─► red test ─► factory-implement ─► PR   (or ready-for-human with the diagnosis)
@@ -31,6 +32,21 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
 Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, remove `needs-info`/`ready-for-human` first, then add `ready-for-agent` again.
 
 Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
+
+### The steward: the factory owns its PR until merge
+
+`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from an `agent/*` branch (loop 1's and loop 2's alike) when:
+
+- you submit a review or comment on it;
+- the repo's CI fails on its head commit;
+- a push to the default branch leaves it conflicting.
+
+A round handles everything open on the PR: unanswered comments and threads, red CI, a conflict. It pushes a fix (with the Claude app's token, so CI runs again) and replies where each item lives, or answers without a commit. It never merges, approves, rebases or force-pushes.
+
+- A cheap `gate` job decides first, without an agent; most events end there.
+- Only your own reviews and comments count. Comments starting with `factory:` are notes for loop 3, and the steward leaves them.
+- CI and conflict rounds stop after 2 in a row with no word from you: the PR gets `ready-for-human` and a comment. So does a stuck round. Your next review or comment hands it back.
+- Each round uploads `factory-metrics-steward-<pr>`.
 
 ## Loop 2: production → incident → PR, and merge → deploy
 
