@@ -41,6 +41,10 @@ API = "https://api.github.com"
 STEWARD_MARK = "<!-- factory-steward -->"
 HUMAN_LABELS = ("ready-for-human", "needs-info")
 QUEUE_LABELS = ("ready-for-agent", "agent-working", "needs-triage")
+START_LABELS = ("needs-triage", "ready-for-agent")
+# A start label that nothing picked up this long after the issue last changed: added before the
+# factory ran in this repo, or its run never started. Adding the label again starts it.
+STALL = timedelta(minutes=10)
 
 
 def now():
@@ -174,7 +178,7 @@ def collect_issues(gh, repo, since, board=False):
         out.append({
             "repo": repo, "number": i["number"], "title": i["title"], "url": i["html_url"],
             "state": i["state"], "labels": labels, "created": i["created_at"],
-            "closed": i["closed_at"], "board": board,
+            "closed": i["closed_at"], "updated": i["updated_at"], "board": board,
             "app": next((l[4:] for l in labels if l.startswith("app:")), None),
         })
     return out
@@ -403,6 +407,17 @@ def empty(text):
     return f'<p class="empty">{e(text)}</p>'
 
 
+def not_started(i):
+    """The start label an app-repo issue carries with nothing working on it, if it has been a while."""
+    if i["board"] or i["state"] != "open" or "agent-working" in i["labels"]:
+        return None
+    if any(l in i["labels"] for l in HUMAN_LABELS):
+        return None
+    label = next((l for l in START_LABELS if l in i["labels"]), None)
+    updated = parse_time(i.get("updated") or i["created"])
+    return label if label and updated and now() - updated > STALL else None
+
+
 def render_waiting(d):
     rows = []
     for pr in d["prs"]:
@@ -414,6 +429,12 @@ def render_waiting(d):
                          f'<span class="meta">opened {ago(pr["created"])}{extra}</span></li>'))
     for i in d["issues"]:
         if i["state"] != "open":
+            continue
+        stale = not_started(i)
+        if stale:
+            rows.append((i["created"], f'<li><span class="pill you">Not started</span>'
+                         f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
+                         f'<span class="meta">has {e(stale)} but nothing ran: remove it and add it again · opened {ago(i["created"])}</span></li>'))
             continue
         hit = next((l for l in HUMAN_LABELS if l in i["labels"]), None)
         if not hit:
@@ -442,7 +463,7 @@ def render_now(d):
                         f'{ref(pr["repo"], pr["number"], pr["url"])} {e(pr["title"])}'
                         f'<span class="meta">opened {ago(pr["created"])}</span></li>')
     for i in d["issues"]:
-        if not i["board"] and i["state"] == "open" and any(l in i["labels"] for l in QUEUE_LABELS) and not any(l in i["labels"] for l in HUMAN_LABELS):
+        if not i["board"] and i["state"] == "open" and any(l in i["labels"] for l in QUEUE_LABELS) and not any(l in i["labels"] for l in HUMAN_LABELS) and not not_started(i):
             working = "agent-working" in i["labels"]
             if "needs-triage" in i["labels"]:
                 label = "Triaging" if working else "Waiting for triage"
