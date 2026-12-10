@@ -52,7 +52,7 @@ A round handles everything open on the PR: unanswered comments and threads, red 
 
 Incidents live on a **private board repo** (`jprevc/factory-board`), never on the public app repos. Only the fix (branch, commits, PR) is public.
 
-**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` on bosgame; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`):
+**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` on bosgame; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`). Their GitHub token comes from `factory-github-token`, which mints one from the same app's key (`app.json` and `app-key.pem` beside `apps.json`):
 - `factory-relay`, every 5 min:
   - **What it files.** An issue on the board, labelled `incident` and `app:<repo>`, for each new unresolved GlitchTip issue at level error or fatal, and for each container that restarted on its own.
   - **What an issue holds.** A scrubbed digest:
@@ -75,7 +75,7 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
 - `triage` runs `skills/factory-triage`. A reproduced incident gets a red test on `agent/incident-<n>` in the app repo and a ticket comment on the board. Otherwise the incident gets `ready-for-human` and the diagnosis.
 - `implement` runs `skills/factory-implement` on that branch and opens the PR, with `Closes jprevc/factory-board#<n>`.
 
-The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, using the board's `FACTORY_APP_TOKEN` secret (Contents and Pull requests read/write on the app repos and their plugins). The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
+The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, with a 1-hour token of the factory's own GitHub App (the board's `FACTORY_APP_ID` and `FACTORY_APP_KEY` secrets), minted per job and limited to the incident's repos. The app is installed on all the owner's repos, so a new app repo needs no token change: only an entry in the board's `apps.json` if it has more than one repo. PRs and relay-filed incidents show as `<app>[bot]`. The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
 
 Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
 
