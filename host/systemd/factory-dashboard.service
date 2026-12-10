@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=%h/.local/bin/factory-dashboard serve --port 8600 --interval 180
+ExecStart=%h/.local/bin/factory-dashboard serve --port 8600 --interval 60
 Restart=on-failure
 RestartSec=30
 

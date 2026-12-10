@@ -169,6 +169,26 @@ def collect_issues(gh, repo, since, board=False):
     return out
 
 
+def collect_comments(gh, repo, owner, since):
+    """The conversation on the board: the owner's comments and the factory's replies.
+    The factory's status lines (🏭 ...) are left out."""
+    out = []
+    url = f"/repos/{repo}/issues/comments?since={since:%Y-%m-%dT%H:%M:%SZ}&per_page=100&sort=created"
+    for c in gh.get(url):
+        body = (c["body"] or "").strip()
+        who = c["user"]["login"]
+        if who == owner:
+            kind = "you"
+        elif c["user"]["type"] == "Bot" and not body.startswith("🏭"):
+            kind = "factory"
+        else:
+            continue
+        line = next((l.strip(" *#>") for l in body.splitlines() if l.strip(" *#>")), "")
+        out.append({"repo": repo, "number": int(c["issue_url"].rsplit("/", 1)[1]), "kind": kind,
+                    "url": c["html_url"], "at": c["created_at"], "text": line[:160]})
+    return out
+
+
 def collect_running(gh, repo):
     out = []
     for status in ("in_progress", "queued"):
@@ -250,7 +270,7 @@ def collect():
     repos = [a["repo"] for a in cfg["apps"]]
     owner = repos[0].split("/")[0]
     data = {"collected": iso(now()), "board": board, "repos": repos, "owner": owner,
-            "prs": [], "issues": [], "running": [], "metrics": [], "errors": []}
+            "prs": [], "issues": [], "running": [], "metrics": [], "comments": [], "errors": []}
 
     def attempt(what, fn):
         try:
@@ -266,6 +286,7 @@ def collect():
         data["metrics"] += attempt(f"{repo} metrics", lambda: collect_metrics(gh, repo, since))
     if board:
         data["issues"] += attempt(f"{board} issues", lambda: collect_issues(gh, board, since, board=True))
+        data["comments"] = attempt(f"{board} comments", lambda: collect_comments(gh, board, owner, since))
         data["running"] += attempt(f"{board} runs (token needs Actions: read)", lambda: collect_running(gh, board))
         data["metrics"] += attempt(f"{board} metrics (token needs Actions: read)",
                                    lambda: collect_metrics(gh, board, since))
@@ -384,14 +405,15 @@ def render_now(d):
                         f'{ref(pr["repo"], pr["number"], pr["url"])} {e(pr["title"])}'
                         f'<span class="meta">opened {ago(pr["created"])}</span></li>')
     for i in d["issues"]:
-        if i["state"] == "open" and any(l in i["labels"] for l in QUEUE_LABELS) and not any(l in i["labels"] for l in HUMAN_LABELS):
+        if not i["board"] and i["state"] == "open" and any(l in i["labels"] for l in QUEUE_LABELS) and not any(l in i["labels"] for l in HUMAN_LABELS):
             label = "Implementing" if "agent-working" in i["labels"] else "Queued"
             rows.append(f'<li><span class="pill busy">{label}</span>'
                         f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
                         f'<span class="meta">opened {ago(i["created"])}</span></li>')
     for i in d["issues"]:
-        if i["board"] and i["state"] == "open" and not any(l in i["labels"] for l in HUMAN_LABELS + ("agent-working",)):
-            rows.append(f'<li><span class="pill busy">Incident open</span>'
+        if i["board"] and i["state"] == "open" and not any(l in i["labels"] for l in HUMAN_LABELS):
+            label = "Agent working" if "agent-working" in i["labels"] else "Incident open"
+            rows.append(f'<li><span class="pill busy">{label}</span>'
                         f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
                         f'<span class="meta">{e(i["app"] or "")} · filed {ago(i["created"])}</span></li>')
     body = f'<ul class="list">{"".join(rows)}</ul>' if rows else empty("Idle. No runs, no queued tickets, no PRs in CI.")
@@ -460,6 +482,14 @@ def timeline_events(d):
                        f' <span class="meta">{e(i["app"] or "")}</span>'))
             if i["closed"]:
                 ev.append((i["closed"], "incident", f'<span class="pill good">incident closed</span>{link} {e(i["title"])}'))
+    for c in d.get("comments") or []:
+        link = f'<a href="{e(c["url"])}">{e(short(c["repo"]))}#{c["number"]}</a>'
+        if c["kind"] == "you":
+            ev.append((c["at"], "comment", f'<span class="pill you">you commented</span>{link} '
+                       f'<span class="quote">{e(c["text"])}</span>'))
+        else:
+            ev.append((c["at"], "comment", f'<span class="pill busy">factory replied</span>{link} '
+                       f'<span class="quote">{e(c["text"])}</span>'))
     for dep in (d.get("host") or {}).get("deploys", []):
         tone = {"deployed": "good", "failed": "bad", "ci-red": "bad"}.get(dep["result"], "muted")
         word = {"deployed": "deployed", "failed": "deploy failed", "ci-red": "not deployed: CI red"}.get(dep["result"], dep["result"])
@@ -591,6 +621,7 @@ td{border-bottom:1px solid var(--line);padding:7px 8px}td.n,th.n{text-align:righ
 .ev{display:grid;grid-template-columns:48px 1fr;gap:8px;padding:5px 0;font-size:14px}
 .ev time{color:var(--muted);font-family:var(--mono);font-size:12.5px;padding-top:2px}
 code{font-family:var(--mono);font-size:12.5px}
+.quote{color:var(--muted)}
 .errors{background:var(--bad-bg);color:var(--bad);border-radius:8px;padding:10px 14px;font-size:13px;margin-bottom:18px}
 .errors ul{margin:4px 0 0;padding-left:18px}
 """
