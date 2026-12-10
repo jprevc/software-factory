@@ -13,7 +13,7 @@ The factory's loop 1 runs on GitHub Actions. When the repo owner labels one of t
 - a check command named in `CLAUDE.md`, because `factory-implement` runs the one it finds there;
 - the labels the factory moves issues through.
 
-Explore, present a draft, confirm with the user, then write. The user handles the subscription token. Never ask for the token, read it or pass it on.
+Explore, present a draft, confirm with the user, then write. The user handles the subscription token. Never ask for the token or read it. The one way you set it is `factory-token`, which moves it from the user's keyring to the repo without showing it to you.
 
 ## 1. Explore
 
@@ -44,13 +44,14 @@ Let them edit before you write.
 1. `git fetch`, then create branch `software-factory` from the default branch on `origin`, in a worktree if the repo's `CLAUDE.md` says to work in worktrees.
 2. Copy `factory.yml` from this skill's directory to `.github/workflows/factory.yml`, verbatim except for `CI_WORKFLOW_NAME`, which becomes the list of CI workflow names. Write `.github/factory-setup.sh` if agreed, and make it executable. Add the `CLAUDE.md` section if agreed.
 3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this".
-4. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from step 4 below.
+4. If the secret is missing and `command -v factory-token` finds the command (it is the factory repo's `bin/factory-token`), run `factory-token <owner>/<repo>`. When it says no token is saved, or isn't installed, the Token item stays ⬜.
+5. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from **Hand over** below.
 
 ## 4. Hand over
 
 End with this checklist. Mark each item ✅ if exploration showed it is done, or ⬜ if it is still to do:
 
-- ⬜/✅ **Token.** The user runs `! claude setup-token` and then `! gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`, pasting the token at the `gh` prompt. A token already stored in another repo can't be read back, so each repo gets it pasted once.
+- ⬜/✅ **Token.** With `factory-token`: the user runs `! claude setup-token`, then `factory-token --store` in a terminal of their own (it asks for the token, hidden), then `! factory-token <owner>/<repo>`. The token stays in the keyring, so the next repo needs only the last command, and a renewed token goes to every repo with `factory-token --all`. Without `factory-token`: `! gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`, pasting the token at the `gh` prompt.
 - ⬜ **Claude GitHub App.** Installed on this repo at https://github.com/apps/claude. Without it, the factory's PRs are opened with the workflow's own token, and GitHub doesn't start CI for them. You can't check this from here, so leave it ⬜ and say so.
 - ⬜ **Merge the PR.** Give its URL.
 - ⬜ **First run.** The user labels a small issue they opened themselves `ready-for-agent`. The run's link appears as a comment on the issue.

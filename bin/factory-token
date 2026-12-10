@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+"""Keep the factory's CLAUDE_CODE_OAUTH_TOKEN in the desktop keyring and set it on repos.
+
+  factory-token --store     save a token from `claude setup-token` (asks for it, or reads stdin)
+  factory-token REPO...     set the saved token as REPO's secret (owner/name, or name for yours)
+  factory-token --all       set it on every repo of yours that runs the factory or has the secret
+  factory-token --status    say whether a token is saved and which repos have the secret
+
+The token goes from the keyring to `gh secret set` on stdin: it is never printed or
+written to a file. Run --store in a terminal of your own; the other commands can run anywhere.
+Needs gh (logged in, with admin on the repos) and libsecret's Python bindings (python3-gi).
+"""
+import getpass
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import gi
+
+gi.require_version("Secret", "1")
+from gi.repository import Secret  # noqa: E402
+
+NAME = "CLAUDE_CODE_OAUTH_TOKEN"
+SCHEMA = Secret.Schema.new(
+    "dev.software-factory.Token", Secret.SchemaFlags.NONE, {"name": Secret.SchemaAttributeType.STRING}
+)
+ATTRS = {"name": NAME}
+# A repo runs the factory when a workflow calls the shared router.
+ROUTER = "software-factory/.github/workflows/factory.yml@"
+TRIGGERS = (".github/workflows/factory.yml", ".github/workflows/self.yml")
+
+
+def gh(*args, stdin=None):
+    return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
+
+
+def saved():
+    return Secret.password_lookup_sync(SCHEMA, ATTRS, None)
+
+
+def store():
+    if sys.stdin.isatty():
+        token = getpass.getpass(f"{NAME} (from `claude setup-token`; input hidden): ")
+    else:
+        token = sys.stdin.read()
+    token = token.strip()
+    if not token:
+        sys.exit("factory-token: no token given, nothing saved")
+    Secret.password_store_sync(SCHEMA, ATTRS, Secret.COLLECTION_DEFAULT, f"software-factory {NAME}", token, None)
+    print("factory-token: saved in the keyring. `factory-token --all` sets it on your factory repos.")
+
+
+def owner():
+    return gh("api", "user", "-q", ".login").stdout.strip()
+
+
+def full(repo):
+    return repo if "/" in repo else f"{owner()}/{repo}"
+
+
+def has_secret(repo):
+    r = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name")
+    return NAME in r.stdout.split()
+
+
+def runs_factory(repo):
+    for path in TRIGGERS:
+        r = gh("api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw")
+        if r.returncode == 0 and ROUTER in r.stdout:
+            return True
+    return False
+
+
+def factory_repos():
+    r = gh("repo", "list", owner(), "--limit", "1000", "--no-archived", "--json", "nameWithOwner")
+    if r.returncode:
+        sys.exit(f"factory-token: gh repo list failed: {r.stderr.strip()}")
+    repos = [x["nameWithOwner"] for x in json.loads(r.stdout)]
+    with ThreadPoolExecutor(8) as pool:
+        keep = pool.map(lambda repo: has_secret(repo) or runs_factory(repo), repos)
+    return [repo for repo, k in zip(repos, keep) if k]
+
+
+def set_on(repos):
+    token = saved()
+    if not token:
+        sys.exit("factory-token: no token saved. Run `factory-token --store` in a terminal first.")
+    failed = 0
+    for repo in repos:
+        r = gh("secret", "set", NAME, "-R", repo, stdin=token)
+        if r.returncode:
+            failed += 1
+            print(f"{repo}: failed: {r.stderr.strip()}")
+        else:
+            print(f"{repo}: {NAME} set")
+    sys.exit(1 if failed else 0)
+
+
+def status():
+    print(f"keyring: {'a token is saved' if saved() else 'no token saved'}")
+    for repo in factory_repos():
+        r = gh("api", f"repos/{repo}/actions/secrets/{NAME}", "-q", ".updated_at")
+        print(f"{repo}: {'secret updated ' + r.stdout.strip() if r.returncode == 0 else 'runs the factory, no secret'}")
+
+
+def main(args):
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+    elif args == ["--store"]:
+        store()
+    elif args == ["--status"]:
+        status()
+    elif args == ["--all"]:
+        set_on(factory_repos())
+    elif not any(a.startswith("-") for a in args):
+        set_on([full(a) for a in args])
+    else:
+        sys.exit(f"factory-token: unknown arguments {' '.join(args)}; see --help")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

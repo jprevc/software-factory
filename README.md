@@ -121,7 +121,7 @@ Install the plugin once (`claude plugin marketplace add jprevc/software-factory`
 ```
 
 It reads the repo's CI and checks, then drafts `.github/workflows/factory.yml` (a copy of `skills/setup-software-factory/factory.yml`), a `.github/factory-setup.sh` if the checks need one, and a check command in `CLAUDE.md`. After you confirm, it creates the labels, opens a PR and lists what's left for you:
-- the `CLAUDE_CODE_OAUTH_TOKEN` secret, from `claude setup-token`. This is your subscription's token, so runs use the subscription, not the API;
+- the `CLAUDE_CODE_OAUTH_TOKEN` secret, from `claude setup-token`. This is your subscription's token, so runs use the subscription, not the API. A personal account has no secrets shared across repos, so `bin/factory-token` keeps the token in your desktop keyring and sets it on each repo: `factory-token --store` once, then the setup skill runs `factory-token <repo>` itself. A renewed token goes to every factory repo with `factory-token --all`;
 - the Claude GitHub App on the repo (https://github.com/apps/claude), so the factory's PRs start CI;
 - merging the PR.
 
