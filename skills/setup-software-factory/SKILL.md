@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Setup the software factory
 
-The factory's loop 1 runs on GitHub Actions. When the repo owner labels one of their own issues `ready-for-agent`, the shared workflow `jprevc/software-factory/.github/workflows/implement.yml` runs `factory-implement` on a disposable runner and opens a PR. The shared `steward.yml` then keeps that PR mergeable and answers the owner's reviews until they merge it. This skill wires one repo to both:
+The factory's loop 1 runs on GitHub Actions. When the repo owner labels one of their own issues `needs-triage`, the shared `triage.yml` checks it and writes an agent brief. When they label one `ready-for-agent`, the shared workflow `jprevc/software-factory/.github/workflows/implement.yml` runs `factory-implement` on a disposable runner and opens a PR. The shared `steward.yml` then keeps that PR mergeable and answers the owner's reviews until they merge it. This skill wires one repo to all three:
 
 - `.github/workflows/factory.yml`: the caller, copied from `factory.yml` in this skill's directory, **verbatim** except for `CI_WORKFLOW_NAME`;
 - `.github/factory-setup.sh`, only when the repo's checks need something the shared workflow doesn't already provide (it provides uv and Node 22);

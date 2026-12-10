@@ -40,7 +40,7 @@ TIMELINE = timedelta(days=14)
 API = "https://api.github.com"
 STEWARD_MARK = "<!-- factory-steward -->"
 HUMAN_LABELS = ("ready-for-human", "needs-info")
-QUEUE_LABELS = ("ready-for-agent", "agent-working")
+QUEUE_LABELS = ("ready-for-agent", "agent-working", "needs-triage")
 
 
 def now():
@@ -390,7 +390,7 @@ PR_STATUS = {
 
 RESULT_TONE = {
     "pr": "good", "pushed": "good", "fix": "good", "replied": "good",
-    "needs-info": "you", "human": "you", "stuck": "bad", "": "muted",
+    "needs-info": "you", "human": "you", "ready": "good", "close": "you", "stuck": "bad", "": "muted",
 }
 
 
@@ -443,7 +443,11 @@ def render_now(d):
                         f'<span class="meta">opened {ago(pr["created"])}</span></li>')
     for i in d["issues"]:
         if not i["board"] and i["state"] == "open" and any(l in i["labels"] for l in QUEUE_LABELS) and not any(l in i["labels"] for l in HUMAN_LABELS):
-            label = "Implementing" if "agent-working" in i["labels"] else "Queued"
+            working = "agent-working" in i["labels"]
+            if "needs-triage" in i["labels"]:
+                label = "Triaging" if working else "Waiting for triage"
+            else:
+                label = "Implementing" if working else "Queued"
             rows.append(f'<li><span class="pill busy">{label}</span>'
                         f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
                         f'<span class="meta">opened {ago(i["created"])}</span></li>')

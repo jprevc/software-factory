@@ -23,7 +23,7 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 
 ## Steps
 
-1. Read the issue as the repo's `CLAUDE.md` describes. Print its title.
+1. Read the issue with its comments, as the repo's `CLAUDE.md` describes. Print its title. When the factory's triage posted an **Agent brief**, the brief is the spec and the issue body is context; the owner's comments after it override both. A red test triage committed is already on your branch (`git log origin/<default>..HEAD`): it is your first acceptance criterion.
 2. **Readiness gate.** The ticket is ready when you can name its acceptance criteria and none of its open decisions belong to the human: product behaviour, visual direction, a one-way door. If it isn't ready, go to **Needs info**. A decision the repo's docs already settle, such as test seams per `CLAUDE.md`, is yours: decide it and name it in the PR body.
 3. Build it. Call the Skill tool with `tdd` at the seams you chose. Run the repo's fast check command, named in its `CLAUDE.md`, as you go,. The full check comes at step 5.
 4. Call the Skill tool with `code-review`, reviewing against the default branch on `origin`. Fix what it finds.

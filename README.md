@@ -4,6 +4,7 @@ Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that t
 
 ```
 LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
+        or your own issue ─► needs-triage ─► factory-triage-issue ─► brief ─► you add ready-for-agent
         factory-dispatch ─► factory-implement (headless, own worktree) ─► PR
         review / comment / red CI / conflict ─► factory-steward ─► push or reply
         human reviews on GitHub (docs/review-conventions.md) and merges
@@ -19,6 +20,16 @@ LOOP 4  factory-report (weekly) ─► report on the board ─► factory-audit 
 
 Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks it up and opens a PR, or puts questions on the issue, or hands it back to you. None of your machines need to be on.
 
+### Triage first: `needs-triage`
+
+An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and `.github/workflows/triage.yml` runs `skills/factory-triage-issue` on it. The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
+
+- **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-human`. A red test, if any, is on `agent/<n>`. You read the brief and add `ready-for-agent`; implement builds from the brief and the red test.
+- **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again.
+- **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
+
+Triage never starts implement: adding `ready-for-agent` is your go-ahead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
+
 - `skills/factory-implement`: the headless contract. It ends with a PR, with `needs-info` (questions on the issue) or with `ready-for-human` (stuck).
 - `.github/workflows/implement.yml`: the shared workflow. It:
   - claims the issue (`agent-working`) and branches `agent/<n>`;
@@ -30,7 +41,7 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
   What a run may never do (merge, close issues, push to main, read the environment, ask questions) is in its `settings` deny list.
 - `skills/setup-software-factory`: wires an app repo to the factory (below).
 
-Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, remove `needs-info`/`ready-for-human` first, then add `ready-for-agent` again.
+Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info` and `ready-for-human`.
 
 Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
 
@@ -69,7 +80,7 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
   - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
   - **Downtime.** HTTP failures and stopped containers go to ntfy.
 - `factory-autodeploy`, every 5 min. When an app's default branch, or that of a `deploy_also` repo (a plugin the deploy builds in), has moved and every check run on each changed commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
-- `factory-dashboard`, a long-running service on :8600 (LAN/Tailscale only, since it shows private incident titles). Every minute it collects the app repos' (each app's `repos` too) and the board's agent PRs, labelled issues, running factory jobs and `factory-metrics-*` artifacts, plus the relay's and autodeploy's state. It shows what waits on you, what is in flight, 30-day outcomes (merged vs closed, time to merge, steward rounds, cost estimate per run kind), the latest weekly report (loop 4) and a 14-day timeline. It also lists the audit's PRs on this repo. `factory-autodeploy` appends each outcome to `deploys.jsonl` for it.
+- `factory-dashboard`, a long-running service on :8600 (LAN/Tailscale only, since it shows private incident titles). Every minute it collects the app repos' (each app's `repos` too) and the board's agent PRs, labelled issues, running factory jobs and `factory-metrics-*` artifacts, plus the relay's and autodeploy's state. It shows what waits on you, what is in flight (triage and implementation included), 30-day outcomes (merged vs closed, time to merge, steward rounds, cost estimate per run kind), the latest weekly report (loop 4) and a 14-day timeline. It also lists the audit's PRs on this repo. `factory-autodeploy` appends each outcome to `deploys.jsonl` for it.
 - Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
 
 **Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the repos of the app named by the `app:` label: the board's `apps.json` lists them when there is more than one, such as listing-watch's private Spiders plugin. The main repo is the working directory and the others are under `.factory/<name>` (`.github/actions/board-checkout`); a fix goes in whichever repo the bug is in, with a PR in each repo it touches:

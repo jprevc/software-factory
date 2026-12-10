@@ -1,5 +1,6 @@
 # Software factory.
-# Loop 1: label one of your own issues `ready-for-agent` and a PR comes back.
+# Loop 1: label one of your own issues `needs-triage` and the factory checks it and writes a brief;
+# label it `ready-for-agent` and a PR comes back.
 # Steward: the factory keeps its agent/* PRs mergeable and answers your reviews until you merge.
 # The shared workflows and skills live in jprevc/software-factory.
 # (Loop 2's incidents live on the private factory board, not here.)
@@ -22,6 +23,17 @@ on:
     branches: [main, master]
 
 jobs:
+  triage:
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'needs-triage')
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+    uses: jprevc/software-factory/.github/workflows/triage.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    permissions:
+      contents: write
+      issues: write
+
   implement:
     if: github.event_name == 'issues' && github.event.label.name == 'ready-for-agent'
     uses: jprevc/software-factory/.github/workflows/implement.yml@main

@@ -1,5 +1,7 @@
 # Loop 1 on GitHub Actions: when the repo owner's issue is labelled ready-for-agent, run
 # factory-implement on it on a disposable runner, with the owner's Claude subscription.
+# Adding ready-for-agent is the owner's go-ahead, so it also clears ready-for-human and needs-info:
+# after triage's brief, or to retry a stuck run, that one label is all it takes.
 #
 # Called from each app repo's .github/workflows/factory.yml (see skills/setup-software-factory/factory.yml).
 # The app repo provides:
@@ -29,9 +31,7 @@ jobs:
       github.event.label.name == 'ready-for-agent'
       && github.event.issue.user.login == github.repository_owner
       && !contains(github.event.issue.labels.*.name, 'agent-working')
-      && !contains(github.event.issue.labels.*.name, 'needs-info')
       && !contains(github.event.issue.labels.*.name, 'needs-triage')
-      && !contains(github.event.issue.labels.*.name, 'ready-for-human')
       && !contains(github.event.issue.labels.*.name, 'wontfix')
       && !contains(github.event.issue.labels.*.name, 'wayfinder:map')
       && !contains(github.event.issue.labels.*.name, 'wayfinder:prototype')
@@ -56,7 +56,7 @@ jobs:
 
       - name: Claim the issue
         run: |
-          gh issue edit "$N" --add-label agent-working
+          gh issue edit "$N" --add-label agent-working --remove-label ready-for-human --remove-label needs-info
           gh issue comment "$N" --body "🏭 The factory picked this up: $RUN_URL"
 
       - name: Branch agent/<n>
