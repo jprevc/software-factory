@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The factory repo's checks: CI runs this, and so does a factory agent before it opens a PR.
+# It takes seconds, so it is also the check to run while iterating.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "== python: host scripts compile"
+for f in $(grep -l '^#!/usr/bin/env python3' host/* bin/* 2>/dev/null); do
+  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
+done
+
+echo "== bash: scripts parse"
+for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); do
+  bash -n "$f"
+done
+
+echo "== json and yaml parse"
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import glob, json, sys, yaml
+bad = 0
+for f in glob.glob(".claude-plugin/*.json") + glob.glob("host/*.json") + glob.glob("config/*.json"):
+    try:
+        json.load(open(f))
+    except Exception as e:
+        print(f"{f}: {e}"); bad += 1
+for f in glob.glob(".github/**/*.yml", recursive=True) + glob.glob("skills/**/*.yml", recursive=True):
+    try:
+        yaml.safe_load(open(f))
+    except Exception as e:
+        print(f"{f}: {e}"); bad += 1
+plugin = json.load(open(".claude-plugin/plugin.json"))
+for s in plugin["skills"]:
+    if not glob.glob(f"{s}/SKILL.md"):
+        print(f"plugin.json lists {s}, which has no SKILL.md"); bad += 1
+sys.exit(bad and 1)
+PY
+
+echo "== actionlint: workflows"
+if command -v actionlint >/dev/null; then
+  actionlint
+else
+  echo "actionlint not installed: skipped here (CI runs it)"
+fi
+
+echo "check: all passed"

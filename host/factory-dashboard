@@ -316,11 +316,10 @@ def collect():
             data["errors"].append(f"{what}: {e}")
             return []
 
-    # The audit's PRs (loop 4) are on the factory repo itself.
+    # The factory runs on its own repo too, and the audit's PRs (loop 4) land there.
     factory_repo = cfg.get("factory_repo", f"{owner}/software-factory")
-    data["prs"] += attempt(f"{factory_repo} PRs", lambda: collect_prs(gh, factory_repo, owner, since))
     data["report"] = attempt("weekly report", lambda: collect_report(gh)) if board else None
-    for repo in repos:
+    for repo in repos + [r for r in [factory_repo] if r not in repos]:
         data["prs"] += attempt(f"{repo} PRs", lambda: collect_prs(gh, repo, owner, since))
         data["issues"] += attempt(f"{repo} issues", lambda: collect_issues(gh, repo, since))
         data["running"] += attempt(f"{repo} runs", lambda: collect_running(gh, repo))
