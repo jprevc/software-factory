@@ -51,3 +51,18 @@ Repos with Python code (a `pyproject.toml` or `*.py` files).
     **A data class's docstring describes the class:** it opens with what the class is and lists its fields, such as "One results page, as read by a page reader: its Items, reported count and blocked flag." An opener like "What a page reader makes of one page" is a finding.
 
 **Source:** https://github.com/jprevc/listing-watch-spiders/pull/29#discussion_r4875051487
+
+## Type hints say what the code does
+
+**Kind:** standard
+**Rule:** A type hint tells the reader what the code takes and gives back, and follows the Python typing community's practice: a parameter asks for no more than the body uses, a return names what the caller gets.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Type hints say what the code does:** a reader should learn from the signature what the function is for.
+    - **Parameters** take the most general type the body actually relies on, so any caller whose argument behaves that way can pass it (the Liskov substitution principle): `Sequence[Item]` if the body only indexes and iterates, `Iterable[Item]` if it only loops, `Mapping[str, Item]` if it only reads. Use `list[Item]` or `dict[str, Item]` only when the body mutates the argument or needs a list's own methods.
+    - **Returns** are concrete: `list[Item]`, not `Sequence[Item]` or `Iterable[Item]`, unless the function is a generator.
+    - **Never a hint that tells the reader nothing** when a real type is known: no bare `list` or `dict` (give the element types), no `Any` or `object` for a value with a known shape. Use a `TypedDict` or dataclass for a record, a `Literal` or enum for a fixed set of values, a `Protocol` for "anything with these methods", and a named type or `NewType` where a bare `str` or `int` would hide its meaning.
+    - `Any` is a last resort for data whose shape is truly unknown, such as parsed JSON before it is validated, with a comment saying why.
+    A hint that hides what the code does, or asks for more than the body uses, is a finding.
+
+**Source:** https://github.com/jprevc/listing-watch-notificators/pull/5#issuecomment-7614000066, reworded on https://github.com/jprevc/software-factory/pull/3#discussion_r4884947507
