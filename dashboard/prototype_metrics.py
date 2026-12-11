@@ -143,6 +143,7 @@ def model(d, sim):
         prs.append(dict(repo=pn.short(p["repo"]), number=p["number"], title=p["title"], url=p["url"], okind=okind,
                         created=created, merged=merged, closed=t(p["closed"]), rounds=p["steward_rounds"],
                         filed=filed, impl_start=impl_start, deployed=deployed, sim=False,
+                        lead_start=filed or created, end=(deployed or merged) if merged else None,
                         cost=sum(r["cost"] for r in runs if r["repo"] == pn.short(p["repo"]) and r["issue"] in (onum, p["number"]))))
     m = dict(runs=runs, prs=prs, deploys=deploys, incidents=incidents)
     if sim:
@@ -167,7 +168,7 @@ def simulate(m):
                     anchor = x.get("created") or x["at"]
                     shift = dt.datetime.combine(day, anchor.astimezone().timetz()) - anchor
                     y = dict(x, sim=True)
-                    for f in ("at", "start", "created", "merged", "closed", "filed", "impl_start", "deployed"):
+                    for f in ("at", "start", "created", "merged", "closed", "filed", "impl_start", "deployed", "lead_start", "end"):
                         if y.get(f):
                             y[f] = y[f] + shift
                     m[key].append(y)
@@ -331,15 +332,16 @@ def lane_mark(kind, cx, cy):
     return ""
 
 
-LOG_TICKS = [(5 / 60, "5 min"), (0.25, "15 min"), (1, "1 h"), (4, "4 h"), (24, "1 d"), (72, "3 d"), (240, "10 d")]
+LOG_TICKS = [(5 / 60, "5 min"), (0.25, "15 min"), (1, "1 h"), (4, "4 h"), (24, "1 d"), (72, "3 d"), (240, "10 d"), (720, "30 d")]
 
 
 def ttm_scatter(w, prs, height=220, width=640):
-    """Each merged Agent PR as a dot: x = when merged, y = time to merge on a log axis; median as a reference line."""
-    pts = [p for p in prs if p["merged"] and in_win(p, w, "merged")]
+    """Each merged Agent PR as a dot: x = when deployed (merged where the repo has no autodeploy),
+    y = lead time from issue filed on a log axis; median as a reference line."""
+    pts = [p for p in prs if p["end"] and in_win(p, w, "end")]
     ml, mr, mt, mb = 52, 96, 12, 26
     pw, ph = width - ml - mr, height - mt - mb
-    hrs = [(p["merged"] - p["created"]).total_seconds() / 3600 for p in pts]
+    hrs = [(p["end"] - p["lead_start"]).total_seconds() / 3600 for p in pts]
     lo, hi = 5 / 60, max([24] + hrs) * 1.2
     ly = lambda h: mt + ph - (math.log(max(h, lo)) - math.log(lo)) / (math.log(hi) - math.log(lo)) * ph  # noqa: E731
     t0 = dt.datetime.combine(w["start"], dt.time(), tzinfo=pn.now().astimezone().tzinfo)
@@ -362,8 +364,8 @@ def ttm_scatter(w, prs, height=220, width=640):
         out.append(f'<line class="rl" x1="{ml}" x2="{ml + pw}" y1="{ly(med):.1f}" y2="{ly(med):.1f}"/>'
                    f'<text class="rlt" x="{ml + pw + 6}" y="{ly(med) + 4:.1f}">median {fmt_dur(med)}</text>')
     for p, h in sorted(zip(pts, hrs), key=lambda z: z[1]):
-        cx, cy = lx(p["merged"]), ly(h)
-        out.append(f'<g class="dot"{tipattr(f"{p["repo"]}#{p["number"]}" + (" (simulated)" if p["sim"] else ""), [[fmt_dur(h), "opened → merged", "var(--pr)"], [str(p["rounds"]), "Rounds", ""], ["", p["title"][:60], ""]])}>'
+        cx, cy = lx(p["end"]), ly(h)
+        out.append(f'<g class="dot"{tipattr(f"{p["repo"]}#{p["number"]}" + (" (simulated)" if p["sim"] else ""), [[fmt_dur(h), "filed → deployed", "var(--pr)"], [str(p["rounds"]), "Rounds", ""], ["", p["title"][:60], ""]])}>'
                    f'<circle class="hit" cx="{cx:.1f}" cy="{cy:.1f}" r="12"/><circle class="pt" cx="{cx:.1f}" cy="{cy:.1f}" r="4.5"/></g>')
     out.append("</svg>")
     return "".join(out), hrs
@@ -481,16 +483,17 @@ def chart_ttm(m, w, small=False, wide=False):
     svg, hrs = ttm_scatter(w, m["prs"], **dims(small, wide))
     med = statistics.median(hrs) if hrs else None
     p90 = sorted(hrs)[int(len(hrs) * 0.9)] if len(hrs) >= 5 else None
-    head = f"median {fmt_dur(med)}" + (f" · 90% within {fmt_dur(p90)}" if p90 else "") + f" · {len(hrs)} merged"
-    pts = sorted([p for p in m["prs"] if p["merged"] and in_win(p, w, "merged")], key=lambda p: p["merged"])
-    rows = [[p["merged"].astimezone().strftime("%a %-d %b %H:%M"), f'{p["repo"]}#{p["number"]}', fmt_dur((p["merged"] - p["created"]).total_seconds() / 3600), p["rounds"]] for p in pts]
+    head = f"median {fmt_dur(med)}" + (f" · 90% within {fmt_dur(p90)}" if p90 else "") + f" · {len(hrs)} Agent PRs"
+    pts = sorted([p for p in m["prs"] if p["end"] and in_win(p, w, "end")], key=lambda p: p["end"])
+    rows = [[p["end"].astimezone().strftime("%a %-d %b %H:%M"), f'{p["repo"]}#{p["number"]}', fmt_dur((p["end"] - p["lead_start"]).total_seconds() / 3600),
+             "deployed" if p["deployed"] else "merged (no autodeploy)" if p["merged"] else ""] for p in pts]
     spark = []
     for b in w["bins"]:
-        hs = [(p["merged"] - p["created"]).total_seconds() / 3600 for p in pts if b["start"] <= p["merged"].astimezone().date() < b["end"]]
+        hs = [(p["end"] - p["lead_start"]).total_seconds() / 3600 for p in pts if b["start"] <= p["end"].astimezone().date() < b["end"]]
         spark.append(statistics.median(hs) if hs else 0)
-    return dict(key="ttm", title="Time to merge", head=head, svg=svg, sim=sim_note(m["prs"], w, "merged"),
-                legend=legend([("Agent PR, opened → merged", "var(--pr)"), ("Median", "ref")]),
-                table=table(["Merged", "Agent PR", "Opened → merged", "Rounds"], rows), spark=spark, value=med)
+    return dict(key="ttm", title="Lead time, filed → deployed", head=head, svg=svg, sim=sim_note(m["prs"], w, "end"),
+                legend=legend([("Agent PR, issue filed → deployed", "var(--pr)"), ("Median", "ref")]),
+                table=table(["Deployed", "Agent PR", "Filed → deployed", "Ends at"], rows), spark=spark, value=med)
 
 
 def chart_cost(m, w, small=False, wide=False):
