@@ -29,11 +29,13 @@ history() {
     '{at: (now | todate), app: $app, sha: $sha, result: $result, subject: $subject}' >>"$STATE_DIR/deploys.jsonl"
 }
 
-# ci_state <owner/repo> <sha>: prints green, pending or red.
+# ci_state <owner/repo> <sha>: prints green, pending or red. The factory's own jobs ("factory / ...") are
+# not CI: a steward round started by a comment runs on the default branch's head, and its result says
+# nothing about the code.
 ci_state() {
   curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
     "https://api.github.com/repos/$1/commits/$2/check-runs?per_page=100" |
-  jq -r '.check_runs as $r
+  jq -r '[.check_runs[] | select(.name | startswith("factory / ") | not)] as $r
     | if ($r | length) == 0 then "pending"
       elif any($r[]; .status != "completed") then "pending"
       elif all($r[]; .conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped") then "green"
