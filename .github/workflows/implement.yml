@@ -6,7 +6,7 @@
 # run, because the ready-for-agent label triage sets with the workflow's token starts no workflow.
 # The owner's comment on an issue waiting for them (needs-info or ready-for-human) runs it again when implement spoke last.
 # An issue blocked by an open issue (GitHub's "blocked by" link) waits with ready-for-agent and a factory-blocked
-# comment; after a push to the default branch, the router calls this with `issue` for each one no longer blocked.
+# comment; after a push to the default branch, the router's factory app adds ready-for-agent again to each one no longer blocked.
 #
 # Agent job names, the contract the dashboard's `collect` parses (scripts/check tests it):
 #   <kind> (<work item number>)   kind: triage | implement | audit | retro
@@ -36,10 +36,6 @@ on:
         description: "Started by triage's ready verdict in the same run: the event is triage's, so the live labels decide."
         type: boolean
         default: false
-      issue:
-        description: "Started by the router's sweep for an issue that was waiting on blockers: the event is a push, so the live labels decide."
-        type: string
-        default: ""
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -55,9 +51,8 @@ jobs:
   route:
     # Only the owner's own issues and comments: on a public repo anyone can write one, and its text reaches the agent.
     # Issues filed by the factory's GitHub App (<owner>-factory, loop 3's retro) count as the owner's.
-    # The sweep (`issue`) checked the author and labels itself.
     if: >-
-      inputs.issue != '' || ((github.event.issue.user.login == github.repository_owner
+      (github.event.issue.user.login == github.repository_owner
        || github.event.issue.user.login == format('{0}-factory[bot]', github.repository_owner))
       && !github.event.issue.pull_request
       && (inputs.after-triage || (
@@ -76,7 +71,7 @@ jobs:
             && !contains(github.event.issue.labels.*.name, 'later')
             && (contains(github.event.issue.labels.*.name, 'needs-info')
                 || contains(github.event.issue.labels.*.name, 'ready-for-human')))
-      ))))
+      )))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -88,13 +83,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          N: ${{ inputs.issue || github.event.issue.number }}
+          N: ${{ github.event.issue.number }}
           AFTER_TRIAGE: ${{ inputs.after-triage }}
-          SWEEP: ${{ inputs.issue != '' }}
         run: |
           go=true
-          if [[ $AFTER_TRIAGE == true || $SWEEP == true ]]; then
-            # The event's labels are from before triage, or there is no issue event: read them now. The owner may have parked or closed it meanwhile.
+          if [[ $AFTER_TRIAGE == true ]]; then
+            # The event's labels are from before triage: read them now. The owner may have parked or closed it meanwhile.
             live=$(gh issue view "$N" --json state,labels --jq '[.state, (.labels[].name)] | join(",")')
             echo "live: $live"
             [[ ,$live, == ,OPEN,* && ,$live, == *,ready-for-agent,* ]] || go=false
@@ -113,27 +107,27 @@ jobs:
             if [[ -n $blockers ]]; then
               echo "blocked by: $blockers"
               go=false
-              [[ $SWEEP == true ]] || gh issue comment "$N" --body \
+              gh issue comment "$N" --body \
                 "🏭 Waiting on $blockers: the factory starts this once they are closed. <!-- factory-blocked -->"
             fi
           fi
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 
   implement:
-    name: implement (${{ inputs.issue || github.event.issue.number }})
+    name: implement (${{ github.event.issue.number }})
     needs: route
     if: needs.route.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: factory-${{ github.repository }}-${{ inputs.issue || github.event.issue.number }}
+      group: factory-${{ github.repository }}-${{ github.event.issue.number }}
     permissions:
       contents: write
       issues: write
       pull-requests: write
       id-token: write
     env:
-      N: ${{ inputs.issue || github.event.issue.number }}
+      N: ${{ github.event.issue.number }}
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -176,7 +170,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Empty without the app: the Claude GitHub App's token.
           github_token: ${{ steps.app.outputs.token }}
-          prompt: /software-factory:factory-implement ${{ inputs.issue || github.event.issue.number }}
+          prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
           # Loop 3's issues are filed and labelled by the factory's GitHub App, and after triage its run is the app's event;
           # the route lets only its issues and the owner's through.
           allowed_bots: ${{ format('{0}-factory', github.repository_owner) }}

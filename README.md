@@ -48,7 +48,7 @@ Its `ready` verdict is the go-ahead, as your `ready-for-agent` label is; the rou
   What a run may never do (merge, close issues, push to main, read the environment, ask questions) is in its `settings` deny list.
 - `skills/setup-software-factory`: wires an app repo to the factory (below).
 
-**Blocked issues wait.** An issue with an open issue in its GitHub "blocked by" links (as `/to-tickets` and `/wayfinder` create them) keeps `ready-for-agent` and gets a "waiting on" comment instead of a run. After each push to the default branch, the router's `unblocked` job starts implement on every waiting issue whose blockers are all closed. Triage links a blocker itself when the brief builds on an open issue. A blocker closed without a push to the default branch starts nothing: add `ready-for-agent` again.
+**Blocked issues wait.** An issue with an open issue in its GitHub "blocked by" links (as `/to-tickets` and `/wayfinder` create them) keeps `ready-for-agent` and gets a "waiting on" comment instead of a run. After each push to the default branch, the router's `unblocked` job adds `ready-for-agent` again, as the factory's app, to every waiting issue whose blockers are all closed, which starts implement (without the app's secrets, you add it yourself). Triage links a blocker itself when the brief builds on an open issue. A blocker closed without a push to the default branch starts nothing: add `ready-for-agent` again.
 
 Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info`, `needs-grilling` and `ready-for-human`.
 

@@ -65,19 +65,24 @@ jobs:
       id-token: write
 
   # A push to the default branch can close the last open blocker of an issue that waited (implement's route
-  # comments <!-- factory-blocked --> on it): implement starts on each one that is no longer blocked.
+  # comments <!-- factory-blocked --> on it). The factory's app adds ready-for-agent to each one again: that label
+  # event starts implement in a run of its own, because claude-code-action refuses push events.
   unblocked:
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: read
-    outputs:
-      issues: ${{ steps.find.outputs.issues }}
     steps:
-      - id: find
-        env:
+      - name: Factory app token
+        id: app
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+      - env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: |
@@ -92,28 +97,15 @@ jobs:
               | select([.labels[].name] | any(. == "agent-working" or . == "needs-triage" or . == "later" or . == "wontfix" or startswith("wayfinder:")) | not)
               | select([.comments[].body | capture("<!-- factory-(?<k>triage|implement|blocked) -->").k] | last == "blocked")
               | .number')
-          issues=$(printf '%s\n' "${found[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')
-          echo "issues=$issues" | tee -a "$GITHUB_OUTPUT"
-
-  implement-unblocked:
-    needs: unblocked
-    if: needs.unblocked.outputs.issues != '[]' && needs.unblocked.outputs.issues != ''
-    strategy:
-      matrix:
-        issue: ${{ fromJSON(needs.unblocked.outputs.issues) }}
-    uses: jprevc/software-factory/.github/workflows/implement.yml@main
-    with:
-      issue: ${{ matrix.issue }}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
-      FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
-    permissions:
-      actions: read
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
+          for n in "${found[@]}"; do
+            if [[ -n $APP_TOKEN ]]; then
+              GH_TOKEN=$APP_TOKEN gh issue edit "$n" --remove-label ready-for-agent
+              GH_TOKEN=$APP_TOKEN gh issue edit "$n" --add-label ready-for-agent
+              echo "#$n: ready-for-agent again, as the factory's app"
+            else
+              echo "::warning::#$n is unblocked, but without the factory app's secrets nothing can start it: add ready-for-agent again"
+            fi
+          done
 
   # A push to the default branch: factory PRs that are only behind it get "update branch".
   update:
