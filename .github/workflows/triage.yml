@@ -191,3 +191,16 @@ jobs:
           execution-file: ${{ steps.agent.outputs.execution-file }}
           issue: ${{ env.N }}
           kind: triage
+
+  # A failed run says why: the error lines of its log go into the "ended without a result" comment.
+  explain:
+    needs: triage
+    if: always() && needs.triage.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: jprevc/software-factory/.github/actions/explain-no-result@main

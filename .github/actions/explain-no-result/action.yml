@@ -1,0 +1,42 @@
+# After an agent job of this run failed: copies the error lines of its log into the "ended without a result"
+# comment it left, so the owner sees why without opening the run (a refused token, an event the agent
+# action doesn't take, a push GitHub rejected). Job logs can only be read once the job is over, hence a job
+# of its own. Needs actions: read, issues: write and pull-requests: write.
+name: explain no result
+description: Add the failed jobs' error lines to this run's "ended without a result" comments.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        R: ${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -uo pipefail
+        run=$(gh api "repos/$R/actions/runs/$GITHUB_RUN_ID")
+        why=""
+        for id in $(gh api "repos/$R/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+                      -q '.jobs[] | select(.conclusion == "failure") | .id'); do
+          log=""
+          # curl, not gh api: newer gh refuses output with terminal escape sequences, and logs carry colour codes.
+          for _ in 1 2 3 4 5 6; do
+            log=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$R/actions/jobs/$id/logs") && break
+            sleep 10
+          done
+          why+=$(grep -o '##\[error\].*' <<<"$log" | sed -e 's/^##\[error\]//' -e 's/\x1b\[[0-9;]*m//g' \
+                   | grep -v '^Process completed with exit code' | awk '!seen[$0]++' | head -3 | cut -c1-400)$'\n'
+        done
+        why=$(awk 'NF && !seen[$0]++' <<<"$why" | head -3)
+        [[ -n $why ]] || { echo "no error lines in the failed jobs' logs"; exit 0; }
+        echo "why: $why"
+        since=$(jq -r .created_at <<<"$run")
+        gh api --paginate "repos/$R/issues/comments?since=$since&per_page=100" \
+          -q ".[] | select((.body | contains(\"$RUN_URL\")) and (.body | contains(\"without a result\"))) | .id" |
+        while read -r cid; do
+          body=$(gh api "repos/$R/issues/comments/$cid" -q .body)
+          [[ $body == *"**Why:**"* ]] && continue
+          gh api -X PATCH "repos/$R/issues/comments/$cid" --silent \
+            -f body="$body"$'\n\n**Why:**\n```\n'"$why"$'\n```'
+          echo "explained comment $cid"
+        done

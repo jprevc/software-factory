@@ -290,3 +290,16 @@ jobs:
           execution-file: ${{ steps.claude.outputs.execution_file }}
           issue: ${{ matrix.pr }}
           kind: steward
+
+  # A failed run says why: the error lines of its log go into the "ended without a result" comment.
+  explain:
+    needs: steward
+    if: always() && needs.steward.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: jprevc/software-factory/.github/actions/explain-no-result@main
