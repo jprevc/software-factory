@@ -1,7 +1,9 @@
 # Loop 1 on GitHub Actions: when the repo owner's issue is labelled ready-for-agent, run
 # factory-implement on it on a disposable runner, with the owner's Claude subscription.
 # Adding ready-for-agent is the owner's go-ahead, so it also clears ready-for-human and needs-info:
-# after triage's brief, or to retry a stuck run, that one label is all it takes.
+# to retry a stuck run, or to start a brief triage left to them, that one label is all it takes.
+# Triage's `ready` verdict is a go-ahead too: the router then calls this with after-triage, in triage's
+# run, because the ready-for-agent label triage sets with the workflow's token starts no workflow.
 # The owner's comment on an issue waiting for them (needs-info or ready-for-human) runs it again when implement spoke last.
 #
 # Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
@@ -21,6 +23,10 @@ on:
       timeout-minutes:
         type: number
         default: 90
+      after-triage:
+        description: "Started by triage's ready verdict in the same run: the event is triage's, so the live labels decide."
+        type: boolean
+        default: false
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -35,7 +41,8 @@ jobs:
       (github.event.issue.user.login == github.repository_owner
        || github.event.issue.user.login == format('{0}-factory[bot]', github.repository_owner))
       && !github.event.issue.pull_request
-      && github.event.issue.state == 'open'
+      && (inputs.after-triage || (
+      github.event.issue.state == 'open'
       && !contains(github.event.issue.labels.*.name, 'agent-working')
       && !contains(github.event.issue.labels.*.name, 'needs-triage')
       && !contains(github.event.issue.labels.*.name, 'wontfix')
@@ -50,7 +57,7 @@ jobs:
             && !contains(github.event.issue.labels.*.name, 'later')
             && (contains(github.event.issue.labels.*.name, 'needs-info')
                 || contains(github.event.issue.labels.*.name, 'ready-for-human')))
-      )
+      )))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -63,9 +70,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           N: ${{ github.event.issue.number }}
+          AFTER_TRIAGE: ${{ inputs.after-triage }}
         run: |
           go=true
-          if [[ $GITHUB_EVENT_NAME == issue_comment ]]; then
+          if [[ $AFTER_TRIAGE == true ]]; then
+            # The event's labels are from before triage: read them now. The owner may have parked or closed it meanwhile.
+            live=$(gh issue view "$N" --json state,labels --jq '[.state, (.labels[].name)] | join(",")')
+            echo "live: $live"
+            [[ ,$live, == ,OPEN,* && ,$live, == *,ready-for-agent,* ]] || go=false
+            [[ ,$live, == *,agent-working,* || ,$live, == *,later,* || ,$live, == *,wontfix,* || ,$live, == *,wayfinder:* ]] && go=false
+          elif [[ $GITHUB_EVENT_NAME == issue_comment ]]; then
             last=$(gh issue view "$N" --json comments --jq \
               '[.comments[].body | capture("<!-- factory-(?<k>triage|implement) -->").k] | last // ""')
             echo "last factory run: ${last:-none, so triage}"

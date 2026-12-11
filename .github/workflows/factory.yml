@@ -36,6 +36,22 @@ jobs:
       pull-requests: write
       id-token: write
 
+  # Triage's `ready` verdict is the go-ahead: implement starts in this run. The ready-for-agent label triage
+  # sets can't start it, because labels set with the workflow's token start no workflow.
+  implement-after-triage:
+    needs: triage
+    if: always() && needs.triage.outputs.result == 'ready'
+    uses: jprevc/software-factory/.github/workflows/implement.yml@main
+    with:
+      after-triage: true
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+
   steward:
     if: >-
       github.event_name == 'pull_request_review'

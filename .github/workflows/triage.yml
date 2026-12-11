@@ -1,9 +1,10 @@
 # Loop 1's front door: when the repo owner labels one of their own issues needs-triage, run
 # factory-triage-issue on it. It checks the issue is still a problem and its proposed fix is right,
-# and ends with an agent brief (ready-for-human: the owner adds ready-for-agent), questions
-# (needs-info), an agenda for a live grilling session (needs-grilling: the owner runs /triage) or a
-# case for closing (ready-for-human: the owner closes it). It never starts
-# implement itself. The owner's comment on an issue waiting for them runs it again when triage, or no factory run, spoke last.
+# and ends with an agent brief (ready-for-agent: the router then starts implement in the same run, since
+# labels set with the workflow's token start no workflow), a brief for work bigger than one PR
+# (ready-for-human: the owner decides), questions (needs-info), an agenda for a live grilling session
+# (needs-grilling: the owner runs /triage) or a case for closing (ready-for-human: the owner closes it).
+# The owner's comment on an issue waiting for them runs it again when triage, or no factory run, spoke last.
 #
 # Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
 # The agent has no GitHub access: the workflow gives it the issue and the repo's recent issues and
@@ -23,6 +24,10 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+    outputs:
+      result:
+        description: "The triage verdict: ready, large, needs-info, grill, close, or empty when the run failed."
+        value: ${{ jobs.triage.outputs.result }}
 
 jobs:
   # Starts triage on needs-triage, or on the owner's comment on an issue waiting for them (needs-info or
@@ -80,6 +85,8 @@ jobs:
     permissions:
       contents: write
       issues: write
+    outputs:
+      result: ${{ steps.publish.outputs.result }}
     env:
       N: ${{ github.event.issue.number }}
       OWNER: ${{ github.repository_owner }}
@@ -140,6 +147,7 @@ jobs:
 
       # The factory, not the agent, posts and moves the labels: the issue leaves triage whatever happened.
       - name: Publish the result
+        id: publish
         if: always()
         env:
           EXEC: ${{ steps.agent.outputs.execution-file }}
@@ -152,7 +160,8 @@ jobs:
           comment=$FACTORY_TRIAGE/comment.md
           add=ready-for-human
           case $result in
-            ready|close) ;;
+            ready) add=ready-for-agent ;;
+            large|close) ;;
             needs-info) add=needs-info ;;
             grill)
               add=needs-grilling
@@ -160,16 +169,19 @@ jobs:
                 --description "Decisions to settle in a live grilling session: run /triage" 2>/dev/null || true ;;
             *) result="" ;;
           esac
-          if [[ -n $result && -s $comment ]]; then
+          # A verdict without its comment counts as no verdict: nothing starts on a brief nobody can read.
+          [[ -s $comment ]] || { result=""; add=ready-for-human; }
+          if [[ -n $result ]]; then
             gh issue comment "$N" --body-file "$comment"
           else
             gh issue comment "$N" --body "🏭 Triage ended without a result: $RUN_URL"
           fi
           # A red test goes up only with a brief; implement starts from this branch.
-          if [[ $result == ready ]] && (( $(git rev-list --count "origin/$DEFAULT_BRANCH..HEAD") > 0 )); then
+          if [[ $result == ready || $result == large ]] && (( $(git rev-list --count "origin/$DEFAULT_BRANCH..HEAD") > 0 )); then
             git push origin "agent/$N"
           fi
           gh issue edit "$N" --remove-label agent-working --remove-label needs-triage --add-label "$add"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
 
       - uses: jprevc/software-factory/.github/actions/run-metrics@main
         if: always()

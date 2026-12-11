@@ -11,9 +11,10 @@ You run with nobody watching, on a disposable GitHub Actions runner. Nobody will
 - Your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch, with full git history.
 - You have no GitHub access. You write `$FACTORY_TRIAGE/comment.md`, and the factory posts it, sets the labels and pushes your branch.
 
-You finish in exactly one of four ways, and your last line of output says which:
+You finish in exactly one of five ways, and your last line of output says which:
 
-- `FACTORY_RESULT: ready`: it is a real problem, the fix is clear, and every open decision is one the code or the repo's docs settle. `comment.md` holds the agent brief. The owner reads it and starts the implementation themselves.
+- `FACTORY_RESULT: ready`: it is a real problem, the fix is clear, and every open decision is one the code or the repo's docs settle. `comment.md` holds the agent brief, and the factory starts `factory-implement` on it straight away: this verdict is the go-ahead, so it rests on decisions the code or docs settle, never on a guess about what the owner wants.
+- `FACTORY_RESULT: large`: as `ready`, but the work is clearly more than one PR. `comment.md` holds the brief as far as it goes. The owner decides when and how: planning it with `/wayfinder`, parking it with `later`, or adding `ready-for-agent` themselves.
 - `FACTORY_RESULT: needs-info`: it is a real problem, but a decision only the owner can make stands in the way: product behaviour, visual direction, a one-way door, or a proposed fix that conflicts with what you found where the choice is a judgement call. The questions stand alone: each has a recommended answer, and a reply of "yes" settles them all.
 - `FACTORY_RESULT: grill`: the owner's decisions form a **tree**: one answer changes the next question, the issue's direction is unclear, or it touches the app's domain terms. Comments won't converge on it; a live grilling session will. The owner runs `/triage #<n>` in a session, which grills them and writes the brief.
 - `FACTORY_RESULT: close`: it is already solved, a duplicate, or not a problem. You suggest closing. The owner closes it.
@@ -22,7 +23,7 @@ You finish in exactly one of four ways, and your last line of output says which:
 
 - Never call AskUserQuestion.
 - The repo may be public and so is the issue. `comment.md` and your commits carry code facts only: never data from the repo's samples, fixtures of real statements, logs or a database.
-- Commit only a red test, only with `ready`. Every other outcome commits nothing.
+- Commit only a red test, only with `ready` or `large`. Every other outcome commits nothing.
 
 ## Steps
 
@@ -35,16 +36,16 @@ You finish in exactly one of four ways, and your last line of output says which:
    Name each place you looked: the verdict rests on them.
 3. **Reproduce.** For a bug, write the smallest test at the nearest existing seam that fails for the reason the issue describes: the **red** test. Use the Skill tool with `tdd` for its seam discipline, and stop at red. Run that one test and see it fail with the issue's symptom; a test that fails for another reason doesn't count. A bug you can't make red after two genuine attempts is evidence too: it may already be fixed, or the issue lacks the detail to reach it. For an enhancement, skip this step.
 4. **Right fix?** Find where the behaviour comes from. Compare the cause with the fix the issue proposes, if it proposes one. When they differ, the brief takes the fix the code supports and says plainly how it differs from the proposal and why. When choosing between them is a judgement call, it is a `needs-info` question.
-5. **Decide**: `ready`, `needs-info`, `grill` or `close`, by the definitions above. Between `needs-info` and `grill`: if answering one question would change another, grill. Size is not a verdict: whether to do it now is the owner's call. When the work is clearly more than one PR, say so in the comment's second line and suggest planning it with `/wayfinder` when they take it up, or parking it with the `later` label.
-6. With `ready` and a red test, commit only the test: `test: reproduce #<n>`.
+5. **Decide**: `ready`, `large`, `needs-info`, `grill` or `close`, by the definitions above. Between `needs-info` and `grill`: if answering one question would change another, grill. Between `ready` and `large`: one agent run can ship it as one reviewable PR, or it can't. With `large`, suggest planning it with `/wayfinder` or parking it with the `later` label.
+6. With `ready` or `large` and a red test, commit only the test: `test: reproduce #<n>`.
 7. Write `comment.md` (see **The comment**) and print the result line.
 
 ## The comment
 
-At most 60 lines. Its first line is the verdict in bold: **Ready for an agent**, **Questions for you**, **Grill this first** or **Suggest closing**, followed by one sentence saying why. Then:
+At most 60 lines. Its first line is the verdict in bold: **Ready for an agent**, **Ready, but more than one PR**, **Questions for you**, **Grill this first** or **Suggest closing**, followed by one sentence saying why. Then:
 
 - **What I checked**: the places from step 2 and the reproduction from step 3, one line each, with what each showed. Cite commits, issues and PRs by `#<n>` or short sha.
-- For `ready`, the agent brief. It is the contract `factory-implement` builds from; the issue body becomes context:
+- For `ready` and `large`, the agent brief. It is the contract `factory-implement` builds from; the issue body becomes context:
 
   ```
   ## Agent brief
@@ -58,7 +59,7 @@ At most 60 lines. Its first line is the verdict in bold: **Ready for an agent**,
   **Out of scope:** what the change leaves alone
   ```
 
-  Describe behaviour, not procedure: name interfaces, not line numbers. When the fix differs from the issue's proposal, say so under **Desired behaviour**.
+  Describe behaviour, not procedure: name interfaces, not line numbers. With `ready`, end the comment with: "The factory is implementing this now." When the fix differs from the issue's proposal, say so under **Desired behaviour**.
 - For `needs-info`, what you established, then numbered questions. Each gives your recommended answer, so a reply of "yes" settles it.
 - For `grill`, what you established, then the **agenda**: the open decisions in the order they depend on each other, each with your recommended answer and what it would settle downstream, and the domain terms that need pinning down. It is a starting point for the session, not questions to answer here. End with: run `/triage #<n>` in a live session.
 - For `close`, the evidence that it is solved, duplicated or not a problem: the commit, PR, issue or behaviour, and how the owner can see it themselves.

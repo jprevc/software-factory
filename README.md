@@ -4,7 +4,7 @@ Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that t
 
 ```
 LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
-        or your own issue ─► needs-triage ─► factory-triage-issue ─► brief ─► you add ready-for-agent
+        or your own issue ─► needs-triage ─► factory-triage-issue ─► brief ─► implement starts
         factory-dispatch ─► factory-implement (headless, own worktree) ─► PR
         review / comment / red CI / conflict ─► factory-steward ─► push or reply
         human reviews on GitHub (docs/review-conventions.md) and merges
@@ -25,14 +25,15 @@ Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks i
 
 An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and `.github/workflows/triage.yml` runs `skills/factory-triage-issue` on it. The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
 
-- **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-human`. A red test, if any, is on `agent/<n>`. You read the brief and add `ready-for-agent`; implement builds from the brief and the red test.
+- **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-agent`, and implement starts in the same run, building from the brief and the red test (on `agent/<n>`, if any). Your review of the PR is the gate. Triage gives this verdict only when the code or the repo's docs settle every open decision.
+- **Ready, but more than one PR**: the brief as far as it goes, and `ready-for-human`. You decide: `/wayfinder` to plan it, `later` to park it, or `ready-for-agent` to start it anyway.
 - **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again with your answers. A comment on a brief or a close suggestion does too: triage answers it and revises.
 - **Grill this first**: the decisions depend on each other, or the direction or a domain term is open, so comments won't settle them. An agenda (the open decisions in order, each with a recommended answer) and `needs-grilling`, a label triage creates the first time. You run `/triage #<n>` in a live session: it grills you, writes the brief and moves the issue to `ready-for-agent`.
 - **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
 
-**Parking:** label an issue `later` to keep it open but out of the way. Triage and implement ignore your comments on it, the dashboard leaves it out, and Matt Pocock's `/triage` doesn't list it as untriaged. Adding `needs-triage` or `ready-for-agent` picks it up again and removes `later`; triage then re-checks it against the code as it is by then. Triage notes when an issue is more than one PR and suggests `/wayfinder` or `later`, but never parks one itself.
+**Parking:** label an issue `later` to keep it open but out of the way. Triage and implement ignore your comments on it, the dashboard leaves it out, and Matt Pocock's `/triage` doesn't list it as untriaged. Adding `needs-triage` or `ready-for-agent` picks it up again and removes `later`; triage then re-checks it against the code as it is by then. Triage never parks an issue itself.
 
-Triage never starts implement: adding `ready-for-agent` is your go-ahead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
+Its `ready` verdict is the go-ahead, as your `ready-for-agent` label is; the router starts implement after triage in the same run, because a label set with the workflow's token starts no workflow. To read a brief before anything starts, use Matt Pocock's `/triage` in a live session instead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
 
 - `skills/factory-implement`: the headless contract. It ends with a PR, with `needs-info` (questions on the issue) or with `ready-for-human` (stuck).
 - `.github/workflows/implement.yml`: the shared workflow. It:

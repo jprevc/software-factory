@@ -418,7 +418,7 @@ PR_STATUS = {
 
 RESULT_TONE = {
     "pr": "good", "pushed": "good", "fix": "good", "replied": "good",
-    "needs-info": "you", "human": "you", "ready": "good", "close": "you", "grill": "you", "done": "good", "stuck": "bad", "": "muted",
+    "needs-info": "you", "human": "you", "ready": "good", "large": "you", "close": "you", "grill": "you", "done": "good", "stuck": "bad", "": "muted",
 }
 
 
