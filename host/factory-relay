@@ -161,8 +161,8 @@ def digest(app, gt, issue, event):
 
 
 def release_line(app, release):
-    """`core-plugin` releases name one commit per repo, in apps.json's `repos` order."""
-    repos = app.get("repos") or [app["repo"]]
+    """`core-plugin` releases name one commit per deployed repo: the app's, then its `deploy_also`."""
+    repos = [app["repo"], *(d["repo"] for d in app.get("deploy_also", []))]
     parts = (release or "").split("-")
     if len(repos) > 1 and len(parts) == len(repos):
         return "- Repos at this release: " + ", ".join(f"`{r}` at `{c}`" for r, c in zip(repos, parts))
