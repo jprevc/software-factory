@@ -144,6 +144,8 @@ jobs:
           github-token: ${{ github.token }}
           prompt: /software-factory:factory-triage-issue ${{ github.event.issue.number }}
           budget-usd: ${{ inputs.budget-usd }}
+          # Loop 3's issues are filed and labelled by the factory's GitHub App; the route lets only its issues and the owner's through.
+          allowed-bots: ${{ format('{0}-factory', github.repository_owner) }}
 
       # The factory, not the agent, posts and moves the labels: the issue leaves triage whatever happened.
       - name: Publish the result
