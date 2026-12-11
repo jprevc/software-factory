@@ -1,12 +1,18 @@
 #!/usr/bin/python3
-"""Keep the factory's CLAUDE_CODE_OAUTH_TOKEN in the desktop keyring and set it on repos.
+"""Keep the factory's secrets in the desktop keyring and set them on repos.
 
-  factory-token --store     save a token from `claude setup-token` (asks for it, or reads stdin)
-  factory-token REPO...     set the saved token as REPO's secret (owner/name, or name for yours)
-  factory-token --all       set it on every repo of yours that runs the factory or has the secret
-  factory-token --status    say whether a token is saved and which repos have the secret
+  factory-token --store [NAME]  save a secret (asks for it, or reads stdin); NAME defaults to
+                                CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`
+  factory-token REPO...         set every saved secret as REPO's secret (owner/name, or name for yours)
+  factory-token --all           set them on every repo of yours that runs the factory or has the token
+  factory-token --status        say which secrets are saved and which repos have them
 
-The token goes from the keyring to `gh secret set` on stdin: it is never printed or
+Secrets:
+  CLAUDE_CODE_OAUTH_TOKEN  the Claude subscription the agents run on (required)
+  FACTORY_APP_ID           the factory GitHub App's ID: with the key, the factory updates its PRs
+  FACTORY_APP_KEY          that app's private key (.pem): its pushes start CI, the workflow token's don't
+
+A secret goes from the keyring to `gh secret set` on stdin: it is never printed or
 written to a file. Run --store in a terminal of your own; the other commands can run anywhere.
 Needs gh (logged in, with admin on the repos) and libsecret's Python bindings (python3-gi).
 """
@@ -22,10 +28,10 @@ gi.require_version("Secret", "1")
 from gi.repository import Secret  # noqa: E402
 
 NAME = "CLAUDE_CODE_OAUTH_TOKEN"
+NAMES = (NAME, "FACTORY_APP_ID", "FACTORY_APP_KEY")
 SCHEMA = Secret.Schema.new(
     "dev.software-factory.Token", Secret.SchemaFlags.NONE, {"name": Secret.SchemaAttributeType.STRING}
 )
-ATTRS = {"name": NAME}
 # A repo runs the factory when a workflow calls the shared router.
 ROUTER = "software-factory/.github/workflows/factory.yml@"
 TRIGGERS = (".github/workflows/factory.yml", ".github/workflows/self.yml")
@@ -35,20 +41,25 @@ def gh(*args, stdin=None):
     return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
 
 
-def saved():
-    return Secret.password_lookup_sync(SCHEMA, ATTRS, None)
+def saved(name=NAME):
+    return Secret.password_lookup_sync(SCHEMA, {"name": name}, None)
 
 
-def store():
+def store(name=NAME):
+    if name not in NAMES:
+        sys.exit(f"factory-token: unknown secret {name}; one of {', '.join(NAMES)}")
     if sys.stdin.isatty():
-        token = getpass.getpass(f"{NAME} (from `claude setup-token`; input hidden): ")
+        if name == "FACTORY_APP_KEY":
+            sys.exit("factory-token: pipe the key in, e.g. `factory-token --store FACTORY_APP_KEY < key.pem`")
+        value = getpass.getpass(f"{name} (input hidden): ")
     else:
-        token = sys.stdin.read()
-    token = token.strip()
-    if not token:
-        sys.exit("factory-token: no token given, nothing saved")
-    Secret.password_store_sync(SCHEMA, ATTRS, Secret.COLLECTION_DEFAULT, f"software-factory {NAME}", token, None)
-    print("factory-token: saved in the keyring. `factory-token --all` sets it on your factory repos.")
+        value = sys.stdin.read()
+    value = value.strip()
+    if not value:
+        sys.exit(f"factory-token: no {name} given, nothing saved")
+    Secret.password_store_sync(SCHEMA, {"name": name}, Secret.COLLECTION_DEFAULT, f"software-factory {name}",
+                               value + ("\n" if name == "FACTORY_APP_KEY" else ""), None)
+    print(f"factory-token: {name} saved in the keyring. `factory-token --all` sets it on your factory repos.")
 
 
 def owner():
@@ -83,32 +94,36 @@ def factory_repos():
 
 
 def set_on(repos):
-    token = saved()
-    if not token:
+    values = {n: v for n in NAMES if (v := saved(n))}
+    if NAME not in values:
         sys.exit("factory-token: no token saved. Run `factory-token --store` in a terminal first.")
     failed = 0
     for repo in repos:
-        r = gh("secret", "set", NAME, "-R", repo, stdin=token)
-        if r.returncode:
-            failed += 1
-            print(f"{repo}: failed: {r.stderr.strip()}")
-        else:
-            print(f"{repo}: {NAME} set")
+        for name, value in values.items():
+            r = gh("secret", "set", name, "-R", repo, stdin=value)
+            if r.returncode:
+                failed += 1
+                print(f"{repo}: {name} failed: {r.stderr.strip()}")
+            else:
+                print(f"{repo}: {name} set")
+    if "FACTORY_APP_KEY" not in values:
+        print("factory-token: no FACTORY_APP_ID/KEY saved, so the factory can't keep its PRs up to date (see --help)")
     sys.exit(1 if failed else 0)
 
 
 def status():
-    print(f"keyring: {'a token is saved' if saved() else 'no token saved'}")
+    print("keyring: " + ", ".join(f"{n} {'saved' if saved(n) else 'missing'}" for n in NAMES))
     for repo in factory_repos():
-        r = gh("api", f"repos/{repo}/actions/secrets/{NAME}", "-q", ".updated_at")
-        print(f"{repo}: {'secret updated ' + r.stdout.strip() if r.returncode == 0 else 'runs the factory, no secret'}")
+        r = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[] | .name + \" \" + .updated_at")
+        have = dict(line.split(" ", 1) for line in r.stdout.split("\n") if line)
+        print(f"{repo}: " + ", ".join(f"{n} {have[n][:10] if n in have else 'missing'}" for n in NAMES))
 
 
 def main(args):
     if not args or args[0] in ("-h", "--help"):
         print(__doc__.strip())
-    elif args == ["--store"]:
-        store()
+    elif args and args[0] == "--store" and len(args) <= 2:
+        store(*args[1:])
     elif args == ["--status"]:
         status()
     elif args == ["--all"]:

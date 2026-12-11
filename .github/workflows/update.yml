@@ -1,0 +1,67 @@
+# Keeps the factory's PRs up to date: after a push to the default branch, each open PR from an agent/
+# branch that is only behind it (no conflict) gets GitHub's "update branch", which merges the default
+# branch in. No agent runs. A PR with a conflict is the steward's (steward.yml).
+#
+# The update is pushed as the factory's GitHub App, because a push made with the workflow's own token
+# starts no CI, and a repo that requires branches to be up to date needs that CI on the merge.
+# Without the FACTORY_APP_ID/FACTORY_APP_KEY secrets (`factory-token`) this does nothing.
+#
+# Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
+name: factory-update
+
+on:
+  workflow_call:
+    secrets:
+      FACTORY_APP_ID:
+        required: false
+      FACTORY_APP_KEY:
+        required: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - id: has
+        env:
+          APP_ID: ${{ secrets.FACTORY_APP_ID }}
+          APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
+        run: |
+          if [[ -n $APP_ID && -n $APP_KEY ]]; then echo "app=true" >> "$GITHUB_OUTPUT"
+          else echo "no FACTORY_APP_ID/FACTORY_APP_KEY secrets: run factory-token on this repo"; fi
+
+      - id: app
+        if: steps.has.outputs.app == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - if: steps.has.outputs.app == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # GitHub works out a PR's merge state lazily after a push: ask until it stops saying UNKNOWN.
+          for _ in $(seq 12); do
+            prs=$(gh pr list --state open --json number,headRefName,isCrossRepository,mergeStateStatus -q \
+              '[.[] | select((.headRefName | startswith("agent/")) and (.isCrossRepository | not))]')
+            jq -e 'any(.mergeStateStatus == "UNKNOWN")' <<<"$prs" >/dev/null || break
+            sleep 10
+          done
+          echo "agent PRs: $(jq -c 'map({number, mergeStateStatus})' <<<"$prs")"
+          # BEHIND: only behind, and the repo requires up-to-date branches. DIRTY (a conflict) is the steward's.
+          for n in $(jq -r '.[] | select(.mergeStateStatus == "BEHIND") | .number' <<<"$prs"); do
+            if out=$(gh api -X PUT "repos/$GH_REPO/pulls/$n/update-branch" -q .message 2>&1); then
+              echo "#$n: $out"
+            else
+              # Usually the default branch changed a workflow, which the factory app may not push.
+              echo "::warning::#$n: update-branch failed: $out"
+            fi
+          done

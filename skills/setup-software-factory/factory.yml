@@ -5,7 +5,8 @@
 #   your reviews until you merge.
 # (Loop 2's incidents live on the private factory board, not here.)
 # Needs: secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) and the Claude GitHub App
-# installed on this repo. Repo-specific setup for the checks: .github/factory-setup.sh.
+# installed on this repo. Optional: FACTORY_APP_ID and FACTORY_APP_KEY, so the factory keeps its PRs
+# up to date with the default branch. `factory-token` sets all three. Repo-specific setup for the checks: .github/factory-setup.sh.
 name: factory
 
 on:
@@ -29,6 +30,8 @@ jobs:
     uses: jprevc/software-factory/.github/workflows/factory.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
+      FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
     # The most any factory job needs; each job inside asks only for its own share.
     permissions:
       actions: write

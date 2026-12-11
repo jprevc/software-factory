@@ -13,7 +13,7 @@ The factory's loop 1 runs on GitHub Actions. When the repo owner labels one of t
 - a check command named in `CLAUDE.md`, because `factory-implement` runs the one it finds there;
 - the labels the factory moves issues through.
 
-Explore, present a draft, confirm with the user, then write. The user handles the subscription token. Never ask for the token or read it. The one way you set it is `factory-token`, which moves it from the user's keyring to the repo without showing it to you.
+Explore, present a draft, confirm with the user, then write. The user handles the secrets: the subscription token, and the factory app's ID and key. Never ask for them or read them. The one way you set them is `factory-token`, which moves every secret saved in the user's keyring to the repo without showing it to you.
 
 ## 1. Explore
 
@@ -47,7 +47,7 @@ Let them edit before you write.
 2. Copy `factory.yml` from this skill's directory to `.github/workflows/factory.yml`, verbatim except for `CI_WORKFLOW_NAME`, which becomes the list of CI workflow names. Write `.github/factory-setup.sh` if agreed, and make it executable. Add the `CLAUDE.md` section if agreed.
 3. Create the missing labels with `gh label create`. For `agent-working`, use color `FBCA04` and the description "A factory agent is working on this". For `needs-grilling`: `D93F0B`, "Decisions to settle in a live grilling session: run /triage". For `later`: `C5DEF5`, "Parked on purpose: not now".
 4. **Conventions**, as agreed. In this PR: copy each check's configuration from its entry's **How**, wire it into the check command and CI, add each standard's text to `CODING_STANDARDS.md` (create it if missing), and run the check command until it passes. As an issue: one `needs-triage` issue holding each entry in full, with the triage agent brief's acceptance criteria that the check command passes on the whole repo.
-5. If the secret is missing and `command -v factory-token` finds the command (it is the factory repo's `bin/factory-token`), run `factory-token <owner>/<repo>`. When it says no token is saved, or isn't installed, the Token item stays ⬜.
+5. If a secret is missing (`CLAUDE_CODE_OAUTH_TOKEN`, `FACTORY_APP_ID`, `FACTORY_APP_KEY`) and `command -v factory-token` finds the command (it is the factory repo's `bin/factory-token`), run `factory-token <owner>/<repo>`. When it says no token is saved, or isn't installed, the Token item stays ⬜.
 6. Commit, push and open the PR. Write its body with the Skill tool's `pr` skill. Under a `## Before merging` heading, put the user's remaining steps from **Hand over** below.
 
 ## 4. Hand over
@@ -55,6 +55,7 @@ Let them edit before you write.
 End with this checklist. Mark each item ✅ if exploration showed it is done, or ⬜ if it is still to do:
 
 - ⬜/✅ **Token.** With `factory-token`: the user runs `! claude setup-token`, then `factory-token --store` in a terminal of their own (it asks for the token, hidden), then `! factory-token <owner>/<repo>`. The token stays in the keyring, so the next repo needs only the last command, and a renewed token goes to every repo with `factory-token --all`. Without `factory-token`: `! gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`, pasting the token at the `gh` prompt.
+- ⬜/✅ **App secrets.** `FACTORY_APP_ID` and `FACTORY_APP_KEY`, so the factory updates its PRs when the default branch moves (`update.yml`); without them, a repo that requires up-to-date branches needs **Update branch** by hand. `factory-token` sets them once the user has saved them (`factory-token --store FACTORY_APP_ID`, and `factory-token --store FACTORY_APP_KEY < key.pem`).
 - ⬜ **Claude GitHub App.** Installed on this repo at https://github.com/apps/claude. Without it, the factory's PRs are opened with the workflow's own token, and GitHub doesn't start CI for them. Already done when its **Repository access** at https://github.com/settings/installations is "All repositories"; otherwise add this repo there. You can't check this from here, so leave it ⬜ and say so.
 - ⬜ **Merge the PR.** Give its URL.
 - ✅/— **Conventions.** Which went into the PR and the URL of the adoption issue, or "none apply".
