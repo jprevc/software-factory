@@ -8,6 +8,12 @@
 # An issue blocked by an open issue (GitHub's "blocked by" link) waits with ready-for-agent and a factory-blocked
 # comment; after a push to the default branch, the router calls this with `issue` for each one no longer blocked.
 #
+# Agent job names, the contract the dashboard's `collect` parses (scripts/check tests it):
+#   <kind> (<work item number>)   kind: triage | implement | audit | retro
+# The number is the issue's (the board issue in board.yml). Route, gate and explain jobs keep their
+# names. GitHub shows a called job as "factory / <name>", which host/factory-autodeploy's ci_state
+# filter (`startswith("factory / ")`) excludes from CI.
+#
 # Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
 # The app repo provides:
 #   - secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`);
@@ -114,6 +120,7 @@ jobs:
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 
   implement:
+    name: implement (${{ inputs.issue || github.event.issue.number }})
     needs: route
     if: needs.route.outputs.go == 'true'
     runs-on: ubuntu-latest
