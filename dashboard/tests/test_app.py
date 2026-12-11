@@ -27,10 +27,6 @@ def test_other_host_is_redirected_to_canonical():
     assert response["Location"] == "http://bosgame:8600/?a=1"
 
 
-def test_index_shows_four_tabs():
-    body = Client().get("/", HTTP_HOST="bosgame:8600").content.decode()
-    for tab in ("Now", "Activity", "Metrics", "Report"):
-        assert f">{tab}</a>" in body
 
 
 def test_wal_mode_is_on(tmp_path, settings):

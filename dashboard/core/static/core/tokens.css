@@ -1,0 +1,33 @@
+/* Midnight enamel: dark first, the light theme mirrors it through prefers-color-scheme. */
+@font-face{font-family:Barlow;font-weight:400;font-display:swap;src:url(fonts/barlow-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Barlow;font-weight:600;font-display:swap;src:url(fonts/barlow-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:600;font-display:swap;src:url(fonts/barlow-condensed-latin-600-normal.woff2) format("woff2")}
+
+:root{
+  --ground:#0b1230;--panel:#101a40;--rule:#22305f;--ink:#f4f6fb;--muted:#a3aed2;--track:#34437e;
+  --you:#ffffff;--good:#5fd47f;--bad:#ff5a5a;
+  /* Kind badges: each fill with the text colour that passes 4.5:1 on it (tests/test_badges.py). */
+  --kind-issue-bg:#3d7bff;--kind-issue-fg:#0b1230;
+  --kind-pr-bg:#22b14c;--kind-pr-fg:#0b1230;
+  --kind-incident-bg:#e21d2d;--kind-incident-fg:#ffffff;
+  --kind-report-bg:#ffc20e;--kind-report-fg:#1a1300;
+  --kind-retro-bg:#8f9bd0;--kind-retro-fg:#0b1230;
+  --kind-host-bg:#34437e;--kind-host-fg:#f4f6fb;
+  /* Run kinds: Triage, Implement, Steward, Audit & retro. */
+  --run-triage:#b5ecf3;--run-implement:#5fcbdc;--run-steward:#2a9bb4;--run-audit:#1d6f8a;
+  --f-body:Barlow,system-ui,sans-serif;--f-label:"Barlow Condensed",Barlow,system-ui,sans-serif;
+  --gutter:36px;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme:light){:root{
+  --ground:#f3f5fa;--panel:#ffffff;--rule:#d8deee;--ink:#0b1230;--muted:#4f5b86;--track:#b9c3e3;
+  --you:#0b1230;--good:#13893a;--bad:#c8102e;
+  --kind-issue-bg:#1e5bff;--kind-issue-fg:#ffffff;
+  --kind-pr-bg:#117a34;--kind-pr-fg:#ffffff;
+  --kind-incident-bg:#c8102e;--kind-incident-fg:#ffffff;
+  --kind-report-bg:#ffc20e;--kind-report-fg:#1a1300;
+  --kind-retro-bg:#5a66a0;--kind-retro-fg:#f3f5fa;
+  --kind-host-bg:#b9c3e3;--kind-host-fg:#0b1230;
+  --run-triage:#5fc3d4;--run-implement:#2a9bb4;--run-steward:#177a92;--run-audit:#0d5468;
+  color-scheme:light;
+}}
