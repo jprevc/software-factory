@@ -5,17 +5,25 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== python: ruff and mypy"
-# The one place the tool versions are pinned. The dashboard's dev group takes over later.
-RUFF_VERSION=0.12.0
-MYPY_VERSION=1.16.0
+# The tool versions are pinned once, in dashboard/pyproject.toml's dev group.
 py_files=()
 for f in $(grep -l '^#!/usr/bin/env python3' host/* bin/* scripts/* 2>/dev/null); do
   # host/factory-dashboard is excluded until the Django cutover deletes it.
   [ "$f" = host/factory-dashboard ] && continue
   py_files+=("$f")
 done
-uvx --quiet "ruff@$RUFF_VERSION" check "${py_files[@]}"
-uvx --quiet "mypy@$MYPY_VERSION" --scripts-are-modules "${py_files[@]}"
+uv run --quiet --locked --project dashboard ruff check "${py_files[@]}"
+uv run --quiet --locked --project dashboard mypy --scripts-are-modules "${py_files[@]}"
+
+echo "== dashboard"
+dash() { uv run --quiet --locked --project "$ROOT/dashboard" "$@"; }
+ROOT=$PWD
+export FACTORY_DASHBOARD_DB=:memory:
+dash ruff check dashboard
+(cd dashboard && dash mypy .)
+(cd dashboard && dash pytest -q)
+(cd dashboard && dash python manage.py check)
+(cd dashboard && dash python manage.py makemigrations --check --dry-run)
 
 echo "== bash: scripts parse"
 for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); do

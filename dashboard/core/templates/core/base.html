@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}Factory dashboard{% endblock %}</title>
+</head>
+<body>
+  <nav>
+    {% for tab in tabs %}<a href="#{{ tab|lower }}">{{ tab }}</a>{% endfor %}
+  </nav>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

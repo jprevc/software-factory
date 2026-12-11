@@ -1,0 +1,4 @@
+{% extends "core/base.html" %}
+{% block content %}
+{% for tab in tabs %}<section id="{{ tab|lower }}"><h2>{{ tab }}</h2><p>Placeholder.</p></section>{% endfor %}
+{% endblock %}

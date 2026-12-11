@@ -1,0 +1,41 @@
+[project]
+name = "factory-dashboard"
+version = "0.1.0"
+description = "The factory dashboard: a Django app on bosgame (ADR 0012)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "django>=5.2,<5.3",
+  "gunicorn>=23",
+  "whitenoise>=6.9",
+]
+
+[dependency-groups]
+# The one place the tool versions are pinned: scripts/check runs the host scripts with these too.
+dev = [
+  "ruff==0.12.0",
+  "mypy==1.16.0",
+  "django-stubs==5.2.0",
+  "pytest>=8",
+  "pytest-django>=4.11",
+]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+
+[tool.ruff.lint]
+extend-select = ["DJ"]
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+plugins = ["mypy_django_plugin.main"]
+
+[tool.django-stubs]
+django_settings_module = "factory_dashboard.settings"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "factory_dashboard.settings"
+python_files = ["test_*.py"]
+filterwarnings = ["ignore:No directory at:UserWarning"]

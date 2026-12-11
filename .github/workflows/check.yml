@@ -15,6 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: dashboard/uv.lock
       - run: scripts/check
       - name: actionlint
         uses: docker://rhysd/actionlint:1.7.7
