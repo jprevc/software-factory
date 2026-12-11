@@ -92,3 +92,21 @@ _Avoid_: digest, metrics
 
 **Audit**:
 The run that reads a Report and changes at most two lines in this repo where a number has a cause there.
+
+## The dashboard
+
+**Work item**:
+Anything the dashboard shows the factory working on: an App repo issue, an Agent PR, an Incident or a Report. Each kind has its own badge, so the kinds are never confused.
+_Avoid_: ticket, item, link
+
+**Run**:
+One execution of a factory skill (triage, implement, steward, audit or retro) on one Work item, with its duration, turns, cost estimate and result.
+_Avoid_: job, session
+
+**Deploy**:
+One attempt by autodeploy to roll an app's merged change out on bosgame: deployed, failed, or held back by red CI.
+_Avoid_: release, rollout
+
+**Event**:
+One dated thing that happened to a Work item or an app (opened, Run, comment, merged, closed, Deploy), as the dashboard's activity lists it.
+_Avoid_: log line, action
