@@ -19,7 +19,7 @@ LOOP 4  factory-report (weekly) ─► report on the board ─► factory-audit 
 
 ## Loop 1: ticket → PR
 
-Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks it up and opens a PR, or puts questions on the issue, or hands it back to you. None of your machines need to be on.
+Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks it up and opens a PR (its body starts with a short **Problem**: what was wrong, in plain words, and what changes; then Matt Pocock's `pr` template), or puts questions on the issue, or hands it back to you. None of your machines need to be on.
 
 ### Triage first: `needs-triage`
 

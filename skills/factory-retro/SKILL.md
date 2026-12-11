@@ -45,7 +45,7 @@ You finish in one of two ways, and your last line says which: `FACTORY_RESULT: d
    ```
 
    When a new check would fail on much existing code, say how much you expect under **Current behaviour**, so triage can weigh it.
-8. **PR files**, only when you committed: `$FACTORY_BOARD/pr/software-factory/title.txt` and `body.md`, naming each note and what it changed.
+8. **PR files**, only when you committed: `$FACTORY_BOARD/pr/software-factory/title.txt` and `body.md`, opening with a `## Problem` section (what the notes found the factory getting wrong, in two or three plain sentences), then naming each note and what it changed.
 9. **The comment**, always: `$FACTORY_BOARD/comment.md`, at most 30 lines. A table with one row per note: the rule, its kind, its scope, and where it lands (issue per repo, convention, factory change, or already in place). Then any note you didn't act on, with your recommended reading.
 10. Print the result line.
 
