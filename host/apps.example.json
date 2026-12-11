@@ -47,6 +47,14 @@
           "branch": "master"
         }
       ]
+    },
+    {
+      "name": "factory-dashboard",
+      "repo": "jprevc/software-factory",
+      "health_url": "http://localhost:8600/healthz",
+      "checkout": "~/Documents/git/software-factory",
+      "branch": "main",
+      "deploy": "~/.local/bin/deploy-factory-dashboard"
     }
   ]
 }
