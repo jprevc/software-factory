@@ -462,8 +462,10 @@ def main():
 
     failed = False
     for app in cfg["apps"]:
-        for step in (lambda app=app: sync_closed(cfg, app, gh, state, gt_token),
-                     lambda app=app: check_glitchtip(cfg, app, gh, state, budget, gt_token),
+        # An app without a glitchtip_project has no GlitchTip to poll; its health and container checks still run.
+        has_glitchtip = "glitchtip_project" in app
+        for step in (lambda app=app, has_glitchtip=has_glitchtip: sync_closed(cfg, app, gh, state, gt_token) if has_glitchtip else None,
+                     lambda app=app, has_glitchtip=has_glitchtip: check_glitchtip(cfg, app, gh, state, budget, gt_token) if has_glitchtip else None,
                      lambda app=app: None if deploying else check_runtime(cfg, app, gh, state, budget)):
             try:
                 step()

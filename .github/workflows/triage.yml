@@ -76,6 +76,7 @@ jobs:
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 
   triage:
+    name: triage (${{ github.event.issue.number }})
     needs: route
     if: needs.route.outputs.go == 'true'
     runs-on: ubuntu-latest
