@@ -55,7 +55,7 @@ Let them edit before you write.
 End with this checklist. Mark each item ✅ if exploration showed it is done, or ⬜ if it is still to do:
 
 - ⬜/✅ **Token.** With `factory-token`: the user runs `! claude setup-token`, then `factory-token --store` in a terminal of their own (it asks for the token, hidden), then `! factory-token <owner>/<repo>`. The token stays in the keyring, so the next repo needs only the last command, and a renewed token goes to every repo with `factory-token --all`. Without `factory-token`: `! gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>`, pasting the token at the `gh` prompt.
-- ⬜ **Claude GitHub App.** Installed on this repo at https://github.com/apps/claude. Without it, the factory's PRs are opened with the workflow's own token, and GitHub doesn't start CI for them. You can't check this from here, so leave it ⬜ and say so.
+- ⬜ **Claude GitHub App.** Installed on this repo at https://github.com/apps/claude. Without it, the factory's PRs are opened with the workflow's own token, and GitHub doesn't start CI for them. Already done when its **Repository access** at https://github.com/settings/installations is "All repositories"; otherwise add this repo there. You can't check this from here, so leave it ⬜ and say so.
 - ⬜ **Merge the PR.** Give its URL.
 - ✅/— **Conventions.** Which went into the PR and the URL of the adoption issue, or "none apply".
 - ⬜ **First run.** The user labels a small issue they opened themselves `ready-for-agent`. The run's link appears as a comment on the issue.
