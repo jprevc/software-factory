@@ -1,13 +1,19 @@
-<!doctype html>
+{% load static %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>{% block title %}Factory dashboard{% endblock %}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Factory · {{ tab.label }}{% if tab.key == "now" %} ({{ waiting }}){% else %} · Now ({{ waiting }}){% endif %}</title>
+  <link rel="stylesheet" href="{% static 'core/tokens.css' %}">
+  <link rel="stylesheet" href="{% static 'core/shell.css' %}">
+  <script src="{% static 'core/htmx-2.0.4.min.js' %}" defer></script>
 </head>
 <body>
-  <nav>
-    {% for tab in tabs %}<a href="#{{ tab|lower }}">{{ tab }}</a>{% endfor %}
+  <nav class="tabs" aria-label="Tabs">
+    <span class="mark"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M1 11h6M15 11h6"/><circle cx="11" cy="11" r="4"/></svg>Factory</span>
+    {% for t in tabs %}<a href="{{ t.url }}"{% if t.key == tab.key %} aria-current="page"{% endif %}>{{ t.label }}{% if t.key == "now" %}<span class="n">{{ waiting }}</span>{% endif %}</a>{% endfor %}
+    <span class="stamp">{% if collected_at %}data from {{ collected_at|date:"H:i" }} · {{ repos }} repo{{ repos|pluralize }} + board · collected {{ collected_ago }} s ago{% else %}no data collected yet{% endif %}</span>
   </nav>
-  <main>{% block content %}{% endblock %}</main>
+  <main>{% block content %}<p class="empty">Nothing here yet.</p>{% endblock %}</main>
 </body>
 </html>
