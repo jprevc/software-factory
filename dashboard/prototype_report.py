@@ -4,7 +4,7 @@
 Answers "The Report tab" (jprevc/software-factory#14). Not production code.
 Builds on prototype_now.py ("Midnight enamel", the chosen direction of #10) and reuses its styles.
 
-Run:  python3 dashboard/prototype_report.py     then open http://localhost:8603/?variant=A
+Run:  python3 dashboard/prototype_report.py     then open http://localhost:8604/?variant=A
       ?variant=A|B|C   A Notice board (audit beside a number board), B Week line (weeks as stations
                        over a timetable of numbers), C Follow-through (every audit promise and whether it moved)
       ?week=YYYY-MM-DD|now   the week shown; `now` is this week so far (factory numbers only)
@@ -648,8 +648,8 @@ def main():
         def log_message(self, *a):
             pass
 
-    print("PROTOTYPE: http://localhost:8603/?variant=A  (← → switch layout)")
-    HTTPServer(("127.0.0.1", 8603), H).serve_forever()
+    print("PROTOTYPE: http://localhost:8604/?variant=A  (← → switch layout)")
+    HTTPServer(("127.0.0.1", 8604), H).serve_forever()
 
 
 if __name__ == "__main__":
