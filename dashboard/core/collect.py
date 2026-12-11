@@ -70,7 +70,12 @@ def comment_line(body: str) -> str | None:
 
 
 def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None]:
-    """pending, green or red from the head SHA's check-runs, factory jobs excluded (as host/factory-autodeploy does)."""
+    """Summarise a commit's check-runs as (state, when the first one started).
+
+    Runs named "factory / ..." are ignored, as host/factory-autodeploy ignores them.
+    The state is "pending" if no runs remain or any is unfinished, "green" if all finished
+    as success, neutral or skipped, and "red" otherwise.
+    """
     runs = [c for c in check_runs if not c["name"].startswith("factory / ")]
     started = min((s for s in (ts(c.get("started_at")) for c in runs) if s), default=None)
     if not runs or any(c["status"] != "completed" for c in runs):

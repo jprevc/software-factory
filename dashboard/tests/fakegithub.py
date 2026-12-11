@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from core.github import API
+from core.github import API, Response
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BLOB = "https://blob.example/artifact.zip"
@@ -40,28 +40,28 @@ class FakeGitHub:
     def route(self, path: str, body: Any) -> None:
         self.routes[_normal(path)] = body
 
-    def __call__(self, url: str, headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+    def __call__(self, url: str, headers: dict[str, str]) -> Response:
         if url == BLOB:
             self.blob_headers.append(headers)
-            return 200, {}, self.zips[url]
+            return Response(200, {}, self.zips[url])
         path = _normal(url)
         self.calls.append(path)
         rate = {"x-ratelimit-remaining": str(self.remaining), "x-ratelimit-limit": str(self.limit)}
         if path in self.statuses:
-            return self.statuses[path], rate, b"{}"
+            return Response(self.statuses[path], rate, b"{}")
         if path.endswith("/zip"):
             self.zips[BLOB] = self.zips[path]
-            return 302, {**rate, "location": BLOB}, b""
+            return Response(302, {**rate, "location": BLOB}, b"")
         if path == "/rate_limit":
             core = {"limit": self.limit, "remaining": self.remaining}
-            return 200, rate, json.dumps({"resources": {"core": core}}).encode()
+            return Response(200, rate, json.dumps({"resources": {"core": core}}).encode())
         if path not in self.routes:
-            return 404, rate, b"{}"
+            return Response(404, rate, b"{}")
         body = json.dumps(self.routes[path]).encode()
         etag = '"' + hashlib.sha1(body).hexdigest() + '"'
         if headers.get("If-None-Match") == etag:
-            return 304, rate, b""
-        return 200, {**rate, "etag": etag}, body
+            return Response(304, rate, b"")
+        return Response(200, {**rate, "etag": etag}, body)
 
     # -- worlds
 

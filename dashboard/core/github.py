@@ -12,8 +12,17 @@ from typing import Any
 API = "https://api.github.com"
 LOW_RATE_FRACTION = 0.2
 
-# (url, request headers) -> (status, response headers with lower-case names, body). It never raises on an HTTP status.
-Transport = Callable[[str, dict[str, str]], tuple[int, dict[str, str], bytes]]
+
+
+@dataclass
+class Response:
+    status: int
+    headers: dict[str, str]  # names in lower case
+    body: bytes
+
+
+# (url, request headers) -> Response. It never raises on an HTTP status.
+Transport = Callable[[str, dict[str, str]], Response]
 
 
 class GitHubError(Exception):
@@ -25,13 +34,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def urllib_transport(url: str, headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+def urllib_transport(url: str, headers: dict[str, str]) -> Response:
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(urllib.request.Request(url, headers=headers), timeout=30) as resp:
-            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+            return Response(resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read())
     except urllib.error.HTTPError as e:
-        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+        return Response(e.code, {k.lower(): v for k, v in e.headers.items()}, e.read())
 
 
 def mint_token() -> str:
@@ -77,8 +86,9 @@ class Client:
         cached = self.cache.get(url)
         if cached:
             headers["If-None-Match"] = cached[0]
-        status, resp_headers, body = self.transport(url, headers)
-        self._note_rate(resp_headers)
+        resp = self.transport(url, headers)
+        self._note_rate(resp.headers)
+        status, resp_headers, body = resp.status, resp.headers, resp.body
         if status == 304 and cached:
             self.not_modified += 1
             return json.loads(cached[1])
@@ -98,10 +108,11 @@ class Client:
         """
         url = API + path
         self.api_calls += 1
-        status, headers, body = self.transport(url, self._headers())
-        self._note_rate(headers)
-        if status in (301, 302, 307) and "location" in headers:
-            status, _, body = self.transport(headers["location"], {"User-Agent": "factory-dashboard"})
+        resp = self.transport(url, self._headers())
+        self._note_rate(resp.headers)
+        if resp.status in (301, 302, 307) and "location" in resp.headers:
+            resp = self.transport(resp.headers["location"], {"User-Agent": "factory-dashboard"})
+        status, body = resp.status, resp.body
         if status in (404, 410):
             return None
         if status != 200:
