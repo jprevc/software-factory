@@ -183,6 +183,8 @@ jobs:
       - name: Claim the round
         run: |
           eyes() { gh api -X POST "$1" -f content=eyes --silent; }
+          # shellcheck disable=SC2016 # $id is a GraphQL variable, not a shell one
+          react='mutation($id: ID!) { addReaction(input: {subjectId: $id, content: EYES}) { clientMutationId } }'
           reacted=false
           case $TRIGGER in
             comment:*) eyes "repos/$GITHUB_REPOSITORY/issues/comments/${TRIGGER#comment:}/reactions" && reacted=true ;;
@@ -191,7 +193,7 @@ jobs:
               read -r node body < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/${TRIGGER#review:}" \
                 --jq '"\(.node_id) \(.body | length)"')
               if (( body > 0 )) && gh api graphql --silent -f id="$node" \
-                  -f query='mutation($id: ID!) { addReaction(input: {subjectId: $id, content: EYES}) { clientMutationId } }'; then
+                  -f query="$react"; then
                 reacted=true
               fi
               for id in $(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/${TRIGGER#review:}/comments" --jq '.[].id'); do
