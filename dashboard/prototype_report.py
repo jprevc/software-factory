@@ -518,8 +518,13 @@ def variant_c(st, weeks, w):
                  + "</ul>")
     return (f'<div class="ahead"><h1>{E(label_of(w))}{pn.simtag(w)}</h1>{week_picker(st, weeks, w)}</div>'
             f'<p class="census">{census}</p>'
-            f'<div class="vc3"><h2>Did it work? Every change and suggestion, judged by the next Report</h2>{ledger}{unexp}</div>'
-            f'{links(w)}<div class="more">{details(w)}</div>')
+            f'<div class="vc3"><h2>Did it work? Every change and suggestion, judged by the next Report</h2>{ledger}{unexp}'
+            # Chosen (#14): A's number board under the ledger
+            f'<h2>Numbers · against the week before</h2><div class="cb">'
+            f'<table class="nb"><tbody><tr class="gh"><th colspan="4">Factory</th></tr>{board_rows(weeks, w, "factory")}</tbody></table>'
+            + (f'<table class="nb"><tbody><tr class="gh"><th colspan="4">Your sessions</th></tr>{board_rows(weeks, w, "sessions")}</tbody></table>'
+               if not w.get("sofar") else "")
+            + f'</div></div>{links(w)}<div class="more">{details(w)}</div>')
 
 
 CSS = """
@@ -578,7 +583,7 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:color-mix(
 /* C */
 .census{margin:0;padding:14px 36px;font:500 18px var(--f-body);border-bottom:1px solid var(--rule);display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 14px}
 .census b{font-weight:600}.census .sep{width:5px;height:5px;border-radius:50%;background:var(--track);align-self:center}.census .sep:last-child{display:none}
-.vc3{padding:0 36px}
+.vc3{padding:0 36px}.cb{display:grid;grid-template-columns:1fr 1fr;gap:0 48px}
 .ld{border-collapse:collapse;width:100%}.ld th{font:500 12px var(--f-label);letter-spacing:var(--track-ls);text-transform:uppercase;color:var(--muted);text-align:left;padding:6px 14px 6px 0;border-bottom:1px solid var(--rule)}
 .ld td{padding:9px 14px 9px 0;border-bottom:1px solid var(--rule);vertical-align:baseline}
 .ld tr.on td{background:color-mix(in srgb,var(--panel) 85%,transparent)}.ld tr.on td:first-child{font-weight:600;color:var(--ink)}
