@@ -145,6 +145,7 @@ jobs:
           mode triage
 
   triage:
+    name: triage (${{ github.event.issue.number }})
     needs: route
     if: needs.route.outputs.mode == 'triage'
     runs-on: ubuntu-latest
@@ -231,6 +232,7 @@ jobs:
           kind: triage
 
   implement:
+    name: implement (${{ github.event.issue.number }})
     needs: [route, triage]
     if: >-
       always()
@@ -319,6 +321,7 @@ jobs:
   # repo), and answers on the issue with what it changed and what it suggests for your own sessions.
   # An answered report is closed: the dashboard shows it. One without an answer stays open.
   audit:
+    name: audit (${{ github.event.issue.number }})
     if: >-
       github.event_name == 'issues'
       && github.event.label.name == 'report'
@@ -410,6 +413,7 @@ jobs:
   # applies. The agent only writes files: this job files its issues on the repos (labelled
   # needs-triage, so loop 1 takes over), opens its PR on the factory repo and closes the retro.
   retro:
+    name: retro (${{ github.event.issue.number }})
     if: >-
       github.event_name == 'issues'
       && github.event.label.name == 'retro'

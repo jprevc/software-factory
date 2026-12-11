@@ -55,6 +55,26 @@ for caller in (".github/workflows/factory.yml", "skills/setup-software-factory/f
 sys.exit(bad and 1)
 PY
 
+echo "== job names: agent jobs are '<kind> (<number>)', and ci_state still excludes them"
+# The contract is documented in .github/workflows/implement.yml; the dashboard's collect parses it.
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import re, sys, yaml
+agents = {"triage.yml": ["triage"], "implement.yml": ["implement"], "board.yml": ["triage", "implement", "audit", "retro"]}
+fmt = re.compile(r"^(triage|implement|audit|retro) \(\$\{\{ [^}]*number[^}]* \}\}\)$")
+filt = re.search(r'startswith\("([^"]+)"\)', open("host/factory-autodeploy").read()).group(1)
+bad = 0
+for f, jobs in agents.items():
+    data = yaml.safe_load(open(f".github/workflows/{f}"))["jobs"]
+    for j in jobs:
+        name = data[j].get("name", "")
+        m = fmt.match(name)
+        if not m or m.group(1) != j:
+            print(f"{f} job {j}: name {name!r} is not '{j} (<number>)'"); bad += 1
+        if not f"factory / {name}".startswith(filt):
+            print(f"ci_state filter {filt!r} would not exclude {name!r}"); bad += 1
+sys.exit(bad and 1)
+PY
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint
