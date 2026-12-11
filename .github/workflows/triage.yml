@@ -182,6 +182,14 @@ jobs:
           if [[ $result == ready || $result == large ]] && (( $(git rev-list --count "origin/$DEFAULT_BRANCH..HEAD") > 0 )); then
             git push origin "agent/$N"
           fi
+          # Blockers become GitHub's "blocked by" links before the label: implement's route reads them and waits.
+          if [[ $result == ready || $result == large ]] && [[ -s $FACTORY_TRIAGE/blocked-by ]]; then
+            grep -oE '^[0-9]+' "$FACTORY_TRIAGE/blocked-by" | while read -r b; do
+              id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$b" --jq 'select(.state == "open" and (.pull_request | not)) | .id') || continue
+              [[ -n $id ]] && gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$N/dependencies/blocked_by" -F issue_id="$id" --silent \
+                || echo "::warning::couldn't link #$b as blocking #$N"
+            done
+          fi
           gh issue edit "$N" --remove-label agent-working --remove-label needs-triage --add-label "$add"
           echo "result=$result" >> "$GITHUB_OUTPUT"
 

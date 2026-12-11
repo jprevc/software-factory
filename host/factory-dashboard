@@ -233,6 +233,11 @@ def collect_issues(gh, repo, since, board=False):
             "state": i["state"], "labels": labels, "created": i["created_at"],
             "closed": i["closed_at"], "updated": i["updated_at"], "board": board,
             "app": next((l[4:] for l in labels if l.startswith("app:")), None),
+            # A ready-for-agent issue nothing works on may be waiting on its "blocked by" issues.
+            "blocked_by": [b["number"] if b["repository_url"] == i["repository_url"] else b["html_url"]
+                           for b in (gh.get(f"/repos/{repo}/issues/{i['number']}/dependencies/blocked_by")
+                                     if not board and "ready-for-agent" in labels and "agent-working" not in labels else [])
+                           if b["state"] == "open"],
         })
     return out
 
@@ -469,6 +474,8 @@ def not_started(i):
         return None
     if any(l in i["labels"] for l in HUMAN_LABELS):
         return None
+    if i.get("blocked_by"):
+        return None
     label = next((l for l in START_LABELS if l in i["labels"]), None)
     updated = parse_time(i.get("updated") or i["created"])
     return label if label and updated and now() - updated > STALL else None
@@ -548,10 +555,12 @@ def render_now(d):
             if "needs-triage" in i["labels"]:
                 label = "Triaging" if working else "Waiting for triage"
             else:
-                label = "Implementing" if working else "Queued"
+                label = "Implementing" if working else "Waiting on blockers" if i.get("blocked_by") else "Queued"
+            blocked = ", ".join(f"#{b}" if isinstance(b, int) else b for b in i.get("blocked_by", []))
             rows.append(f'<li><span class="pill busy">{label}</span>'
                         f'{ref(i["repo"], i["number"], i["url"])} {e(i["title"])}'
-                        f'<span class="meta">opened {ago(i["created"])}</span></li>')
+                        f'<span class="meta">opened {ago(i["created"])}'
+                        f'{" · waiting on " + e(blocked) if blocked else ""}</span></li>')
     for i in d["issues"]:
         if i["board"] and i["state"] == "open" and not any(l in i["labels"] for l in HUMAN_LABELS):
             label = "Agent working" if "agent-working" in i["labels"] else "Incident open"

@@ -64,6 +64,57 @@ jobs:
       pull-requests: write
       id-token: write
 
+  # A push to the default branch can close the last open blocker of an issue that waited (implement's route
+  # comments <!-- factory-blocked --> on it): implement starts on each one that is no longer blocked.
+  unblocked:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+    outputs:
+      issues: ${{ steps.find.outputs.issues }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          found=()
+          # Only the owner's issues and the factory app's, waiting with ready-for-agent and nothing else in the way.
+          while read -r n; do
+            open=$(gh api "repos/$GH_REPO/issues/$n/dependencies/blocked_by" --jq '[.[] | select(.state == "open")] | length')
+            echo "#$n: $open open blockers"
+            (( open == 0 )) && found+=("$n")
+          done < <(gh issue list --state open --label ready-for-agent --limit 100 --json number,author,labels,comments --jq '.[]
+              | select(.author.login == env.OWNER or .author.login == "app/" + env.OWNER + "-factory")
+              | select([.labels[].name] | any(. == "agent-working" or . == "needs-triage" or . == "later" or . == "wontfix" or startswith("wayfinder:")) | not)
+              | select([.comments[].body | capture("<!-- factory-(?<k>triage|implement|blocked) -->").k] | last == "blocked")
+              | .number')
+          issues=$(printf '%s\n' "${found[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')
+          echo "issues=$issues" | tee -a "$GITHUB_OUTPUT"
+
+  implement-unblocked:
+    needs: unblocked
+    if: needs.unblocked.outputs.issues != '[]' && needs.unblocked.outputs.issues != ''
+    strategy:
+      matrix:
+        issue: ${{ fromJSON(needs.unblocked.outputs.issues) }}
+    uses: jprevc/software-factory/.github/workflows/implement.yml@main
+    with:
+      issue: ${{ matrix.issue }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
+      FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+
   # A push to the default branch: factory PRs that are only behind it get "update branch".
   update:
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
