@@ -1,7 +1,7 @@
 # After an agent job of this run failed: copies the error lines of its log into the "ended without a result"
 # comment it left, so the owner sees why without opening the run (a refused token, an event the agent
 # action doesn't take, a push GitHub rejected). Job logs can only be read once the job is over, hence a job
-# of its own. Needs actions: read, issues: write and pull-requests: write.
+# of its own. Needs actions: read and issues: write (pull-requests: write too for comments on a PR).
 name: explain no result
 description: Add the failed jobs' error lines to this run's "ended without a result" comments.
 runs:

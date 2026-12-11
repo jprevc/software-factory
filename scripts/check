@@ -35,6 +35,26 @@ for s in plugin["skills"]:
 sys.exit(bad and 1)
 PY
 
+echo "== permissions: no called job asks for more than its caller grants"
+# GitHub refuses such a run at startup, for every event, with no comment anywhere (pursegraph #262).
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import re, sys, yaml
+level = {"none": 0, "read": 1, "write": 2}
+bad = 0
+for caller in (".github/workflows/factory.yml", "skills/setup-software-factory/factory.yml"):
+    for name, job in yaml.safe_load(open(caller))["jobs"].items():
+        m = re.search(r"software-factory/(\.github/workflows/[a-z-]+\.yml)@", job.get("uses", ""))
+        if not m:
+            continue
+        grant = job.get("permissions") or {}
+        for jn, j in yaml.safe_load(open(m.group(1)))["jobs"].items():
+            for k, v in (j.get("permissions") or {}).items():
+                if level[v] > level[grant.get(k, "none")]:
+                    print(f"{caller} job {name} grants {k}: {grant.get(k, 'none')}, but {m.group(1)} job {jn} asks for {v}")
+                    bad += 1
+sys.exit(bad and 1)
+PY
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint
