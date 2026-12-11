@@ -1,5 +1,6 @@
 """The GitHub half of `manage.py collect`: fetch everything first, then write in one short transaction."""
 
+import contextlib
 import io
 import json
 import re
@@ -225,10 +226,11 @@ class Collector:
         name = f"factory-metrics-{kind}-{number}"
         for a in artifacts:
             if a["name"] == name:
+                data = self.client.get_zip(f"/repos/{repo}/actions/artifacts/{a['id']}/zip")
                 try:
-                    with zipfile.ZipFile(io.BytesIO(self.client.get_zip(f"/repos/{repo}/actions/artifacts/{a['id']}/zip"))) as z:
+                    with zipfile.ZipFile(io.BytesIO(data or b"")) as z:
                         return json.loads(z.read("factory-metrics.json"))
-                except (GitHubError, KeyError, ValueError, zipfile.BadZipFile):
+                except (KeyError, ValueError, zipfile.BadZipFile):
                     return None
         return None
 
@@ -267,16 +269,15 @@ class Collector:
 
     def collect(self) -> None:
         # /rate_limit is free; it tells us before any history work whether to hold back.
-        core = self.client.get("/rate_limit")["resources"]["core"]
-        self.client.remaining, self.client.limit = core["remaining"], core["limit"]
+        with contextlib.suppress(GitHubError):  # counted as an error; the response headers may still tell us
+            core = self.client.get("/rate_limit")["resources"]["core"]
+            self.client.remaining, self.client.limit = core["remaining"], core["limit"]
         for repo in self.repos:
             self.low = self.low or self.client.low_rate_limit
-            try:
-                self.issues(repo)
-                self.pulls(repo)
-                self.runs_for(repo)
-            except GitHubError:
-                pass  # the client counted it; what was fetched still lands, and the collection is not ok
+            for phase in (self.issues, self.pulls, self.runs_for):
+                # The client counted the error: the other phases and what was fetched still land, and the collection is not ok.
+                with contextlib.suppress(GitHubError):
+                    phase(repo)
         self.low = self.low or self.client.low_rate_limit
 
 
@@ -326,7 +327,8 @@ def run_collection(client: Client, board: str, repos: list[str]) -> Collection:
     t0 = time.monotonic()
     started = timezone.now()
     client.cache = {c.url: (c.etag, c.body) for c in EtagCache.objects.all()}
-    last = Collection.objects.filter(ok=True).order_by("-started_at").first()
+    # A low-rate-limit collection skipped the history, so the next one must not start from it.
+    last = Collection.objects.filter(ok=True, low_rate_limit=False).order_by("-started_at").first()
     known = {(w.repo, w.number) for w in WorkItem.objects.all()}
     collector = Collector(client, board, repos, started, last.started_at if last else None, known)
     collector.collect()

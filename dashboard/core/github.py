@@ -91,14 +91,19 @@ class Client:
             self.cache[url] = (resp_headers["etag"], text)
         return json.loads(text)
 
-    def get_zip(self, path: str) -> bytes:
-        """An artifact's zip: GitHub redirects to blob storage, which must not see the token."""
+    def get_zip(self, path: str) -> bytes | None:
+        """An artifact's zip: GitHub redirects to blob storage, which must not see the token.
+
+        None for an artifact that is gone (404, 410), which is not an error: it expired or was deleted.
+        """
         url = API + path
         self.api_calls += 1
         status, headers, body = self.transport(url, self._headers())
         self._note_rate(headers)
         if status in (301, 302, 307) and "location" in headers:
             status, _, body = self.transport(headers["location"], {"User-Agent": "factory-dashboard"})
+        if status in (404, 410):
+            return None
         if status != 200:
             self.errors += 1
             raise GitHubError(f"GET {url}: HTTP {status}")

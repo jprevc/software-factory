@@ -16,7 +16,7 @@ def configured_repos(cfg: dict[str, Any]) -> list[str]:
         for repo in [app["repo"], *app.get("repos", [])]:
             if repo not in repos:
                 repos.append(repo)
-    return [*repos, cfg["board"]]
+    return [*(r for r in repos if r != cfg["board"]), cfg["board"]]
 
 
 class Command(BaseCommand):

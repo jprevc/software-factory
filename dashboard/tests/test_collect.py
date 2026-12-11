@@ -292,3 +292,29 @@ def test_the_placeholder_page_shows_how_long_ago_collection_ran(fake):
 
 def test_the_placeholder_page_without_a_collection(client):
     assert "no data collected yet" in client.get("/", HTTP_HOST="bosgame:8600").content.decode()
+
+
+def test_a_gone_artifact_is_not_an_error_and_a_failing_phase_does_not_stop_the_others(fake):
+    fake.statuses["/repos/jprevc/software-factory/actions/artifacts/16548040183/zip"] = 410
+    fake.statuses[f"/repos/{APP_REPO}/pulls?state=open&sort=updated&direction=desc"] = 502
+    collection = collect(fake)
+    assert collection.errors == 1  # only the 502
+    assert Run.objects.get(job="factory / implement / implement (28)").result == "success"
+    assert WorkItem.objects.filter(kind="issue").count() == 2  # issues landed before the pulls failed
+    assert Run.objects.count() == 2  # and the runs after it
+
+
+def test_a_bad_rate_limit_call_does_not_abort_the_collection(fake):
+    fake.statuses["/rate_limit"] = 401
+    collection = collect(fake)
+    assert collection.errors == 1
+    assert WorkItem.objects.count() == 3
+
+
+def test_a_low_rate_limit_collection_is_not_the_since_anchor(fake):
+    fake.remaining, fake.limit = 100, 5000
+    collect(fake)
+    fake.remaining = 5000
+    collect(fake)  # starts from scratch, so it reads the history the first skipped
+    assert Run.objects.count() == 2
+    assert Event.objects.exists()
