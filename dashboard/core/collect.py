@@ -20,6 +20,7 @@ MARGIN = timedelta(minutes=5)
 KEEP_COLLECTIONS = timedelta(days=7)
 MAX_PAGES = 10
 RUN_PAGES = 3
+BACKFILL_RUN_PAGES = 10
 
 # Issues that have ever carried one of these are tracked: the factory's labels, and the ones that ask the Owner.
 FACTORY_LABELS = frozenset(
@@ -107,7 +108,7 @@ class RunData:
 
 
 class Collector:
-    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: set[tuple[str, int]]):
+    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: set[tuple[str, int]], run_pages: int = RUN_PAGES):
         self.client = client
         self.board = board
         self.repos = repos
@@ -116,6 +117,7 @@ class Collector:
         self.known = known  # (repo, number) of tracked items from earlier collections
         self.items: list[ItemData] = []
         self.runs: list[RunData] = []
+        self.run_pages = run_pages
         self.low = False
 
     # -- helpers
@@ -222,7 +224,7 @@ class Collector:
 
     def _artifacts(self, repo: str) -> dict[int, list[dict[str, Any]]]:
         by_run: dict[int, list[dict[str, Any]]] = {}
-        for a in self.client.get(f"/repos/{repo}/actions/artifacts?per_page=100")["artifacts"]:
+        for a in self._pages(f"/repos/{repo}/actions/artifacts", key="artifacts"):
             if not a.get("expired") and a["name"].startswith("factory-metrics-"):
                 by_run.setdefault(a["workflow_run"]["id"], []).append(a)
         return by_run
@@ -246,7 +248,7 @@ class Collector:
                 listed[r["id"]] = r
         if not self.low:
             stop = None if self.since is None else self.since - MARGIN
-            for page in range(1, RUN_PAGES + 1):
+            for page in range(1, self.run_pages + 1):
                 rows = self.client.get(f"/repos/{repo}/actions/runs?status=completed&per_page=100&page={page}")["workflow_runs"]
                 for r in rows:
                     if stop is None or (ts(r["updated_at"]) or self.now) >= stop:
@@ -327,14 +329,18 @@ def write(collector: Collector, started: datetime, duration: float) -> Collectio
     return collection
 
 
-def run_collection(client: Client, board: str, repos: list[str]) -> Collection:
-    """One collection: read the cache and the last success, fetch everything, then write once."""
+def run_collection(client: Client, board: str, repos: list[str], backfill_since: datetime | None = None) -> Collection:
+    """One collection: read the cache and the last success, fetch everything, then write once.
+
+    `backfill_since` replaces the last success as the anchor: the same code path, over the whole history from then on.
+    """
     t0 = time.monotonic()
     started = timezone.now()
     client.cache = {c.url: (c.etag, c.body) for c in EtagCache.objects.all()}
     # A low-rate-limit collection skipped the history, so the next one must not start from it.
     last = Collection.objects.filter(ok=True, low_rate_limit=False).order_by("-started_at").first()
     known = {(w.repo, w.number) for w in WorkItem.objects.all()}
-    collector = Collector(client, board, repos, started, last.started_at if last else None, known)
+    since = backfill_since or (last.started_at if last else None)
+    collector = Collector(client, board, repos, started, since, known, BACKFILL_RUN_PAGES if backfill_since else RUN_PAGES)
     collector.collect()
     return write(collector, started, time.monotonic() - t0)

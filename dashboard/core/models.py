@@ -39,10 +39,11 @@ class WorkItem(models.Model):
 
 
 class Event(models.Model):
-    work_item = models.ForeignKey(WorkItem, on_delete=models.CASCADE, related_name="events")
-    # "event:<id>" for an issue event, "comment:<id>" for a comment.
+    # Deploys and host changes belong to no Work item.
+    work_item = models.ForeignKey(WorkItem, on_delete=models.CASCADE, null=True, related_name="events")
+    # "event:<id>" for an issue event, "comment:<id>" for a comment, "deploy:…" and "host:…" for the local ones.
     source_id = models.CharField(max_length=100, unique=True)
-    kind = models.CharField(max_length=20)  # labeled, unlabeled, closed, merged, reopened or comment
+    kind = models.CharField(max_length=20)  # labeled, unlabeled, closed, merged, reopened, comment, deploy or host
     at = models.DateTimeField()
     actor = models.CharField(max_length=100, default="")
     detail = models.CharField(max_length=200, default="", blank=True)  # the label, or a comment's first line
@@ -97,6 +98,51 @@ class Run(models.Model):
     @property
     def asked_you(self) -> bool:
         return self.result in ASKED_YOU_RESULTS
+
+
+class Deploy(models.Model):
+    """One line of the host's deploys.jsonl; also an Event."""
+
+    at = models.DateTimeField()
+    app = models.CharField(max_length=100)
+    sha = models.CharField(max_length=64)
+    result = models.CharField(max_length=40)
+    subject = models.CharField(max_length=300, default="", blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["at", "app", "sha", "result", "subject"], name="deploy_line")]
+
+    def __str__(self) -> str:
+        return f"{self.app} {self.sha[:7]} {self.result}"
+
+
+class HostState(models.Model):
+    """One row per systemd unit or paused flag, plus the relay's state; overwritten each collection."""
+
+    key = models.CharField(max_length=200, primary_key=True)  # unit:<name>, paused:<flag> or relay
+    value = models.JSONField(default=dict)
+    updated_at = models.DateTimeField()
+
+    def __str__(self) -> str:
+        return self.key
+
+
+class Report(models.Model):
+    """One week's report: its totals, and the audit's answer. Nothing derived is stored."""
+
+    week = models.CharField(max_length=10, unique=True)  # the date the week starts
+    work_item = models.OneToOneField(WorkItem, on_delete=models.SET_NULL, null=True, related_name="report")
+    filed_at = models.DateTimeField(null=True)
+    factory = models.JSONField(default=dict)
+    sessions = models.JSONField(default=dict)
+    detail = models.JSONField(default=list)  # the full sessions detail; the latest week only
+    audit_markdown = models.TextField(default="", blank=True)
+    audit_url = models.URLField(default="", blank=True)
+    audit_at = models.DateTimeField(null=True)
+    audit = models.JSONField(null=True)  # the parsed factory-audit:v1 block, if the comment had a known one
+
+    def __str__(self) -> str:
+        return f"report {self.week}"
 
 
 class Collection(models.Model):
