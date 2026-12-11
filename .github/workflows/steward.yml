@@ -178,9 +178,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      # The owner's comment or review gets 👀; its inline comments get it too, since GitHub has no reaction
-      # on a review itself. CI and conflict rounds, and a review with only a body, get a comment instead,
-      # whose marker counts automatic rounds in the gate.
+      # The owner's comment or review gets 👀: a review on its text and on each of its line comments.
+      # CI and conflict rounds get a comment instead, whose marker counts automatic rounds in the gate.
       - name: Claim the round
         run: |
           eyes() { gh api -X POST "$1" -f content=eyes --silent; }
@@ -188,6 +187,13 @@ jobs:
           case $TRIGGER in
             comment:*) eyes "repos/$GITHUB_REPOSITORY/issues/comments/${TRIGGER#comment:}/reactions" && reacted=true ;;
             review:*)
+              # The review's own text takes a reaction only through GraphQL; its line comments through REST.
+              read -r node body < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/${TRIGGER#review:}" \
+                --jq '"\(.node_id) \(.body | length)"')
+              if (( body > 0 )) && gh api graphql --silent -f id="$node" \
+                  -f query='mutation($id: ID!) { addReaction(input: {subjectId: $id, content: EYES}) { clientMutationId } }'; then
+                reacted=true
+              fi
               for id in $(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/${TRIGGER#review:}/comments" --jq '.[].id'); do
                 eyes "repos/$GITHUB_REPOSITORY/pulls/comments/$id/reactions" && reacted=true
               done ;;
