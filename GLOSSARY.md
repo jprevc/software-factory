@@ -1,0 +1,94 @@
+# Software factory
+
+A Claude Code plugin and a set of GitHub workflows that run Matt Pocock's skills unattended, so that the owner only plans and reviews PRs.
+
+## Repos and identities
+
+**App repo**:
+A repo the factory works on. It holds a **Caller** and runs the factory's workflows from this repo's `main`.
+_Avoid_: client repo, target repo
+
+**Router**:
+`.github/workflows/factory.yml` in this repo. It receives every forwarded event and decides which job runs.
+_Avoid_: dispatcher (that is `bin/factory-dispatch`, the local runner)
+
+**Caller**:
+An App repo's `.github/workflows/factory.yml`, a copy of `skills/setup-software-factory/factory.yml` that forwards events to the Router with the most permissions any job needs. This repo's Caller is `self.yml`.
+_Avoid_: wrapper, trigger workflow
+
+**Board**:
+The private repo `jprevc/factory-board`, where Incidents, Retros and Reports live.
+_Avoid_: tracker, private repo
+
+**Owner**:
+The person who owns the App repos, plans, reviews and merges. Only the Owner's issues, comments and reviews start runs, and the Factory app's count as the Owner's.
+_Avoid_: user, maintainer
+
+**Factory app**:
+The GitHub App `<owner>-factory`. The host and the workflows mint 1-hour tokens from it, and its pushes start CI.
+_Avoid_: bot, PAT
+
+**Claude app**:
+The Claude GitHub App that `claude-code-action` uses when no token is passed. It may not change workflow files.
+
+## Loop 1: issue to PR
+
+**Brief**:
+The agent brief a ready Verdict carries: current and desired behaviour, interfaces, acceptance criteria, out of scope.
+_Avoid_: spec, plan
+
+**Verdict**:
+Triage's outcome on an issue: `ready`, `large`, `needs-info`, `grill` or `close`.
+_Avoid_: result (that is the `FACTORY_RESULT` line a run prints)
+
+**Claim**:
+The first thing a run does on its issue or PR: a label or 👀 reaction, and a hidden marker that says which agent last spoke.
+
+**Agent PR**:
+A PR from an `agent/*` branch, opened by implement in loop 1 or loop 2.
+_Avoid_: bot PR, factory PR
+
+**Steward**:
+The agent that owns an Agent PR until it is merged or closed: it answers the Owner, fixes red CI and resolves conflicts.
+_Avoid_: babysitter, reviewer
+
+**Round**:
+One steward run on a PR. It handles everything open on the PR, not only its trigger.
+
+**Parking**:
+The `later` label: an issue stays open but every factory loop ignores it until `needs-triage` or `ready-for-agent` is added.
+_Avoid_: backlog, snooze
+
+## Loop 2: production to fix
+
+**Incident**:
+A Board issue the Relay files for an unresolved production error or an unplanned container restart.
+_Avoid_: bug, alert
+
+**Relay**:
+`host/factory-relay` on bosgame: it files Incidents and Retros and is the only thing that reads production data.
+
+## Loop 3: feedback to rules
+
+**`factory:` note**:
+An Owner comment on a PR that starts with `factory:` and says how work should be done from now on. The Steward leaves it alone.
+_Avoid_: process comment, meta comment
+
+**Retro**:
+A Board issue quoting a closed PR's `factory:` notes, which `factory-retro` turns into Rules.
+
+**Rule**:
+What a `factory:` note becomes: a **check** (a linter or CI setting), a **standard** (an entry in `CODING_STANDARDS.md`) or a **factory** change (a skill or workflow here).
+
+**Convention**:
+A Rule that binds every App repo it fits. Its template lives in `conventions/`; each repo keeps its own copy.
+_Avoid_: global rule, policy
+
+## Loop 4: report and audit
+
+**Report**:
+The weekly Board issue of numbers about factory runs and the Owner's sessions.
+_Avoid_: digest, metrics
+
+**Audit**:
+The run that reads a Report and changes at most two lines in this repo where a number has a cause there.

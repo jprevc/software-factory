@@ -1,0 +1,3 @@
+# Incidents live on a private Board, and the agent there has no GitHub access
+
+Production errors carry personal and financial details, and the App repos are public. Incidents, Retros and Reports therefore go on the private `jprevc/factory-board`; only the fix (branch, commits, PR) is public. In Board runs the agent only commits and writes its comment and PR text to files; `.github/actions/board-publish` pushes and posts with a Factory app token limited to the Incident's repos. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which there is the Board.

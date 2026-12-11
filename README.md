@@ -2,6 +2,8 @@
 
 Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that the human's work is: planning with wayfinder/prototype, and reviewing PRs.
 
+Terms are defined in `GLOSSARY.md`, and why the factory is built this way is in `docs/adr/`.
+
 ```
 LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
         or your own issue ─► needs-triage ─► factory-triage-issue ─► brief ─► implement starts
