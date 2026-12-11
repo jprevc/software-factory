@@ -46,6 +46,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
         run: |
           set -uo pipefail
           # GitHub works out a PR's merge state lazily after a push: ask until it stops saying UNKNOWN.
@@ -56,8 +57,12 @@ jobs:
             sleep 10
           done
           echo "agent PRs: $(jq -c 'map({number, mergeStateStatus})' <<<"$prs")"
-          # BEHIND: only behind, and the repo requires up-to-date branches. DIRTY (a conflict) is the steward's.
-          for n in $(jq -r '.[] | select(.mergeStateStatus == "BEHIND") | .number' <<<"$prs"); do
+          # BEHIND: only behind, and the repo requires up-to-date branches. BLOCKED can hide being behind while
+          # a required check runs, so ask how far behind it is. DIRTY (a conflict) is the steward's.
+          for n in $(jq -r '.[] | select(.mergeStateStatus == "BEHIND" or .mergeStateStatus == "BLOCKED") | .number' <<<"$prs"); do
+            head=$(jq -r --argjson n "$n" '.[] | select(.number == $n) | .headRefName' <<<"$prs")
+            behind=$(gh api "repos/$GH_REPO/compare/$BASE...$head" -q .behind_by)
+            [[ $behind -gt 0 ]] || { echo "#$n: up to date"; continue; }
             if out=$(gh api -X PUT "repos/$GH_REPO/pulls/$n/update-branch" -q .message 2>&1); then
               echo "#$n: $out"
             else
