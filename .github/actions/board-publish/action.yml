@@ -34,13 +34,24 @@ runs:
       run: |
         set -uo pipefail
         auth="Authorization: Basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
-        pushed=false prs=()
+        pushed=false prs=() failed=()
         while IFS=$'\t' read -r repo dir start; do
           name=${repo#*/}
           [[ $(git -C "$dir" rev-parse HEAD) != "$start" ]] || continue
           # Not origin: claude-code-action points the working directory's origin at the board.
-          git -C "$dir" -c http.extraHeader="$auth" push -q "https://github.com/$repo.git" "HEAD:refs/heads/$BRANCH" \
-            || { echo "push to $repo failed"; continue; }
+          url_repo="https://github.com/$repo.git"
+          base=$(GH_TOKEN=$APP_TOKEN gh repo view "$repo" --json defaultBranchRef -q .defaultBranchRef.name)
+          # Onto the default branch as it is now: GitHub counts a branch made from an older commit as changing
+          # every workflow the default branch changed since, and the factory app may not change workflows.
+          if git -C "$dir" -c http.extraHeader="$auth" fetch -q "$url_repo" "$base" \
+             && ! git -C "$dir" merge-base --is-ancestor FETCH_HEAD HEAD; then
+            git -C "$dir" rebase -q FETCH_HEAD || { git -C "$dir" rebase --abort; echo "$repo: rebase onto $base failed, pushing as is"; }
+          fi
+          if ! err=$(git -C "$dir" -c http.extraHeader="$auth" push -q "$url_repo" "HEAD:refs/heads/$BRANCH" 2>&1); then
+            echo "push to $repo failed: $err"
+            failed+=("$repo: $(grep -m1 -E 'rejected|error' <<<"$err" || echo "$err" | tail -1)")
+            continue
+          fi
           pushed=true
           echo "pushed $repo $BRANCH"
           pr=$FACTORY_BOARD/pr/$name
@@ -50,7 +61,6 @@ runs:
           printf '\n\nCloses %s#%s\n' "$GITHUB_REPOSITORY" "$N" >> "$pr/body.md"
           url=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$repo" --head "$BRANCH" --state open --json url -q '.[0].url')
           if [[ -z $url ]]; then
-            base=$(GH_TOKEN=$APP_TOKEN gh repo view "$repo" --json defaultBranchRef -q .defaultBranchRef.name)
             url=$(GH_TOKEN=$APP_TOKEN gh pr create -R "$repo" --head "$BRANCH" --base "$base" \
               --title "$(head -1 "$pr/title.txt")" --body-file "$pr/body.md")
           fi
@@ -59,6 +69,7 @@ runs:
 
         links=""
         for url in "${prs[@]}"; do links+="PR: $url"$'\n'; done
+        for f in "${failed[@]}"; do links+="⚠️ The push failed, so this run's commits are lost: $f"$'\n'; done
         if [[ -s $FACTORY_BOARD/comment.md ]]; then
           [[ -n $links ]] && printf '\n\n%s' "$links" >> "$FACTORY_BOARD/comment.md"
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body-file "$FACTORY_BOARD/comment.md"
