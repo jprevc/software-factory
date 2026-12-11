@@ -43,7 +43,7 @@ CMD_SAFE = re.compile(r"^[a-z][a-z0-9._-]{0,30}$")
 
 
 def now():
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 def parse_time(s):
@@ -117,9 +117,9 @@ class Tally:
 
     def __init__(self):
         self.calls = {}                       # tool_use id -> (name, what, read key)
-        self.tools = collections.Counter()
+        self.tools: collections.Counter[str] = collections.Counter()
         self.big = []                         # [tool, what, chars]
-        self.reads = collections.Counter()    # (path, offset, limit) -> count
+        self.reads: collections.Counter[tuple] = collections.Counter()    # (path, offset, limit) -> count
         self.read_names = {}
         self.errors = 0
         self.denials = 0
@@ -154,7 +154,8 @@ class Tally:
 # ---------------------------------------------------------------- one factory run
 
 def execution(args):
-    msgs = json.load(open(args.file))
+    with open(args.file) as fh:
+        msgs = json.load(fh)
     t = Tally()
     for m in msgs:
         content = (m.get("message") or {}).get("content")
@@ -168,7 +169,8 @@ def execution(args):
             elif m.get("type") == "user" and b.get("type") == "tool_result":
                 t.result(b)
     r = ([m for m in msgs if m.get("type") == "result"] or [{}])[-1]
-    text = open(args.file).read()
+    with open(args.file) as fh:
+        text = fh.read()
     found = re.findall(r"FACTORY_RESULT: ([a-z-]+)", text)
     sizes = [s for _, _, s in t.big]
     out = {
@@ -211,7 +213,7 @@ def session_files(root, since):
 
 def sessions(args):
     since = now() - dt.timedelta(days=args.days)
-    by_id = {}
+    by_id: dict[str, dict] = {}
     for proj, sid, path, sub in session_files(os.path.expanduser(args.root), since):
         s = by_id.setdefault(sid, {
             "project": project_name(proj), "id": sid[:8], "start": None, "end": None,
@@ -219,7 +221,9 @@ def sessions(args):
             "tokens": collections.Counter(), "_t": Tally()})
         s["subagents"] += sub
         t, usage = s["_t"], {}
-        for line in open(path, errors="replace"):
+        with open(path, errors="replace") as fh:
+            lines = fh.readlines()
+        for line in lines:
             try:
                 e = json.loads(line)
             except ValueError:
@@ -352,7 +356,7 @@ def sessions_section(files, since):
             if s["end"] and parse_time(s["end"]) >= since:
                 s["host"] = d["host"]
                 sess.append(s)
-    tok = collections.Counter()
+    tok: collections.Counter[str] = collections.Counter()
     for s in sess:
         tok.update(s["tokens"])
     total_in = tok["input_tokens"] + tok["cache_creation_input_tokens"] + tok["cache_read_input_tokens"]
@@ -381,7 +385,7 @@ def sessions_section(files, since):
                             "results > 20k", "compactions", "subagents"], rows))
 
     md.append("\n### Waste suspects\n")
-    big = collections.defaultdict(lambda: [0, 0])
+    big: collections.defaultdict[tuple, list[int]] = collections.defaultdict(lambda: [0, 0])
     for s in sess:
         for t, w, c in s["big_results"]:
             big[(t, w)][0] += 1
@@ -391,7 +395,7 @@ def sessions_section(files, since):
     md.append("Tool results over 20k characters, by what made them (each one is read again on every "
               "later turn of the session, until a compaction):\n\n")
     md.append(table(["tool", "times", "characters"], rows))
-    rep = collections.Counter()
+    rep: collections.Counter[str] = collections.Counter()
     for s in sess:
         for ext, n in s["repeat_reads"]:
             rep[ext] += n - 1
@@ -440,7 +444,7 @@ def weekly(args):
     fmd, ftot = factory_section(data, since)
     smd, stot, sdetail = sessions_section(sorted(STATE.glob("sessions-*.json")), since)
     hist_file = STATE / "history.jsonl"
-    history = [json.loads(l) for l in hist_file.read_text().splitlines()] if hist_file.exists() else []
+    history = [json.loads(ln) for ln in hist_file.read_text().splitlines()] if hist_file.exists() else []
     history = [h for h in history if h["week"] != week] + [{"week": week, "factory": ftot, "sessions": stot}]
     body = (f"Week from {week}. Numbers only: no prompt, transcript or tool text. "
             f"factory-audit reads this and proposes changes to the factory as a PR, or says why not.\n\n"

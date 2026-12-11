@@ -4,10 +4,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "== python: host scripts compile"
-for f in $(grep -l '^#!/usr/bin/env python3' host/* bin/* 2>/dev/null); do
-  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
+echo "== python: ruff and mypy"
+# The one place the tool versions are pinned. The dashboard's dev group takes over later.
+RUFF_VERSION=0.12.0
+MYPY_VERSION=1.16.0
+py_files=()
+for f in $(grep -l '^#!/usr/bin/env python3' host/* bin/* scripts/* 2>/dev/null); do
+  # host/factory-dashboard is excluded until the Django cutover deletes it.
+  [ "$f" = host/factory-dashboard ] && continue
+  py_files+=("$f")
 done
+uvx --quiet "ruff@$RUFF_VERSION" check "${py_files[@]}"
+uvx --quiet "mypy@$MYPY_VERSION" --scripts-are-modules "${py_files[@]}"
 
 echo "== bash: scripts parse"
 for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); do

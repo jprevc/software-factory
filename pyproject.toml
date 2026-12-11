@@ -1,0 +1,16 @@
+# Lint and type settings for the host scripts, which have no package: there is no [project] here.
+# scripts/check runs ruff and mypy with these settings.
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]  # line length is the formatter's job
+
+[tool.mypy]
+python_version = "3.12"
+# Most code isn't annotated; still type-check the bodies of unannotated functions.
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true

@@ -22,13 +22,12 @@ GitHub App's, so issues on the board are filed by the app.
 """
 import fcntl
 import json
-import os
 import re
 import subprocess
 import sys
 import urllib.error
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 CONFIG_DIR = Path.home() / ".config/factory-relay"
@@ -134,7 +133,7 @@ def digest(app, gt, issue, event):
     repos_line = release_line(app, tags.get("release"))
     if repos_line:
         lines.append(repos_line)
-    excs = []
+    excs: list[dict] = []
     for e in event.get("entries", []):
         if e.get("type") == "exception":
             excs = (e.get("data") or {}).get("values") or []
@@ -165,14 +164,14 @@ def release_line(app, release):
     repos = [app["repo"], *(d["repo"] for d in app.get("deploy_also", []))]
     parts = (release or "").split("-")
     if len(repos) > 1 and len(parts) == len(repos):
-        return "- Repos at this release: " + ", ".join(f"`{r}` at `{c}`" for r, c in zip(repos, parts))
+        return "- Repos at this release: " + ", ".join(f"`{r}` at `{c}`" for r, c in zip(repos, parts, strict=False))
     return None
 
 
 def log_excerpt(app, around):
     """The app's container log from LOG_BEFORE before the event to just after it: scrubbed line by
     line, repeats collapsed, the last LOG_LINES lines. Only for apps with "log_excerpt": true."""
-    t = parse_time(around) if around else datetime.now(timezone.utc)
+    t = parse_time(around) if around else datetime.now(UTC)
     rows = []
     # A deploy keeps the old container as <name>-previous until the next one: its log covers
     # errors from just before the deploy.
@@ -189,7 +188,7 @@ def log_excerpt(app, around):
             if msg.strip():
                 rows.append((ts, msg.rstrip()))
     rows.sort(key=lambda x: x[0])
-    out = []
+    out: list[list] = []
     for ts, msg in rows:
         if out and out[-1][1] == msg:
             out[-1][2] += 1
@@ -287,7 +286,7 @@ def retro_body(repo, pr, notes, repos):
         if note.get("hunk"):
             out += ["```diff", note["hunk"], "```", ""]
         for who, text in note.get("thread", []):
-            out += [f"Earlier in this thread, **{who}**:", ""] + ["> " + l for l in text.strip().splitlines()[:15]] + [""]
+            out += [f"Earlier in this thread, **{who}**:", ""] + ["> " + ln for ln in text.strip().splitlines()[:15]] + [""]
         if note.get("thread"):
             out += ["The note:", ""]
         out += ["> " + line for line in note["body"].strip().splitlines()] + [""]
@@ -298,7 +297,7 @@ def check_retros(cfg, gh, state):
     """Loop 3's trigger: a closed PR with `factory:` notes becomes one `retro` issue on the board."""
     repos = factory_repos(cfg)
     owner = repos[0].split("/")[0]
-    since = state.setdefault("retro_since", datetime.now(timezone.utc).isoformat())
+    since = state.setdefault("retro_since", datetime.now(UTC).isoformat())
     seen = state.setdefault("retro_prs", {})
     for repo in repos:
         prs = http("GET", f"https://api.github.com/repos/{repo}/pulls?state=closed&sort=updated"
@@ -315,7 +314,7 @@ def check_retros(cfg, gh, state):
             if not DRY:
                 seen[key] = pr["closed_at"]
     # Forget PRs closed long ago: the `since` check keeps them out anyway.
-    cutoff = datetime.now(timezone.utc) - timedelta(days=60)
+    cutoff = datetime.now(UTC) - timedelta(days=60)
     for key in [k for k, at in seen.items() if parse_time(at) < cutoff]:
         del seen[key]
 
@@ -353,7 +352,7 @@ def check_glitchtip(cfg, app, gh, state, budget, gt_token):
         budget.spend(app["name"])
         log(f"{key}: filed {created['html_url']}")
         if not DRY:
-            tracked[key] = {"repo": cfg["board"], "issue": created["number"], "filed_at": datetime.now(timezone.utc).isoformat()}
+            tracked[key] = {"repo": cfg["board"], "issue": created["number"], "filed_at": datetime.now(UTC).isoformat()}
 
 
 def sync_closed(cfg, app, gh, state, gt_token):
@@ -454,7 +453,7 @@ def main():
     budget = Budget(state)
 
     # While a deploy runs, containers are swapped on purpose: skip the runtime checks.
-    lock = open(DEPLOY_LOCK, "a")
+    lock = open(DEPLOY_LOCK, "a")  # noqa: SIM115 - held open for the whole run: the lock lasts as long as the file
     try:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         deploying = False
@@ -463,9 +462,9 @@ def main():
 
     failed = False
     for app in cfg["apps"]:
-        for step in (lambda: sync_closed(cfg, app, gh, state, gt_token),
-                     lambda: check_glitchtip(cfg, app, gh, state, budget, gt_token),
-                     lambda: None if deploying else check_runtime(cfg, app, gh, state, budget)):
+        for step in (lambda app=app: sync_closed(cfg, app, gh, state, gt_token),
+                     lambda app=app: check_glitchtip(cfg, app, gh, state, budget, gt_token),
+                     lambda app=app: None if deploying else check_runtime(cfg, app, gh, state, budget)):
             try:
                 step()
             except Exception as e:  # one app's outage must not stop the others
