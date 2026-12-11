@@ -1,0 +1,14 @@
+# Between the audit agent and board-publish: check the agent's audit.json. It never fails the job:
+# board-publish reads the result from $FACTORY_BOARD/audit-problem.txt (empty: the check passed).
+name: factory audit check
+description: Check the audit agent's audit.json with host/factory-audit-check.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        mkdir -p "$FACTORY_BOARD"
+        python3 "$GITHUB_ACTION_PATH/../../../host/factory-audit-check" check "$FACTORY_BOARD" \
+          | head -c 1500 > "$FACTORY_BOARD/audit-problem.txt" || true
+        [[ -s $FACTORY_BOARD/audit-problem.txt ]] && echo "::warning::audit.json: $(head -3 "$FACTORY_BOARD/audit-problem.txt")"
+        exit 0

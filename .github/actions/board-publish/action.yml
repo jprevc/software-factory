@@ -14,6 +14,9 @@ inputs:
   issue:
     description: The board issue number.
     required: true
+  audit:
+    description: "true after the audit-check step: embed audit.json in the comment when the check passed."
+    default: "false"
 outputs:
   pushed:
     description: true if any repo got commits.
@@ -31,6 +34,7 @@ runs:
         APP_TOKEN: ${{ inputs.app-token }}
         BRANCH: ${{ inputs.branch }}
         N: ${{ inputs.issue }}
+        AUDIT: ${{ inputs.audit }}
       run: |
         set -uo pipefail
         auth="Authorization: Basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
@@ -70,12 +74,28 @@ runs:
         links=""
         for url in "${prs[@]}"; do links+="PR: $url"$'\n'; done
         for f in "${failed[@]}"; do links+="⚠️ The push failed, so this run's commits are lost: $f"$'\n'; done
+        if [[ -s $FACTORY_BOARD/comment.md && $AUDIT == true ]]; then
+          # The audit's structured answer: embedded when audit-check passed, else named as a problem.
+          # At most one PR, on software-factory; embed sets it on every `changed` item.
+          checker="$GITHUB_ACTION_PATH/../../../host/factory-audit-check"
+          if [[ ! -f $FACTORY_BOARD/audit-problem.txt ]]; then
+            echo "audit.json was not checked" > "$FACTORY_BOARD/audit-problem.txt"
+          fi
+          if [[ -s $FACTORY_BOARD/audit-problem.txt ]]; then
+            printf '\n\n🏭 audit.json failed its check, so this answer has no structured data: %s\n' \
+              "$(head -1 "$FACTORY_BOARD/audit-problem.txt")" >> "$FACTORY_BOARD/comment.md"
+          elif block=$(python3 "$checker" embed "$FACTORY_BOARD" "${prs[0]:-}"); then
+            printf '\n\n%s\n' "$block" >> "$FACTORY_BOARD/comment.md"
+          else
+            printf '\n\n🏭 audit.json could not be embedded.\n' >> "$FACTORY_BOARD/comment.md"
+          fi
+        fi
         if [[ -s $FACTORY_BOARD/comment.md ]]; then
           [[ -n $links ]] && printf '\n\n%s' "$links" >> "$FACTORY_BOARD/comment.md"
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body-file "$FACTORY_BOARD/comment.md"
         elif [[ -n $links ]]; then
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 $links"
         fi
-        rm -rf "$FACTORY_BOARD/comment.md" "$FACTORY_BOARD/pr"
+        rm -rf "$FACTORY_BOARD/comment.md" "$FACTORY_BOARD/pr" "$FACTORY_BOARD/audit.json" "$FACTORY_BOARD/audit-problem.txt"
         echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
         echo "pr_urls=${prs[*]}" >> "$GITHUB_OUTPUT"
