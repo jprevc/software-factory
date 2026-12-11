@@ -226,7 +226,14 @@ jobs:
           echo "result: ${result:-none}"
           add=ready-for-human
           case $result in
-            "FACTORY_RESULT: pr "*) add="" ;;
+            "FACTORY_RESULT: pr "*)
+              add=""
+              # The PR closes its issue on merge: the factory makes sure of the link instead of trusting the agent's body.
+              pr=${result#FACTORY_RESULT: pr }
+              if ! gh pr view "$pr" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' | grep -qx "$N"; then
+                body=$(gh pr view "$pr" --json body --jq .body)
+                gh pr edit "$pr" --body "$(printf '%s\n\nCloses #%s\n' "$body" "$N")"
+              fi ;;
             "FACTORY_RESULT: needs-info") add=needs-info ;;
             "FACTORY_RESULT: stuck") ;;
             *) gh issue comment "$N" --body "🏭 The factory run ended without a result: $RUN_URL" ;;
