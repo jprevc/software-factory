@@ -1,8 +1,13 @@
 from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
 
 from django.db import connection
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import render
+from django.utils import timezone
+
+from .models import Collection
 
 
 @dataclass(frozen=True)
@@ -24,8 +29,12 @@ def _tab(request: HttpRequest, key: str) -> HttpResponse:
     tab = next((t for t in TABS if t.key == key), None)
     if tab is None:
         raise Http404
-    # No collected data yet: the Now tab will supply the waiting count, and collect the stamp.
-    context = {"tabs": TABS, "tab": tab, "waiting": 0, "collected_at": None, "repos": 0, "collected_ago": 0}
+    # The Now tab will supply the waiting count.
+    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": 0, "collected_at": None, "repos": 0, "collected_ago": 0}
+    latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
+    if latest:
+        done = latest.started_at + timedelta(seconds=latest.duration_s)
+        context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     return render(request, "core/empty.html", context)
 
 

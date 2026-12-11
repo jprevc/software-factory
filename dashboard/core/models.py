@@ -1,0 +1,122 @@
+from django.db import models
+
+ASKED_YOU_RESULTS = frozenset({"needs-info", "grill", "human", "large", "close"})
+STUCK_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled"})
+
+
+class WorkItem(models.Model):
+    class Kind(models.TextChoices):
+        ISSUE = "issue"
+        AGENT_PR = "agent_pr"
+        INCIDENT = "incident"
+        RETRO = "retro"
+        REPORT = "report"
+
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    repo = models.CharField(max_length=100)
+    number = models.PositiveIntegerField()
+    title = models.CharField(max_length=300, default="")
+    url = models.URLField(default="")
+    state = models.CharField(max_length=10, default="open")  # open, closed or merged
+    labels = models.JSONField(default=list)
+    created_at = models.DateTimeField(null=True)
+    updated_at = models.DateTimeField(null=True)
+    closed_at = models.DateTimeField(null=True)
+    # An Agent PR's branch and where it came from: an issue in its own repo, or a Board issue.
+    branch = models.CharField(max_length=200, default="", blank=True)
+    origin_repo = models.CharField(max_length=100, default="", blank=True)
+    origin_number = models.PositiveIntegerField(null=True)
+    # Open Agent PRs only, overwritten on every collection.
+    ci_state = models.CharField(max_length=10, default="", blank=True)  # pending, green or red
+    ci_started_at = models.DateTimeField(null=True)
+    conflict = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["repo", "number"], name="workitem_repo_number")]
+
+    def __str__(self) -> str:
+        return f"{self.repo}#{self.number}"
+
+
+class Event(models.Model):
+    work_item = models.ForeignKey(WorkItem, on_delete=models.CASCADE, related_name="events")
+    # "event:<id>" for an issue event, "comment:<id>" for a comment.
+    source_id = models.CharField(max_length=100, unique=True)
+    kind = models.CharField(max_length=20)  # labeled, unlabeled, closed, merged, reopened or comment
+    at = models.DateTimeField()
+    actor = models.CharField(max_length=100, default="")
+    detail = models.CharField(max_length=200, default="", blank=True)  # the label, or a comment's first line
+    url = models.URLField(default="", blank=True)
+
+    def __str__(self) -> str:
+        return f"{self.work_item} {self.kind} {self.detail}"
+
+
+class Run(models.Model):
+    class Kind(models.TextChoices):
+        TRIAGE = "triage"
+        IMPLEMENT = "implement"
+        STEWARD = "steward"
+        AUDIT = "audit"
+        RETRO = "retro"
+
+    repo = models.CharField(max_length=100)
+    run_id = models.BigIntegerField()
+    job = models.CharField(max_length=200)
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    work_item = models.ForeignKey(WorkItem, on_delete=models.SET_NULL, null=True, related_name="runs")
+    status = models.CharField(max_length=20, default="")  # queued, in_progress or completed
+    conclusion = models.CharField(max_length=20, default="", blank=True)
+    started_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+    url = models.URLField(default="", blank=True)
+    # From the factory-metrics artifact; the result falls back to the job's conclusion without one.
+    result = models.CharField(max_length=100, default="", blank=True)
+    duration_s = models.FloatField(null=True)
+    turns = models.PositiveIntegerField(null=True)
+    cost_usd = models.FloatField(null=True)
+    tools = models.JSONField(default=dict)
+    skills = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run_id", "job"], name="run_id_job")]
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.job} ({self.run_id})"
+
+    @property
+    def is_round(self) -> bool:
+        item = self.work_item
+        return self.kind == self.Kind.STEWARD and item is not None and item.kind == WorkItem.Kind.AGENT_PR
+
+    @property
+    def is_stuck(self) -> bool:
+        """Result `stuck`, no result (`none (…)`), or a job that failed, timed out or was cancelled."""
+        return self.result == "stuck" or self.result.startswith("none") or self.conclusion in STUCK_CONCLUSIONS
+
+    @property
+    def asked_you(self) -> bool:
+        return self.result in ASKED_YOU_RESULTS
+
+
+class Collection(models.Model):
+    started_at = models.DateTimeField()
+    duration_s = models.FloatField(default=0)
+    api_calls = models.PositiveIntegerField(default=0)
+    not_modified = models.PositiveIntegerField(default=0)  # 304s, which GitHub doesn't count
+    errors = models.PositiveIntegerField(default=0)
+    repos = models.PositiveIntegerField(default=0)
+    low_rate_limit = models.BooleanField(default=False)
+    ok = models.BooleanField(default=True)
+
+    def __str__(self) -> str:
+        return f"collection {self.started_at:%F %T}"
+
+
+class EtagCache(models.Model):
+    url = models.CharField(max_length=500, primary_key=True)
+    etag = models.CharField(max_length=200)
+    body = models.TextField()
+
+    def __str__(self) -> str:
+        return self.url

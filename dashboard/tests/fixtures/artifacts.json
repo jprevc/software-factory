@@ -1,0 +1,24 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/actions/artifacts?per_page=100",
+  "recorded": "2026-12-11",
+  "body": {
+    "artifacts": [
+      {
+        "id": 16548040183,
+        "name": "factory-metrics-implement-28",
+        "expired": false,
+        "workflow_run": {
+          "id": 48831315595
+        }
+      },
+      {
+        "id": 16546160743,
+        "name": "factory-metrics-steward-44",
+        "expired": false,
+        "workflow_run": {
+          "id": 48826634640
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/actions/runs?status=completed&per_page=100",
+  "recorded": "2026-12-11",
+  "body": {
+    "workflow_runs": [
+      {
+        "id": 48831315595,
+        "name": "factory",
+        "updated_at": "2026-12-11T17:02:14Z",
+        "head_branch": "main",
+        "pull_requests": []
+      },
+      {
+        "id": 48826634640,
+        "name": "factory",
+        "updated_at": "2026-12-11T16:36:46Z",
+        "head_branch": "main",
+        "pull_requests": []
+      }
+    ]
+  }
+}

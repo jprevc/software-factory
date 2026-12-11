@@ -1,0 +1,333 @@
+"""The GitHub half of `manage.py collect`: fetch everything first, then write in one short transaction."""
+
+import io
+import json
+import re
+import time
+import zipfile
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from django.db import transaction
+from django.utils import timezone
+
+from .github import Client, GitHubError
+from .models import Collection, EtagCache, Event, Run, WorkItem
+
+MARGIN = timedelta(minutes=5)
+KEEP_COLLECTIONS = timedelta(days=7)
+MAX_PAGES = 10
+RUN_PAGES = 3
+
+# Issues that have ever carried one of these are tracked: the factory's labels, and the ones that ask the Owner.
+FACTORY_LABELS = frozenset(
+    {"needs-triage", "ready-for-agent", "agent-working", "needs-info", "ready-for-human", "grill", "human", "large", "close"}
+)
+BOARD_KINDS = {"incident": WorkItem.Kind.INCIDENT, "retro": WorkItem.Kind.RETRO, "report": WorkItem.Kind.REPORT}
+EVENT_KINDS = frozenset({"labeled", "unlabeled", "closed", "merged", "reopened"})
+
+_BRANCH = re.compile(r"^agent/(?:(incident|retro|report)-)?(\d+)$")
+_JOB = re.compile(r"^(triage|implement|audit|retro) \((\d+)\)$")
+# The steward's job is a matrix job: `steward (<pr>, <trigger>, <branch>)`.
+_STEWARD_JOB = re.compile(r"^steward \((\d+)(?:, [^)]*)?\)$")
+
+
+def origin_of(branch: str, repo: str, board: str) -> tuple[str, int] | None:
+    """Where an Agent PR came from: `agent/<n>` is an issue in the same repo, the others are Board issues."""
+    m = _BRANCH.match(branch)
+    if not m:
+        return None
+    return (board if m.group(1) else repo, int(m.group(2)))
+
+
+def parse_job(name: str) -> tuple[str, int] | None:
+    """(kind, number) of a factory agent job, or None for route, gate, explain and the callers' placeholders.
+
+    The names are `[factory / <caller job> / ]<kind> (<number>)`; the steward's number is the PR's.
+    """
+    parts = name.split(" / ")
+    m = _JOB.match(parts[-1])
+    if m:
+        return m.group(1), int(m.group(2))
+    m = _STEWARD_JOB.match(parts[-1])
+    if m:
+        return "steward", int(m.group(1))
+    return None
+
+
+def ts(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def comment_line(body: str) -> str | None:
+    """A comment's first line, ≤160 chars; None for the factory's 🏭 status lines and empty comments."""
+    lines = body.strip().splitlines()
+    if not lines or lines[0].startswith("🏭"):
+        return None
+    return lines[0][:160]
+
+
+def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None]:
+    """pending, green or red from the head SHA's check-runs, factory jobs excluded (as host/factory-autodeploy does)."""
+    runs = [c for c in check_runs if not c["name"].startswith("factory / ")]
+    started = min((s for s in (ts(c.get("started_at")) for c in runs) if s), default=None)
+    if not runs or any(c["status"] != "completed" for c in runs):
+        return "pending", started
+    if all(c["conclusion"] in ("success", "neutral", "skipped") for c in runs):
+        return "green", started
+    return "red", started
+
+
+@dataclass
+class ItemData:
+    kind: str
+    repo: str
+    number: int
+    fields: dict[str, Any]
+    changed: bool
+    events: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class RunData:
+    repo: str
+    run_id: int
+    job: str
+    kind: str
+    number: int
+    fields: dict[str, Any]
+    metrics: dict[str, Any] | None = None  # None: no artifact (yet)
+
+
+class Collector:
+    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: set[tuple[str, int]]):
+        self.client = client
+        self.board = board
+        self.repos = repos
+        self.now = now
+        self.since = since
+        self.known = known  # (repo, number) of tracked items from earlier collections
+        self.items: list[ItemData] = []
+        self.runs: list[RunData] = []
+        self.low = False
+
+    # -- helpers
+
+    def _changed(self, updated_at: str | None) -> bool:
+        return self.since is None or (ts(updated_at) or self.now) >= self.since - MARGIN
+
+    def _pages(self, path: str, stop_before: datetime | None = None, key: str | None = None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, MAX_PAGES + 1):
+            data = self.client.get(f"{path}{sep}per_page=100&page={page}")
+            rows = data[key] if key else data
+            out.extend(rows)
+            if len(rows) < 100:
+                break
+            if stop_before and (ts(rows[-1].get("updated_at")) or self.now) < stop_before:
+                break
+        return out
+
+    def _recent_and_open(self, path: str) -> list[dict[str, Any]]:
+        """Open ones always; the others only when changed since the last collection (not in low mode)."""
+        rows = {r["number"]: r for r in self._pages(f"{path}?state=open&sort=updated&direction=desc")}
+        if not self.low:
+            stop = None if self.since is None else self.since - MARGIN
+            for r in self._pages(f"{path}?state=all&sort=updated&direction=desc", stop_before=stop):
+                if self._changed(r["updated_at"]):
+                    rows.setdefault(r["number"], r)
+        return list(rows.values())
+
+    def _events(self, repo: str, number: int) -> list[dict[str, Any]]:
+        owner = repo.split("/")[0]
+        out: list[dict[str, Any]] = []
+        for e in self.client.get(f"/repos/{repo}/issues/{number}/events?per_page=100"):
+            if e["event"] in EVENT_KINDS:
+                out.append({
+                    "source_id": f"event:{e['id']}", "kind": e["event"], "at": ts(e["created_at"]),
+                    "actor": (e.get("actor") or {}).get("login", ""), "detail": (e.get("label") or {}).get("name", ""), "url": "",
+                })
+        for c in self.client.get(f"/repos/{repo}/issues/{number}/comments?per_page=100"):
+            user = c.get("user") or {}
+            line = comment_line(c.get("body") or "")
+            if line is not None and (user.get("login") == owner or user.get("type") == "Bot"):
+                out.append({
+                    "source_id": f"comment:{c['id']}", "kind": "comment", "at": ts(c["created_at"]),
+                    "actor": user.get("login", ""), "detail": line, "url": c["html_url"],
+                })
+        return out
+
+    # -- issues, PRs
+
+    def issues(self, repo: str) -> None:
+        is_board = repo == self.board
+        for i in self._recent_and_open(f"/repos/{repo}/issues"):
+            if "pull_request" in i:
+                continue
+            labels = [lb["name"] for lb in i["labels"]]
+            if is_board:
+                kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), None)
+                if kind is None:
+                    continue
+            else:
+                kind = WorkItem.Kind.ISSUE
+            changed = self._changed(i["updated_at"]) and not self.low
+            tracked = is_board or (repo, i["number"]) in self.known or bool(FACTORY_LABELS & set(labels))
+            events: list[dict[str, Any]] = []
+            if not tracked and changed:
+                # Not labelled now, but it may have carried a factory label once.
+                events = self._events(repo, i["number"])
+                tracked = any(e["kind"] in ("labeled", "unlabeled") and e["detail"] in FACTORY_LABELS for e in events)
+            elif tracked and changed:
+                events = self._events(repo, i["number"])
+            if not tracked:
+                continue
+            self.items.append(ItemData(kind, repo, i["number"], {
+                "title": i["title"], "url": i["html_url"], "state": i["state"], "labels": labels,
+                "created_at": ts(i["created_at"]), "updated_at": ts(i["updated_at"]), "closed_at": ts(i.get("closed_at")),
+            }, changed, events))
+
+    def pulls(self, repo: str) -> None:
+        for p in self._recent_and_open(f"/repos/{repo}/pulls"):
+            branch = p["head"]["ref"]
+            origin = origin_of(branch, repo, self.board)
+            if origin is None:
+                continue
+            number = p["number"]
+            state = "open" if p["state"] == "open" else ("merged" if p.get("merged_at") else "closed")
+            fields: dict[str, Any] = {
+                "title": p["title"], "url": p["html_url"], "state": state, "labels": [lb["name"] for lb in p["labels"]],
+                "created_at": ts(p["created_at"]), "updated_at": ts(p["updated_at"]), "closed_at": ts(p.get("closed_at")),
+                "branch": branch, "origin_repo": origin[0], "origin_number": origin[1],
+                "ci_state": "", "ci_started_at": None, "conflict": False,
+            }
+            if state == "open":
+                detail = self.client.get(f"/repos/{repo}/pulls/{number}")
+                fields["conflict"] = detail.get("mergeable_state") == "dirty"
+                checks = self.client.get(f"/repos/{repo}/commits/{p['head']['sha']}/check-runs?per_page=100")
+                fields["ci_state"], fields["ci_started_at"] = ci_state(checks["check_runs"])
+            changed = self._changed(p["updated_at"]) and not self.low
+            self.items.append(ItemData(WorkItem.Kind.AGENT_PR, repo, number, fields, changed,
+                                       self._events(repo, number) if changed else []))
+
+    # -- Actions runs
+
+    def _artifacts(self, repo: str) -> dict[int, list[dict[str, Any]]]:
+        by_run: dict[int, list[dict[str, Any]]] = {}
+        for a in self.client.get(f"/repos/{repo}/actions/artifacts?per_page=100")["artifacts"]:
+            if not a.get("expired") and a["name"].startswith("factory-metrics-"):
+                by_run.setdefault(a["workflow_run"]["id"], []).append(a)
+        return by_run
+
+    def _metrics(self, repo: str, artifacts: list[dict[str, Any]], kind: str, number: int) -> dict[str, Any] | None:
+        name = f"factory-metrics-{kind}-{number}"
+        for a in artifacts:
+            if a["name"] == name:
+                try:
+                    with zipfile.ZipFile(io.BytesIO(self.client.get_zip(f"/repos/{repo}/actions/artifacts/{a['id']}/zip"))) as z:
+                        return json.loads(z.read("factory-metrics.json"))
+                except (GitHubError, KeyError, ValueError, zipfile.BadZipFile):
+                    return None
+        return None
+
+    def runs_for(self, repo: str) -> None:
+        listed: dict[int, dict[str, Any]] = {}
+        for status in ("in_progress", "queued"):
+            for r in self.client.get(f"/repos/{repo}/actions/runs?status={status}&per_page=100")["workflow_runs"]:
+                listed[r["id"]] = r
+        if not self.low:
+            stop = None if self.since is None else self.since - MARGIN
+            for page in range(1, RUN_PAGES + 1):
+                rows = self.client.get(f"/repos/{repo}/actions/runs?status=completed&per_page=100&page={page}")["workflow_runs"]
+                for r in rows:
+                    if stop is None or (ts(r["updated_at"]) or self.now) >= stop:
+                        listed.setdefault(r["id"], r)
+                if len(rows) < 100 or (stop and (ts(rows[-1]["updated_at"]) or self.now) < stop):
+                    break
+        artifacts: dict[int, list[dict[str, Any]]] | None = None
+        for run in listed.values():
+            if not run["name"].startswith("factory"):
+                continue
+            for job in self.client.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+                parsed = parse_job(job["name"])
+                if parsed is None or job.get("conclusion") == "skipped":
+                    continue
+                kind, number = parsed
+                metrics = None
+                if job["status"] == "completed" and not self.low:
+                    if artifacts is None:
+                        artifacts = self._artifacts(repo)
+                    metrics = self._metrics(repo, artifacts.get(run["id"], []), kind, number)
+                self.runs.append(RunData(repo, run["id"], job["name"], kind, number, {
+                    "status": job["status"], "conclusion": job.get("conclusion") or "", "url": job["html_url"],
+                    "started_at": ts(job.get("started_at")), "finished_at": ts(job.get("completed_at")),
+                }, metrics))
+
+    def collect(self) -> None:
+        # /rate_limit is free; it tells us before any history work whether to hold back.
+        core = self.client.get("/rate_limit")["resources"]["core"]
+        self.client.remaining, self.client.limit = core["remaining"], core["limit"]
+        for repo in self.repos:
+            self.low = self.low or self.client.low_rate_limit
+            try:
+                self.issues(repo)
+                self.pulls(repo)
+                self.runs_for(repo)
+            except GitHubError:
+                pass  # the client counted it; what was fetched still lands, and the collection is not ok
+        self.low = self.low or self.client.low_rate_limit
+
+
+# -- writing
+
+def _run_fields(d: RunData, existing: Run | None) -> dict[str, Any]:
+    f = dict(d.fields)
+    m = d.metrics
+    if m is not None:
+        f["duration_s"] = (m["duration_ms"] / 1000) if m.get("duration_ms") is not None else None
+        f["turns"] = m.get("turns")
+        f["cost_usd"] = m.get("cost_estimate_usd")
+        f["tools"] = m.get("tools") or {}
+        f["skills"] = m.get("skills") or []
+        f["result"] = m.get("result") or "none (no FACTORY_RESULT line)"
+    elif d.fields["status"] == "completed" and not (existing and existing.duration_s is not None):
+        f["result"] = d.fields["conclusion"]
+        if d.fields["started_at"] and d.fields["finished_at"]:
+            f["duration_s"] = (d.fields["finished_at"] - d.fields["started_at"]).total_seconds()
+    return f
+
+
+def write(collector: Collector, started: datetime, duration: float) -> Collection:
+    client = collector.client
+    with transaction.atomic():
+        items: dict[tuple[str, int], WorkItem] = {}
+        for d in collector.items:
+            item, _ = WorkItem.objects.update_or_create(repo=d.repo, number=d.number, defaults={"kind": d.kind, **d.fields})
+            items[(d.repo, d.number)] = item
+            Event.objects.bulk_create([Event(work_item=item, **e) for e in d.events], ignore_conflicts=True)
+        for r in collector.runs:
+            linked = items.get((r.repo, r.number)) or WorkItem.objects.filter(repo=r.repo, number=r.number).first()
+            existing = Run.objects.filter(run_id=r.run_id, job=r.job).first()
+            Run.objects.update_or_create(run_id=r.run_id, job=r.job, defaults={
+                "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)})
+        collection = Collection.objects.create(
+            started_at=started, duration_s=duration, api_calls=client.api_calls, not_modified=client.not_modified,
+            errors=client.errors, repos=len(collector.repos) - 1, low_rate_limit=collector.low, ok=client.errors == 0)
+        Collection.objects.filter(started_at__lt=started - KEEP_COLLECTIONS).delete()
+        EtagCache.objects.all().delete()
+        EtagCache.objects.bulk_create([EtagCache(url=u, etag=e, body=b) for u, (e, b) in client.trimmed_cache().items()])
+    return collection
+
+
+def run_collection(client: Client, board: str, repos: list[str]) -> Collection:
+    """One collection: read the cache and the last success, fetch everything, then write once."""
+    t0 = time.monotonic()
+    started = timezone.now()
+    client.cache = {c.url: (c.etag, c.body) for c in EtagCache.objects.all()}
+    last = Collection.objects.filter(ok=True).order_by("-started_at").first()
+    known = {(w.repo, w.number) for w in WorkItem.objects.all()}
+    collector = Collector(client, board, repos, started, last.started_at if last else None, known)
+    collector.collect()
+    return write(collector, started, time.monotonic() - t0)

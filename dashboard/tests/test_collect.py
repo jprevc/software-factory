@@ -1,0 +1,294 @@
+import re
+from datetime import timedelta
+
+import pytest
+from django.test import Client as WebClient
+from django.utils import timezone
+
+from core.collect import origin_of, parse_job, run_collection
+from core.github import Client
+from core.models import Collection, EtagCache, Event, Run, WorkItem
+from tests.fakegithub import APP_REPO, BOARD, FakeGitHub, fixture
+
+pytestmark = pytest.mark.django_db
+
+
+def collect(fake: FakeGitHub) -> Collection:
+    return run_collection(Client(fake), BOARD, [APP_REPO, BOARD])
+
+
+@pytest.fixture
+def fake() -> FakeGitHub:
+    f = FakeGitHub()
+    f.software_factory()
+    return f
+
+
+# -- origin linking
+
+@pytest.mark.parametrize(("branch", "origin"), [
+    ("agent/28", (APP_REPO, 28)),
+    ("agent/incident-7", (BOARD, 7)),
+    ("agent/retro-8", (BOARD, 8)),
+    ("agent/report-9", (BOARD, 9)),
+    ("feature/x", None),
+    ("agent/incident-x", None),
+])
+def test_origin_of_each_branch_form(branch, origin):
+    assert origin_of(branch, APP_REPO, BOARD) == origin
+
+
+def test_an_agent_pr_is_linked_to_its_origin_issue(fake):
+    collect(fake)
+    pr = WorkItem.objects.get(repo=APP_REPO, number=47)
+    assert (pr.kind, pr.state, pr.origin_repo, pr.origin_number) == ("agent_pr", "merged", APP_REPO, 28)
+
+
+# -- job names
+
+def test_parse_job_for_every_recorded_factory_job():
+    names = [j["name"] for f in ("jobs_implement", "jobs_steward") for j in fixture(f)["jobs"]]
+    parsed = {n: parse_job(n) for n in names}
+    assert {n: p for n, p in parsed.items() if p} == {
+        "factory / implement / implement (28)": ("implement", 28),
+        "factory / steward / steward (44, conflict, agent/23)": ("steward", 44),
+    }
+
+
+@pytest.mark.parametrize(("name", "parsed"), [
+    ("triage (12)", ("triage", 12)),
+    ("factory / triage / triage (12)", ("triage", 12)),
+    ("factory / audit / audit (3)", ("audit", 3)),
+    ("factory / retro / retro (4)", ("retro", 4)),
+    ("steward (5, ci, agent/5)", ("steward", 5)),
+    ("factory / steward", None),
+    ("factory / steward / gate", None),
+    ("factory / implement / route", None),
+    ("factory / implement / explain", None),
+    ("factory / triage", None),
+])
+def test_parse_job(name, parsed):
+    assert parse_job(name) == parsed
+
+
+# -- runs
+
+def test_a_run_is_filled_in_from_its_artifact(fake):
+    collect(fake)
+    run = Run.objects.get(job="factory / implement / implement (28)")
+    assert (run.kind, run.result, run.turns, run.duration_s, run.tools) == ("implement", "pr", 9, 59.282, {"Bash": 8})
+    assert run.work_item == WorkItem.objects.get(repo=APP_REPO, number=28)
+    assert not run.is_stuck
+
+
+def test_a_steward_run_is_a_round_on_its_pr_and_a_broken_artifact_falls_back_to_the_conclusion(fake):
+    collect(fake)
+    run = Run.objects.get(kind="steward")
+    assert run.work_item is None  # PR 44 was not collected in this fixture world
+    assert run.result == "success"
+    assert not run.is_round
+
+
+def test_an_artifactless_cancelled_run_is_still_stuck(fake):
+    jobs = fixture("jobs_implement")
+    for j in jobs["jobs"]:
+        if j["name"].endswith("implement (28)"):
+            j.update(conclusion="cancelled")
+    fake.route(f"/repos/{APP_REPO}/actions/runs/48831315595/jobs", jobs)
+    fake.route(f"/repos/{APP_REPO}/actions/artifacts", {"artifacts": []})
+    collect(fake)
+    run = Run.objects.get(job="factory / implement / implement (28)")
+    assert run.result == "cancelled"
+    assert run.duration_s is not None
+    assert run.is_stuck
+
+
+def test_an_in_flight_run_is_recorded_and_not_stuck(fake):
+    jobs = fixture("jobs_implement")
+    for j in jobs["jobs"]:
+        if j["name"].endswith("implement (28)"):
+            j.update(status="in_progress", conclusion=None, completed_at=None)
+    fake.route(f"/repos/{APP_REPO}/actions/runs/48831315595/jobs", jobs)
+    fake.route(f"/repos/{APP_REPO}/actions/runs?status=in_progress", {"workflow_runs": fixture("runs")["workflow_runs"][:1]})
+    collect(fake)
+    run = Run.objects.get(job="factory / implement / implement (28)")
+    assert (run.status, run.result, run.is_stuck) == ("in_progress", "", False)
+
+
+def test_stuck_and_asked_you():
+    def run(result="", conclusion=""):
+        return Run(result=result, conclusion=conclusion)
+
+    assert run("stuck").is_stuck
+    assert run("none (no FACTORY_RESULT line)").is_stuck
+    for conclusion in ("failure", "timed_out", "cancelled"):
+        assert run("pr", conclusion).is_stuck
+    assert not run("pr", "success").is_stuck
+    assert not run("needs-info").is_stuck
+    for result in ("needs-info", "grill", "human", "large", "close"):
+        assert run(result).asked_you
+    assert not run("pr").asked_you
+    assert not run("stuck").asked_you
+
+
+# -- tracking and events
+
+def test_tracks_labelled_issues_and_stores_only_the_owners_and_factorys_comments(fake):
+    collect(fake)
+    assert set(WorkItem.objects.values_list("number", flat=True)) == {28, 29, 47}
+    assert WorkItem.objects.get(number=29).labels == ["ready-for-agent", "agent-working"]
+    comments = Event.objects.filter(work_item__number=28, kind="comment")
+    assert [c.detail for c in comments] == ["PR: https://github.com/jprevc/software-factory/pull/47"]  # no 🏭 lines
+    assert comments[0].url.startswith("https://github.com/")
+    kinds = list(Event.objects.filter(work_item__number=28).exclude(kind="comment").values_list("kind", flat=True))
+    assert sorted(kinds) == ["closed", "labeled", "labeled", "labeled", "unlabeled", "unlabeled", "unlabeled"]
+
+
+def test_an_issue_that_never_carried_a_factory_label_is_not_tracked(fake):
+    issues = fixture("issues")
+    issues.append({**issues[0], "number": 99, "labels": [{"name": "bug"}]})
+    fake.route(f"/repos/{APP_REPO}/issues?state=open&sort=updated&direction=desc", [i for i in issues if i["state"] == "open"])
+    fake.route(f"/repos/{APP_REPO}/issues?state=all&sort=updated&direction=desc", issues)
+    fake.route(f"/repos/{APP_REPO}/issues/99/events", [])
+    fake.route(f"/repos/{APP_REPO}/issues/99/comments", [])
+    collect(fake)
+    assert not WorkItem.objects.filter(number=99).exists()
+
+
+def test_an_issue_that_once_carried_a_factory_label_is_tracked(fake):
+    issues = fixture("issues")
+    issues.append({**issues[0], "number": 99, "state": "open", "labels": []})
+    fake.route(f"/repos/{APP_REPO}/issues?state=open&sort=updated&direction=desc", [i for i in issues if i["state"] == "open"])
+    fake.route(f"/repos/{APP_REPO}/issues?state=all&sort=updated&direction=desc", issues)
+    fake.route(f"/repos/{APP_REPO}/issues/99/events", fixture("events_28"))
+    fake.route(f"/repos/{APP_REPO}/issues/99/comments", [])
+    collect(fake)
+    assert WorkItem.objects.filter(number=99).exists()
+
+
+def test_board_issues_take_their_kind_from_their_label(fake):
+    issue = {**fixture("issues")[0], "number": 5, "labels": [{"name": "incident"}]}
+    fake.route(f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc", [issue])
+    fake.route(f"/repos/{BOARD}/issues?state=all&sort=updated&direction=desc", [issue])
+    fake.route(f"/repos/{BOARD}/issues/5/events", [])
+    fake.route(f"/repos/{BOARD}/issues/5/comments", [])
+    collect(fake)
+    assert WorkItem.objects.get(repo=BOARD, number=5).kind == "incident"
+
+
+def test_running_collect_twice_appends_no_duplicate_events(fake):
+    collect(fake)
+    first = Event.objects.count()
+    assert first > 0
+    collect(fake)  # nothing changed since: events are not even re-read
+    Collection.objects.all().delete()
+    collect(fake)  # a full re-read hits every source id again
+    assert Event.objects.count() == first
+    assert WorkItem.objects.count() == 3
+
+
+# -- CI state and conflict
+
+def test_ci_state_ci_started_at_and_conflict_are_overwritten(fake):
+    fake.open_pr(ci="pending", dirty=True)
+    collect(fake)
+    pr = WorkItem.objects.get(number=47)
+    assert (pr.state, pr.ci_state, pr.conflict) == ("open", "pending", True)
+    assert pr.ci_started_at is not None and pr.ci_started_at.isoformat().startswith("2026-12-11T17:02:03")  # not the factory jobs'
+
+    fake.open_pr(ci="green", dirty=False)
+    collect(fake)
+    pr.refresh_from_db()
+    assert (pr.ci_state, pr.conflict) == ("green", False)
+
+    fake.open_pr(ci="red")
+    collect(fake)
+    pr.refresh_from_db()
+    assert pr.ci_state == "red"
+
+
+def test_ci_ignores_factory_jobs(fake):
+    fake.open_pr(ci="green")
+    collect(fake)
+    # Every `factory / …` check is skipped or would be pending; only `check` counts.
+    assert WorkItem.objects.get(number=47).ci_state == "green"
+
+
+# -- the client
+
+def test_a_304_reuses_the_cached_body_and_counts_as_free(fake):
+    first = collect(fake)
+    assert first.not_modified == 0
+    assert EtagCache.objects.count() > 0
+    second = collect(fake)
+    assert second.not_modified > 0
+    assert second.api_calls < first.api_calls
+    assert second.errors == 0
+    assert WorkItem.objects.count() == 3
+
+
+def test_the_etag_cache_drops_urls_not_requested_in_the_run(fake):
+    EtagCache.objects.create(url="https://api.github.com/stale", etag='"x"', body="{}")
+    collect(fake)
+    assert not EtagCache.objects.filter(url="https://api.github.com/stale").exists()
+    assert EtagCache.objects.filter(url__contains="/pulls").exists()
+
+
+def test_artifact_download_does_not_send_the_token_to_blob_storage(fake):
+    run_collection(Client(fake, token="secret"), BOARD, [APP_REPO, BOARD])
+    assert fake.blob_headers
+    assert all("Authorization" not in h for h in fake.blob_headers)
+
+
+def test_a_failing_repo_is_counted_and_the_rest_still_lands(fake):
+    fake.statuses[f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc"] = 500
+    collection = collect(fake)
+    assert collection.errors == 1
+    assert not collection.ok
+    assert WorkItem.objects.filter(repo=APP_REPO).count() == 3
+
+
+# -- the rate-limit guard
+
+def test_the_rate_limit_guard_skips_the_history_work(fake):
+    fake.open_pr(ci="green")
+    fake.remaining, fake.limit = 900, 5000  # 18%
+    collection = collect(fake)
+    assert collection.low_rate_limit
+    assert [p for p in fake.calls if "status=completed" in p or "artifacts" in p or "state=all" in p or "/events" in p] == []
+    assert not Run.objects.exists()
+    assert WorkItem.objects.get(number=47).ci_state == "green"  # open PRs still refresh
+    assert WorkItem.objects.get(number=29).state == "open"  # so do open issues
+    assert not Event.objects.exists()
+
+
+def test_the_guard_still_records_in_flight_runs(fake):
+    jobs = fixture("jobs_implement")
+    for j in jobs["jobs"]:
+        if j["name"].endswith("implement (28)"):
+            j.update(status="queued", conclusion=None, started_at=None, completed_at=None)
+    fake.route(f"/repos/{APP_REPO}/actions/runs/48831315595/jobs", jobs)
+    fake.route(f"/repos/{APP_REPO}/actions/runs?status=queued", {"workflow_runs": fixture("runs")["workflow_runs"][:1]})
+    fake.remaining, fake.limit = 100, 5000
+    collect(fake)
+    assert Run.objects.get().status == "queued"
+
+
+def test_plenty_of_rate_limit_collects_the_history(fake):
+    fake.remaining = 1000  # 20%: not below it
+    assert not collect(fake).low_rate_limit
+    assert Run.objects.count() == 2
+
+
+# -- the placeholder page
+
+def test_the_placeholder_page_shows_how_long_ago_collection_ran(fake):
+    collection = collect(fake)
+    Collection.objects.filter(pk=collection.pk).update(started_at=timezone.now() - timedelta(seconds=42))
+    page = WebClient().get("/", HTTP_HOST="bosgame:8600").content.decode()
+    assert re.search(r"collected 4\d s ago", page)
+    assert "1 repo + board" in page
+
+
+def test_the_placeholder_page_without_a_collection(client):
+    assert "no data collected yet" in client.get("/", HTTP_HOST="bosgame:8600").content.decode()

@@ -1,0 +1,36 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/issues/28/comments?per_page=100",
+  "recorded": "2026-12-11",
+  "body": [
+    {
+      "id": 7627197993,
+      "html_url": "https://github.com/jprevc/software-factory/issues/28#issuecomment-7627197993",
+      "created_at": "2026-12-11T16:28:26Z",
+      "body": "🏭 Waiting on https://github.com/jprevc/software-factory/issues/27: the factory starts this once they are closed. <!-- factory-blocked -->",
+      "user": {
+        "login": "github-actions[bot]",
+        "type": "Bot"
+      }
+    },
+    {
+      "id": 7628042439,
+      "html_url": "https://github.com/jprevc/software-factory/issues/28#issuecomment-7628042439",
+      "created_at": "2026-12-11T17:00:41Z",
+      "body": "🏭 The factory picked this up: https://github.com/jprevc/software-factory/actions/runs/48831315595 <!-- factory-implement -->",
+      "user": {
+        "login": "github-actions[bot]",
+        "type": "Bot"
+      }
+    },
+    {
+      "id": 7628076810,
+      "html_url": "https://github.com/jprevc/software-factory/issues/28#issuecomment-7628076810",
+      "created_at": "2026-12-11T17:01:59Z",
+      "body": "PR: https://github.com/jprevc/software-factory/pull/47",
+      "user": {
+        "login": "jprevc-factory[bot]",
+        "type": "Bot"
+      }
+    }
+  ]
+}
