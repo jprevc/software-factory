@@ -51,3 +51,13 @@ Repos with Python code (a `pyproject.toml` or `*.py` files).
     **A data class's docstring describes the class:** it opens with what the class is and lists its fields, such as "One results page, as read by a page reader: its Items, reported count and blocked flag." An opener like "What a page reader makes of one page" is a finding.
 
 **Source:** https://github.com/jprevc/listing-watch-spiders/pull/29#discussion_r4875051487
+
+## Type hints are as specific as the code allows
+
+**Kind:** standard
+**Rule:** A type hint is never more generic than needed, and is more specific where the code allows.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Type hints are as specific as the code allows:** a parameter or return type names what the code accepts or returns, not a wider supertype. Prefer `list[Item]` to `list` or `Sequence[Item]` when only lists arrive, a `TypedDict` or dataclass to `dict[str, Any]`, a `Literal` or enum to `str` for a fixed set of values, and a concrete class to `object` or `Any`. A hint wider than the code needs is a finding.
+
+**Source:** https://github.com/jprevc/listing-watch-notificators/pull/5#issuecomment-7614000066
