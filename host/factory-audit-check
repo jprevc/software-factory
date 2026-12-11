@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""factory-audit-check: the shape of the audit's structured answer, and its Board embed.
+
+  factory-audit-check check BOARD_DIR
+      Checks BOARD_DIR/audit.json. Prints each problem and exits 1 if there is any.
+      `changed` must be empty exactly when the agent wrote no PR (BOARD_DIR/pr/software-factory/).
+  factory-audit-check embed BOARD_DIR [PR_URL]
+      Prints the hidden `<!-- factory-audit:v1 {...} -->` block: audit.json with `pr` set to
+      PR_URL on every `changed` item. `--` is escaped as `\\u002d\\u002d`, so JSON still parses it
+      and the value can't end the HTML comment early.
+  factory-audit-check extract TEXT_FILE
+      Prints the JSON of the block in a comment (what the dashboard will read).
+
+The metric keys are in config/report-metrics.json. Standard library only.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+METRICS = Path(__file__).resolve().parent.parent / "config" / "report-metrics.json"
+ITEMS = {  # list name -> (string fields, has metric/from/to)
+    "changed": (("what", "why"), True),
+    "unexplained": (("lead", "would_explain"), False),
+    "suggestions": (("what", "detail"), True),
+}
+BLOCK = re.compile(r"<!-- factory-audit:v1 (.*?) -->", re.S)
+
+
+def metric_keys():
+    return {m["key"] for m in json.loads(METRICS.read_text())["metrics"]}
+
+
+def is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def problems(audit, pr_opened):
+    if not isinstance(audit, dict):
+        return ["audit.json is not an object"]
+    out = []
+    keys = metric_keys()
+    if not isinstance(audit.get("summary"), str) or not audit["summary"].strip():
+        out.append("summary must be a non-empty string")
+    for extra in sorted(set(audit) - {"summary", *ITEMS}):
+        out.append(f"unknown key {extra}")
+    for name, (strings, with_metric) in ITEMS.items():
+        items = audit.get(name, [])
+        if not isinstance(items, list):
+            out.append(f"{name} must be a list")
+            continue
+        for i, item in enumerate(items):
+            at = f"{name}[{i}]"
+            if not isinstance(item, dict):
+                out.append(f"{at} is not an object")
+                continue
+            allowed = set(strings) | ({"metric", "from", "to"} if with_metric else set())
+            if "pr" in item:
+                out.append(f"{at} has pr: the factory sets it, not the agent")
+            for extra in sorted(set(item) - allowed - {"pr"}):
+                out.append(f"{at} has unknown key {extra}")
+            for f in strings:
+                if not isinstance(item.get(f), str) or not item[f].strip():
+                    out.append(f"{at}.{f} must be a non-empty string")
+            if with_metric:
+                if item.get("metric") not in keys:
+                    out.append(f"{at}.metric {item.get('metric')!r} is not in config/report-metrics.json")
+                for f in ("from", "to"):
+                    if not is_number(item.get(f)):
+                        out.append(f"{at}.{f} must be a number")
+    changed = audit.get("changed", [])
+    if isinstance(changed, list):
+        if pr_opened and not changed:
+            out.append("a PR was written but changed is empty")
+        if not pr_opened and changed:
+            out.append("changed has items but no PR was written")
+    return out
+
+
+def check(board):
+    board = Path(board)
+    try:
+        audit = json.loads((board / "audit.json").read_text())
+    except FileNotFoundError:
+        return ["audit.json is missing"]
+    except ValueError as e:
+        return [f"audit.json is not JSON: {e}"]
+    pr = board / "pr" / "software-factory"
+    return problems(audit, (pr / "title.txt").is_file() and (pr / "body.md").is_file())
+
+
+def embed(audit, pr_url=""):
+    audit = json.loads(json.dumps(audit))
+    for item in audit.get("changed", []):
+        if pr_url:
+            item["pr"] = pr_url
+    text = json.dumps(audit, ensure_ascii=False, separators=(",", ":")).replace("--", "\\u002d\\u002d")
+    return f"<!-- factory-audit:v1 {text} -->"
+
+
+def extract(comment):
+    m = BLOCK.search(comment)
+    return json.loads(m.group(1)) if m else None
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "check":
+        found = check(argv[2])
+        print("\n".join(found))
+        return 1 if found else 0
+    if len(argv) >= 3 and argv[1] == "embed":
+        audit = json.loads((Path(argv[2]) / "audit.json").read_text())
+        print(embed(audit, argv[3] if len(argv) > 3 else ""))
+        return 0
+    if len(argv) == 3 and argv[1] == "extract":
+        print(json.dumps(extract(Path(argv[2]).read_text())))
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

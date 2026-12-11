@@ -31,7 +31,15 @@ The factory repo is **public**. Its commits and PR quote only factory-run facts:
    - **Your sessions**: for the two or three heaviest suspects, one concrete suggestion each the owner can apply (a CLAUDE.md line, a setting, a habit such as `/compact` at a topic change, a quieter command), with the number it should move. These live outside this repo, so suggest; change nothing for them.
    - At most 25 lines.
 
-6. End with exactly one line: `FACTORY_RESULT: pr` when you committed, `FACTORY_RESULT: none` when not.
+6. **`audit.json`**, always, beside `comment.md` in `$FACTORY_BOARD`: the same answer as data, for the dashboard. A checker (`host/factory-audit-check`) runs before publishing; if it fails, the comment goes out without the data.
+   - `summary` (required): the first line of `comment.md`.
+   - `changed`: `[{what, why, metric, from, to}]`, one per change in your PR. Empty exactly when you wrote no PR.
+   - `unexplained`: `[{lead, would_explain}]`.
+   - `suggestions`: `[{what, detail, metric, from, to}]`, one per **Your sessions** suggestion.
+   - `metric` is a key in [`config/report-metrics.json`](../../config/report-metrics.json); `from` is the report's number and `to` the number you expect, both plain numbers in that metric's unit.
+   - Never write `pr`: the factory sets it to the PR it opens.
+
+7. End with exactly one line: `FACTORY_RESULT: pr` when you committed, `FACTORY_RESULT: none` when not.
 
 ## Tool economy
 

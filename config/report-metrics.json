@@ -1,0 +1,17 @@
+{
+  "metrics": [
+    {"key": "runs", "label": "Factory runs", "unit": "runs", "better": "none"},
+    {"key": "cost", "label": "Cost", "unit": "USD", "better": "lower"},
+    {"key": "merged", "label": "Merged PRs", "unit": "PRs", "better": "higher"},
+    {"key": "median_hours_to_merge", "label": "Median time to merge", "unit": "hours", "better": "lower"},
+    {"key": "incidents", "label": "Incidents", "unit": "incidents", "better": "lower"},
+    {"key": "impl_no_result", "label": "Implement runs without a result", "unit": "runs", "better": "lower"},
+    {"key": "sessions", "label": "Your sessions", "unit": "sessions", "better": "none"},
+    {"key": "input_tokens", "label": "Input tokens", "unit": "tokens", "better": "lower"},
+    {"key": "cache_share", "label": "Cache share of input", "unit": "ratio", "better": "higher"},
+    {"key": "big_results", "label": "Big tool results", "unit": "results", "better": "lower"},
+    {"key": "extra_reads", "label": "Repeated reads", "unit": "reads", "better": "lower"},
+    {"key": "tool_errors", "label": "Tool errors", "unit": "errors", "better": "lower"},
+    {"key": "compactions", "label": "Compactions", "unit": "compactions", "better": "lower"}
+  ]
+}

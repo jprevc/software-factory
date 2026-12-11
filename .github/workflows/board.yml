@@ -368,10 +368,14 @@ jobs:
           prompt: /software-factory:factory-audit ${{ github.event.issue.number }}
           budget-usd: ${{ inputs.audit-budget-usd }}
 
+      - uses: jprevc/software-factory/.github/actions/audit-check@main
+        if: always() && steps.agent.outcome != 'skipped'
+
       - uses: jprevc/software-factory/.github/actions/board-publish@main
         id: publish
         if: always() && steps.agent.outcome != 'skipped'
         with:
+          audit: "true"
           repos: ${{ steps.start.outputs.repos }}
           app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
