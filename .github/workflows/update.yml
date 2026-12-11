@@ -1,6 +1,7 @@
 # Keeps the factory's PRs up to date: after a push to the default branch, each open PR from an agent/
-# branch that is only behind it (no conflict) gets GitHub's "update branch", which merges the default
-# branch in. No agent runs. A PR with a conflict is the steward's (steward.yml).
+# branch that is behind it (no conflict) gets GitHub's "update branch", which merges the default
+# branch in, when the repo requires up-to-date branches or the push changed a workflow. No agent runs.
+# A PR with a conflict is the steward's (steward.yml).
 #
 # The update is pushed as the factory's GitHub App, because a push made with the workflow's own token
 # starts no CI, and a repo that requires branches to be up to date needs that CI on the merge.
@@ -59,10 +60,18 @@ jobs:
           echo "agent PRs: $(jq -c 'map({number, mergeStateStatus})' <<<"$prs")"
           # BEHIND: only behind, and the repo requires up-to-date branches. BLOCKED can hide being behind while
           # a required check runs, so ask how far behind it is. DIRTY (a conflict) is the steward's.
-          for n in $(jq -r '.[] | select(.mergeStateStatus == "BEHIND" or .mergeStateStatus == "BLOCKED") | .number' <<<"$prs"); do
+          # Any other PR (CLEAN) is updated only when the default branch changed a workflow since the branch
+          # left it: a review on the PR runs the PR's own copy of the workflows, and the Claude app issues
+          # no token to a run whose workflow file differs from the default branch's.
+          for n in $(jq -r '.[] | select(.mergeStateStatus != "DIRTY") | .number' <<<"$prs"); do
             head=$(jq -r --argjson n "$n" '.[] | select(.number == $n) | .headRefName' <<<"$prs")
+            state=$(jq -r --argjson n "$n" '.[] | select(.number == $n) | .mergeStateStatus' <<<"$prs")
             behind=$(gh api "repos/$GH_REPO/compare/$BASE...$head" -q .behind_by)
             [[ $behind -gt 0 ]] || { echo "#$n: up to date"; continue; }
+            if [[ $state != BEHIND && $state != BLOCKED ]] &&
+              ! grep -q '^\.github/workflows/' <<<"$(gh api "repos/$GH_REPO/compare/$head...$BASE" -q '.files[].filename')"; then
+              echo "#$n: behind, but no workflow changed and the repo doesn't require it"; continue
+            fi
             if out=$(gh api -X PUT "repos/$GH_REPO/pulls/$n/update-branch" -q .message 2>&1); then
               echo "#$n: $out"
             else
