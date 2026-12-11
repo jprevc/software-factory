@@ -1,0 +1,9 @@
+[Unit]
+Description=Factory dashboard: collect GitHub and host state into the database
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/git/software-factory/dashboard
+ExecStart=%h/.local/bin/uv run --no-sync python manage.py collect
+TimeoutStartSec=5min
