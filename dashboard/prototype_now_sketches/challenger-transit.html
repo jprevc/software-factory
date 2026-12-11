@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Midnight transit diagram</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--ground:#0b1230;--panel:#111a3f;--rule:#24305e;--ink:#f4f6fb;--muted:#9aa5c9;
+--issue:#1e5bff;--pr:#ffc20e;--incident:#e21d2d;--report:#22b14c;--you:#ffffff}
+*{box-sizing:border-box}
+html,body{margin:0;width:1440px;height:900px;overflow:hidden;background:var(--ground);color:var(--ink);font:15px/1.4 Barlow,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.cond{font-family:"Barlow Condensed",sans-serif;text-transform:uppercase;letter-spacing:.06em}
+nav{display:flex;align-items:center;gap:30px;height:56px;padding:0 36px;border-bottom:1px solid var(--rule)}
+nav b{font:600 20px "Barlow Condensed";letter-spacing:.08em;text-transform:uppercase;margin-right:10px}
+nav a{font:500 16px "Barlow Condensed";letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-decoration:none;height:56px;display:flex;align-items:center;border-bottom:3px solid transparent}
+nav a.on{color:var(--ink);border-color:var(--ink)}
+nav .n{margin-left:6px;background:var(--ink);color:var(--ground);border-radius:10px;padding:0 7px;font-size:13px}
+nav .at{margin-left:auto;color:var(--muted);font-size:13px}
+.map{padding:22px 36px 6px;background:var(--panel);border-bottom:1px solid var(--rule)}
+.map svg{display:block}
+.st{font:500 13px "Barlow Condensed";letter-spacing:.07em;text-transform:uppercase;fill:var(--muted)}
+.st.hot{fill:var(--ink)}
+.lbl{font:500 13px Barlow;fill:var(--ink)}
+.wrap{display:grid;grid-template-columns:1fr 420px}
+.col{padding:6px 36px}
+.side{padding:6px 32px;border-left:1px solid var(--rule)}
+h2{font:600 15px "Barlow Condensed";letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:20px 0 6px}
+table{width:100%;border-collapse:collapse}
+th{font:500 12px "Barlow Condensed";letter-spacing:.1em;text-transform:uppercase;color:var(--muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule)}
+td{padding:10px 8px;border-bottom:1px solid var(--rule);vertical-align:middle}
+td.r{text-align:right;color:var(--muted);white-space:nowrap}
+.bul{display:inline-block;width:14px;height:14px;border-radius:50%;border:3px solid var(--ground);box-shadow:0 0 0 2px currentColor;background:currentColor;vertical-align:-2px}
+.c-issue{color:var(--issue)}.c-pr{color:var(--pr)}.c-inc{color:var(--incident)}.c-rep{color:var(--report)}
+.ref{color:var(--muted);margin-right:8px}
+.status{font:600 13px "Barlow Condensed";letter-spacing:.08em;text-transform:uppercase;padding:2px 8px;border:1.5px solid var(--ink);border-radius:3px}
+.line{display:grid;grid-template-columns:12px 1fr auto;gap:12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--rule)}
+.line i{display:block;width:12px;height:28px;border-radius:6px}
+.line .g{color:#5fd47f;font:600 13px "Barlow Condensed";letter-spacing:.08em;text-transform:uppercase}
+.m{color:var(--muted);font-size:13px}
+</style></head><body>
+<nav><b>Software factory</b><a class="on" href="#">Now<span class="n">2</span></a><a href="#">Activity</a><a href="#">Metrics</a><a href="#">Report</a><span class="at">data from 11:22 · 4 repos + board</span></nav>
+<div class="map">
+<svg width="1368" height="190" viewBox="0 0 1368 190">
+<line x1="40" y1="96" x2="1330" y2="96" stroke="#3b4a86" stroke-width="10" stroke-linecap="round"/>
+<line x1="1190" y1="96" x2="1330" y2="96" stroke="#22b14c" stroke-width="10" stroke-linecap="round" opacity=".5"/>
+<g>
+<circle cx="40" cy="96" r="11" fill="#0b1230" stroke="#f4f6fb" stroke-width="3"/><text class="st hot" x="40" y="140" text-anchor="middle">Triage</text>
+<line x1="201" y1="84" x2="201" y2="108" stroke="#f4f6fb" stroke-width="3"/><text class="st" x="201" y="140" text-anchor="middle">Queued</text>
+<line x1="362" y1="84" x2="362" y2="108" stroke="#f4f6fb" stroke-width="3"/><text class="st" x="362" y="140" text-anchor="middle">Implementing</text>
+<line x1="524" y1="84" x2="524" y2="108" stroke="#f4f6fb" stroke-width="3"/><text class="st" x="524" y="140" text-anchor="middle">PR open</text>
+<line x1="685" y1="84" x2="685" y2="108" stroke="#f4f6fb" stroke-width="3"/><text class="st" x="685" y="140" text-anchor="middle">CI</text>
+<circle cx="846" cy="96" r="11" fill="#0b1230" stroke="#f4f6fb" stroke-width="3"/><text class="st hot" x="846" y="140" text-anchor="middle">Review</text>
+<line x1="1007" y1="84" x2="1007" y2="108" stroke="#f4f6fb" stroke-width="3"/><text class="st" x="1007" y="140" text-anchor="middle">Steward</text>
+<line x1="1168" y1="84" x2="1168" y2="108" stroke="#f4f6fb" stroke-width="3"/><text class="st" x="1168" y="140" text-anchor="middle">Merged</text>
+<circle cx="1330" cy="96" r="11" fill="#0b1230" stroke="#f4f6fb" stroke-width="3"/><text class="st hot" x="1330" y="140" text-anchor="middle">Deployed</text>
+</g>
+<circle cx="40" cy="56" r="8" fill="#1e5bff"/><text class="lbl" x="56" y="61">notificators#10 · waiting on you</text>
+<circle cx="846" cy="56" r="8" fill="#ffc20e"/><text class="lbl" x="862" y="61">listing-watch#35 · waiting on you</text>
+<g fill="#ffc20e"><circle cx="1290" cy="56" r="5"/><circle cx="1304" cy="56" r="5"/><circle cx="1318" cy="56" r="5"/><circle cx="1332" cy="56" r="5"/><circle cx="1346" cy="56" r="5"/></g>
+<text class="lbl" x="1346" y="34" text-anchor="end" fill="#9aa5c9">9 arrived today</text>
+<text class="st" x="40" y="178">0 trains moving · no runs, no queue, no CI</text>
+</svg></div>
+<div class="wrap"><div class="col">
+<h2>Waiting on you</h2>
+<table><thead><tr><th style="width:36px"></th><th>Work item</th><th>Status</th><th style="text-align:right">Since</th></tr></thead><tbody>
+<tr><td><span class="bul c-pr"></span></td><td><span class="ref">listing-watch#35</span>Prepare Core 5.0.0</td><td><span class="status">Review</span> <span class="m">2 steward rounds</span></td><td class="r">29 min</td></tr>
+<tr><td><span class="bul c-issue"></span></td><td><span class="ref">listing-watch-notificators#10</span>Prepare the 2.0.0 release for Core 5</td><td><span class="status">Questions</span> <span class="m">triage 10:53</span></td><td class="r">33 min</td></tr>
+</tbody></table>
+<h2>Arrived today</h2>
+<table><tbody>
+<tr><td style="width:36px"><span class="bul c-pr"></span></td><td><span class="ref">pursegraph#263</span>Transactions: float the bulk bar so ticking a row doesn't shift the page</td><td class="r">deployed 10:57</td></tr>
+<tr><td><span class="bul c-pr"></span></td><td><span class="ref">listing-watch-spiders#36</span>Add CODING_STANDARDS.md with the specific type hints standard</td><td class="r">merged 10:16</td></tr>
+<tr><td><span class="bul c-pr"></span></td><td><span class="ref">listing-watch#30</span>Add ruff, type-check the whole repo, add CODING_STANDARDS.md</td><td class="r">merged 10:14</td></tr>
+</tbody></table>
+</div>
+<aside class="side">
+<h2>Line status</h2>
+<div class="line"><i style="background:#f4f6fb"></i><span>factory-relay <span class="m">· ran 11:18</span></span><span class="g">Good service</span></div>
+<div class="line"><i style="background:#f4f6fb"></i><span>factory-autodeploy <span class="m">· ran 11:19</span></span><span class="g">Good service</span></div>
+<div class="line"><i style="background:#22b14c"></i><span>pursegraph <span class="m">· web, postgres</span></span><span class="g">Good service</span></div>
+<div class="line"><i style="background:#22b14c"></i><span>listing-watch</span><span class="g">Good service</span></div>
+<div class="line"><i style="background:#e21d2d"></i><span>Incidents <span class="m">· 1 this week</span></span><span class="g">None open</span></div>
+</aside></div>
+</body></html>

@@ -1,0 +1,118 @@
+<!doctype html><html lang="en" class="s-amber"><head><meta charset="utf-8"><title>(2) Software factory</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600&family=Overpass:wght@400;600;700&family=Saira+Semi+Condensed:wght@400;500;600&family=Archivo:wdth,wght@62..100,400;500;600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Display:wght@500;600;700&display=swap" rel="stylesheet"><style>
+:root{--f-body:Barlow,system-ui,sans-serif;--f-label:"Barlow Condensed",Barlow,sans-serif;--case:uppercase;--track-ls:.07em;--tw:10px;--kbr:10px;
+--ground:#0b1230;--panel:#101a40;--rule:#22305f;--ink:#f4f6fb;--muted:#a3aed2;--track:#34437e;
+--issue:#3d7bff;--pr:#22b14c;--incident:#e21d2d;--report:#ffc20e;--good:#5fd47f;--bad:#ff5a5a;--you:#ffffff;color-scheme:dark}
+:root.light{--ground:#f3f5fa;--panel:#ffffff;--rule:#d8deee;--ink:#0b1230;--muted:#4f5b86;--track:#b9c3e3;
+--issue:#1e5bff;--pr:#13893a;--incident:#c8102e;--report:#b98600;--good:#13893a;--bad:#c8102e;--you:#0b1230;color-scheme:light}
+@media (prefers-color-scheme:light){:root:not(.dark){--ground:#f3f5fa;--panel:#ffffff;--rule:#d8deee;--ink:#0b1230;--muted:#4f5b86;--track:#b9c3e3;
+--issue:#1e5bff;--pr:#13893a;--incident:#c8102e;--report:#b98600;--good:#13893a;--bad:#c8102e;--you:#0b1230;color-scheme:light}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:15px/1.45 var(--f-body);font-variant-numeric:tabular-nums}
+::selection{background:var(--issue);color:#fff}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:3px}
+a:focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:2px}
+.num{font-variant-numeric:tabular-nums}
+.m{color:var(--muted);font-size:13px}
+h1,h2,.tabs a,.mark,.sl,.plat,.st,.sn,th,.you,.kb{font-family:var(--f-label);text-transform:var(--case);letter-spacing:var(--track-ls)}
+h2{font-size:15px;font-weight:600;color:var(--muted);margin:22px 0 8px}
+.tabs{display:flex;align-items:center;gap:28px;height:54px;padding:0 36px;border-bottom:1px solid var(--rule)}
+.mark{display:flex;align-items:center;gap:10px;font-weight:600;font-size:19px;margin-right:14px}
+.mark svg{width:22px;height:22px;fill:none;stroke:var(--ink);stroke-width:2.5}
+.tabs a{font-size:16px;font-weight:500;color:var(--muted);height:54px;display:flex;align-items:center;border-bottom:3px solid transparent}
+.tabs a.on{color:var(--ink);border-color:var(--ink)}.tabs a:hover{color:var(--ink);text-decoration:none}
+.tabs .n{margin-left:7px;background:var(--you);color:var(--ground);border-radius:10px;padding:0 7px;font-size:13px;line-height:18px}
+.tabs .at{margin-left:auto;color:var(--muted);font-size:13px}
+.kb{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px 0 4px;border-radius:var(--kbr);font-size:12px;font-weight:600;color:#fff;vertical-align:1px;white-space:nowrap}
+.kb svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6}.kb svg .f{fill:currentColor}
+.k-issue{background:var(--issue)}.k-pr{background:var(--pr)}.k-incident{background:var(--incident)}.k-report{background:var(--report);color:#1a1300}
+.ref{color:var(--muted);margin:0 8px 0 10px;white-space:nowrap}.dep .ref{margin-left:0}.ti{color:var(--ink)}
+.sim{font-size:11px;color:var(--muted);border:1px dashed var(--muted);border-radius:3px;padding:0 4px;margin-left:6px}
+.you{display:inline-block;background:var(--you);color:var(--ground);font-weight:600;font-size:12px;padding:0 6px;border-radius:3px;margin-right:8px}
+.live{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:7px;vertical-align:1px;animation:pulse 1.6s ease-out infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 70%,transparent)}100%{box-shadow:0 0 0 7px transparent}}
+@media (prefers-reduced-motion:reduce){.live,.tr.run{animation:none}}
+.empty{color:var(--muted);margin:6px 0 4px}
+.grid{display:grid;grid-template-columns:1fr 400px;gap:0 40px;padding:0 36px}
+aside{border-left:1px solid var(--rule);padding-left:28px}
+.lst{list-style:none;margin:0;padding:0}
+.ls{display:grid;grid-template-columns:10px 1fr auto;gap:12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--rule)}
+.ln{display:block;width:10px;height:26px;border-radius:5px;background:var(--ink)}
+.ln-app{background:var(--pr)}.ln-incident{background:var(--incident)}.ln-report{background:var(--report)}
+.st{font-weight:600;font-size:13px}.ok{color:var(--good)}.bad{color:var(--bad)}
+/* departures tables */
+table.dep{width:100%;border-collapse:collapse}
+.dep th{font-size:12px;font-weight:500;color:var(--muted);text-align:left;padding:6px 10px;border-bottom:1px solid var(--rule)}
+.dep td{padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:middle}
+.dep td:first-child,.dep th:first-child{padding-left:0;width:96px}
+.dep .why{color:var(--muted);font-size:14px}.r{text-align:right;white-space:nowrap}
+.plat{font-size:13px;font-weight:600;border:1.5px solid var(--ink);border-radius:3px;padding:1px 7px;white-space:nowrap}
+.dep.big td{padding:14px 10px;font-size:17px}.dep.big .ti{font-weight:500}.dep.big .why{font-size:15px}
+/* map */
+.map{display:block;max-width:100%;height:auto}
+.trk{stroke:var(--track);stroke-width:var(--tw);stroke-linecap:round}.trk.done{stroke:var(--pr);opacity:.55}
+.tick{stroke:var(--ink);stroke-width:3}.stop{fill:var(--ground);stroke:var(--ink);stroke-width:3}
+.xfer{fill:var(--ground);stroke:var(--you);stroke-width:5}
+.sn{font:500 13px var(--f-label);letter-spacing:var(--track-ls);text-transform:var(--case);fill:var(--muted)}.sn.hot{fill:var(--ink);font-weight:600}
+.tl{font:500 13px var(--f-body);fill:var(--ink)}.tl.y{font-weight:600}
+.tr.k-issue{fill:var(--issue)}.tr.k-pr{fill:var(--pr)}.tr.k-incident{fill:var(--incident)}.tr.k-report{fill:var(--report)}
+.tr.y{stroke:var(--you);stroke-width:2.5}
+.tr.run{animation:blink 1.2s ease-in-out infinite alternate}@keyframes blink{to{opacity:.35}}
+.mapband{background:var(--panel);border-bottom:1px solid var(--rule);padding:14px 36px 6px}
+/* A: vertical line */
+.va .census{margin:0;padding:18px 36px;font:500 22px var(--f-body);border-bottom:1px solid var(--rule);display:flex;align-items:baseline;gap:16px}
+.va .census b{font-weight:600}.va .sep{width:6px;height:6px;border-radius:50%;background:var(--track);align-self:center}
+.line{padding:14px 0 30px}
+.stn{display:grid;grid-template-columns:40px 130px 1fr;align-items:start;min-height:30px}
+.rail{position:relative;align-self:stretch}
+.rail::before{content:"";position:absolute;left:15px;top:0;bottom:0;width:10px;background:var(--track)}
+.stn:first-child .rail::before{top:12px}.stn:last-child .rail::before{bottom:auto;height:12px}
+.stn.done .rail::before{background:color-mix(in srgb,var(--pr) 55%,var(--ground))}
+.dot{position:absolute;left:9px;top:6px;width:22px;height:4px;margin-top:6px;background:var(--ink)}
+.stn.has .dot{left:11px;top:3px;width:18px;height:18px;margin:0;border-radius:50%;background:var(--ground);border:3px solid var(--ink)}
+.stn.xfer .dot{left:8px;top:0;width:24px;height:24px;border:5px solid var(--you)}
+.sl{font-size:14px;font-weight:600;color:var(--muted);padding-top:3px}.stn.has .sl{color:var(--ink)}
+.cnt{margin-left:8px;color:var(--muted)}
+.its{padding-bottom:10px}
+.it{display:grid;grid-template-columns:auto auto 1fr auto;column-gap:0;align-items:baseline;padding:3px 0}
+.it .why{grid-column:2/4;margin-left:10px;color:var(--muted);font-size:13px;padding-bottom:4px}
+.it .age{grid-row:1;grid-column:4;color:var(--muted);font-size:13px;padding-left:16px}
+.it.y .ti{font-weight:600}
+.stn.done .ti{color:var(--muted)}
+.more{color:var(--muted);font-size:13px;padding:2px 0 0 4px}
+/* C: departures first */
+.vc .board{padding:8px 36px 18px;border-bottom:1px solid var(--rule)}
+.vc .bh{display:flex;align-items:baseline;gap:16px}
+.vc h1{font-size:30px;font-weight:600;margin:16px 0 6px}
+.vc .spine{background:var(--panel);border-bottom:1px solid var(--rule);padding:8px 36px 0}
+.cgrid{display:grid;grid-template-columns:1fr 460px;gap:40px;padding:0 36px}
+.ticker{display:flex;flex-wrap:wrap;gap:8px 18px;padding:6px 0 10px}
+.tk{display:inline-flex;align-items:center;gap:8px;font-size:14px}.tk .ln{width:8px;height:18px}
+.tk b{font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase}
+
+/* ---- styles (?style=) ---- */
+:root.s-graphite{--f-body:Overpass,system-ui,sans-serif;--f-label:Overpass,sans-serif;--track-ls:.04em;--tw:12px;--kbr:3px;
+--ground:#111214;--panel:#191a1e;--rule:#2a2c33;--ink:#f2f2f0;--muted:#a0a2aa;--track:#3b3e47;
+--issue:#4c8dff;--pr:#2fbf71;--incident:#ff4d4f;--report:#ffb020;--good:#2fbf71;--bad:#ff4d4f;--you:#ffffff;color-scheme:dark}
+:root.s-graphite .trk{stroke-linecap:butt}:root.s-graphite .stop,:root.s-graphite .xfer{fill:var(--ink)}
+:root.s-amber{--f-body:"Saira Semi Condensed",system-ui,sans-serif;--f-label:"Saira Semi Condensed",sans-serif;--track-ls:.05em;--tw:6px;--kbr:2px;
+--ground:#0d0b08;--panel:#15120c;--rule:#2d261a;--ink:#ffcd6b;--muted:#b0915c;--track:#4a3c24;
+--issue:#7fb0ff;--pr:#8be09a;--incident:#ff6a4d;--report:#f3ead6;--good:#8be09a;--bad:#ff6a4d;--you:#ffffff;color-scheme:dark}
+:root.s-amber .tabs .n{color:#0d0b08}:root.s-amber .kb{background:transparent;border:1.5px solid currentColor}
+:root.s-amber .k-issue{color:var(--issue)}:root.s-amber .k-pr{color:var(--pr)}:root.s-amber .k-incident{color:var(--incident)}:root.s-amber .k-report{color:var(--report)}
+:root.s-porcelain{--f-body:Archivo,system-ui,sans-serif;--f-label:"Archivo",sans-serif;--case:none;--track-ls:0;--tw:14px;--kbr:3px;
+--ground:#f6f6f2;--panel:#ffffff;--rule:#dcdcd4;--ink:#141414;--muted:#5c5c57;--track:#cfcfc8;
+--issue:#0019a8;--pr:#00782a;--incident:#dc241f;--report:#ffd300;--good:#00782a;--bad:#dc241f;--you:#141414;color-scheme:light}
+:root.s-porcelain h1,:root.s-porcelain h2,:root.s-porcelain .tabs a,:root.s-porcelain .mark,:root.s-porcelain th,:root.s-porcelain .sn{font-stretch:75%;font-weight:600}
+:root.s-porcelain .k-report{color:#141414}:root.s-porcelain .mapband{background:#ffffff}
+:root.s-verdigris{--f-body:"Red Hat Text",system-ui,sans-serif;--f-label:"Red Hat Display",sans-serif;--case:none;--track-ls:.01em;--tw:8px;--kbr:10px;
+--ground:#0e1a19;--panel:#132422;--rule:#23403c;--ink:#e9efe6;--muted:#97aea6;--track:#2e4d48;
+--issue:#78b6ff;--pr:#8fd694;--incident:#ff7a6b;--report:#f2c66d;--good:#8fd694;--bad:#ff7a6b;--you:#fff6e0;color-scheme:dark}
+:root.s-verdigris .kb{color:#0e1a19}:root.s-verdigris .tabs a.on{border-color:var(--you)}
+/* prototype switcher */
+.proto{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:#fff;color:#111;
+font:13px/1 system-ui,sans-serif;padding:6px;border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.45);z-index:9}
+.proto a{padding:7px 11px;border-radius:999px;color:#111}.proto a:hover{background:#eee;text-decoration:none}.proto b{padding:0 8px}
+.proto .on{background:#111;color:#fff}.proto span{color:#777;padding:0 2px 0 8px}
+</style></head><body><nav class="tabs"><span class="mark"><svg viewBox="0 0 22 22"><path d="M2 11h18"/><circle cx="11" cy="11" r="4.5"/></svg>Software factory</span><a class="on" href="#">Now<span class="n">2</span></a><a href="#">Activity</a><a href="#">Metrics</a><a href="#">Report</a><span class="at">data from 11:40 · 4 repos + board</span></nav><main class="vb"><div class="mapband"><svg class="map" viewBox="0 0 1360 300" width="1360" height="300" role="img" aria-label="Pipeline"><line class="trk" x1="40" y1="130" x2="1320" y2="130"/><line class="trk done" x1="1160.0" y1="130" x2="1320" y2="130"/><circle class="xfer" cx="40.0" cy="130" r="11"/><text class="sn hot" x="40.0" y="166" text-anchor="start">Triage · 2</text><circle class="tr k-issue" cx="40.0" cy="100" r="7"/><text class="tl y" x="54.0" y="104" text-anchor="start">listing-watch-notificators#10 · you</text><circle class="tr k-incident run" cx="40.0" cy="70" r="7"/><text class="tl" x="54.0" y="74" text-anchor="start">factory-board#7</text><circle class="stop" cx="200.0" cy="130" r="8"/><text class="sn hot" x="200.0" y="166" text-anchor="middle">Queued · 1</text><circle class="tr k-issue" cx="200.0" cy="196" r="7"/><text class="tl" x="214.0" y="200" text-anchor="start">listing-watch#41</text><circle class="stop" cx="360.0" cy="130" r="8"/><text class="sn hot" x="360.0" y="166" text-anchor="middle">Implementing · 1</text><circle class="tr k-issue run" cx="360.0" cy="100" r="7"/><text class="tl" x="374.0" y="104" text-anchor="start">pursegraph#270</text><line class="tick" x1="520.0" y1="118" x2="520.0" y2="142"/><text class="sn" x="520.0" y="166" text-anchor="middle">PR open</text><circle class="stop" cx="680.0" cy="130" r="8"/><text class="sn hot" x="680.0" y="166" text-anchor="middle">CI · 1</text><circle class="tr k-pr run" cx="680.0" cy="100" r="7"/><text class="tl" x="694.0" y="104" text-anchor="start">listing-watch-spiders#40</text><circle class="xfer" cx="840.0" cy="130" r="11"/><text class="sn hot" x="840.0" y="166" text-anchor="middle">Review · 1</text><circle class="tr k-pr" cx="840.0" cy="196" r="7"/><text class="tl y" x="854.0" y="200" text-anchor="start">listing-watch#35 · you</text><circle class="stop" cx="1000.0" cy="130" r="8"/><text class="sn hot" x="1000.0" y="166" text-anchor="middle">Steward · 1</text><circle class="tr k-pr" cx="1000.0" cy="100" r="7"/><text class="tl" x="1014.0" y="104" text-anchor="start">pursegraph#268</text><circle class="stop" cx="1160.0" cy="130" r="8"/><text class="sn hot" x="1160.0" y="166" text-anchor="middle">Merged · 1</text><circle class="tr k-pr" cx="1127.5" cy="104" r="5"/><circle class="stop" cx="1320.0" cy="130" r="8"/><text class="sn hot" x="1320.0" y="166" text-anchor="end">Deployed · 14</text><circle class="tr k-pr" cx="1320.0" cy="104" r="5"/><circle class="tr k-pr" cx="1307.0" cy="104" r="5"/><circle class="tr k-pr" cx="1294.0" cy="104" r="5"/><circle class="tr k-pr" cx="1281.0" cy="104" r="5"/><circle class="tr k-pr" cx="1268.0" cy="104" r="5"/><circle class="tr k-pr" cx="1255.0" cy="104" r="5"/><circle class="tr k-pr" cx="1320.0" cy="91" r="5"/><circle class="tr k-pr" cx="1307.0" cy="91" r="5"/><circle class="tr k-pr" cx="1294.0" cy="91" r="5"/><circle class="tr k-pr" cx="1281.0" cy="91" r="5"/><circle class="tr k-pr" cx="1268.0" cy="91" r="5"/><circle class="tr k-pr" cx="1255.0" cy="91" r="5"/><text class="sn" x="40" y="294">3 running · 15 arrived today</text></svg></div><div class="grid">
+<div><h2>Waiting on you</h2><table class="dep"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Why</th><th class="r">Waiting</th></tr></thead><tbody><tr><td><span class="kb k-issue" title="Issue"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.4" class="f"/></svg>Issue</span></td><td><a class="ref" href="https://github.com/jprevc/listing-watch-notificators/issues/10">listing-watch-notificators#10</a><span class="ti">Prepare the 2.0.0 release for Core 5: version, dependency, changelog</span></td><td><span class="plat">Triage</span></td><td class="why">Has questions for you</td><td class="r num">50 min</td></tr><tr><td><span class="kb k-pr" title="Agent PR"><svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="12.5" r="1.8"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a2 2 0 0 0-2-2H7"/></svg>PR</span></td><td><a class="ref" href="https://github.com/jprevc/listing-watch/pull/35">listing-watch#35</a><span class="ti">Prepare Core 5.0.0</span></td><td><span class="plat">Review</span></td><td class="why">Ready for your review</td><td class="r num">47 min</td></tr></tbody></table><h2>In flight</h2><table class="dep"><tbody><tr><td><span class="kb k-incident" title="Incident"><svg viewBox="0 0 16 16"><path d="M8 1.8 14.2 8 8 14.2 1.8 8z"/><path d="M8 5.2v3.6M8 10.8v.4"/></svg>Incident</span></td><td><a class="ref" href="#">factory-board#7</a><span class="ti">pursegraph-web-1 restarted 3 times</span> <span class="sim">simulated</span></td><td><span class="plat">Triage</span></td><td class="why"><span class=live></span>Triaging</td><td class="r num">3 min</td></tr><tr><td><span class="kb k-issue" title="Issue"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.4" class="f"/></svg>Issue</span></td><td><a class="ref" href="#">listing-watch#41</a><span class="ti">Show the last spider run per query</span> <span class="sim">simulated</span></td><td><span class="plat">Queued</span></td><td class="why">Queued</td><td class="r num">12 min</td></tr><tr><td><span class="kb k-issue" title="Issue"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.4" class="f"/></svg>Issue</span></td><td><a class="ref" href="#">pursegraph#270</a><span class="ti">Budgets: carry unspent amounts into next month</span> <span class="sim">simulated</span></td><td><span class="plat">Implementing</span></td><td class="why"><span class=live></span>Implementing · run 4 min</td><td class="r num">6 min</td></tr><tr><td><span class="kb k-pr" title="Agent PR"><svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="12.5" r="1.8"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a2 2 0 0 0-2-2H7"/></svg>PR</span></td><td><a class="ref" href="#">listing-watch-spiders#40</a><span class="ti">Retry the feed fetch on 503</span> <span class="sim">simulated</span></td><td><span class="plat">CI</span></td><td class="why"><span class=live></span>CI running</td><td class="r num">18 min</td></tr><tr><td><span class="kb k-pr" title="Agent PR"><svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="12.5" r="1.8"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a2 2 0 0 0-2-2H7"/></svg>PR</span></td><td><a class="ref" href="#">pursegraph#268</a><span class="ti">Accounts: sort by last activity</span> <span class="sim">simulated</span></td><td><span class="plat">Steward</span></td><td class="why">CI red, steward on it</td><td class="r num">55 min</td></tr></tbody></table></div>
+<aside><h2>Line status</h2><ul class="lst"><li class="ls"><i class="ln ln-host"></i><span class="nm">factory-relay <span class="m">ran 11:40</span></span><span class="st ok">Good service</span></li><li class="ls"><i class="ln ln-host"></i><span class="nm">factory-autodeploy <span class="m">last run unknown</span></span><span class="st ok">Good service</span></li><li class="ls"><i class="ln ln-app"></i><span class="nm">listing-watch <span class="m">deployed 10:36 · d75c40e</span></span><span class="st ok">Good service</span></li><li class="ls"><i class="ln ln-app"></i><span class="nm">pursegraph <span class="m">deployed 10:57 · 6b671f0</span></span><span class="st ok">Good service</span></li><li class="ls"><i class="ln ln-incident"></i><span class="nm">Incidents <span class="m">1 this week</span></span><span class="st ok">None open</span></li><li class="ls"><i class="ln ln-report"></i><span class="nm"><span class="kb k-report" title="Report"><svg viewBox="0 0 16 16"><path d="M3.5 1.8h6l3 3v9.4h-9z"/><path d="M6 12V9.5M8 12V7.5M10 12v-1.5"/></svg></span> <a href="https://github.com/jprevc/factory-board/issues/2">Week of 3 Dec</a></span><span class="m num">8 runs · 5 merged · $1.40</span></li></ul></aside></div></main></body></html>

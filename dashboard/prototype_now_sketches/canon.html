@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Category standard</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--ink:#e6edf3;--muted:#8d96a0;--blue:#2f81f7;--green:#3fb950;--amber:#d29922;--red:#f85149;--violet:#a371f7}
+*{box-sizing:border-box}
+html,body{margin:0;width:1440px;height:900px;overflow:hidden;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:8px;height:60px;padding:0 32px;border-bottom:1px solid var(--line);background:var(--panel)}
+header b{margin-right:24px;font-size:15px}
+header a{color:var(--muted);text-decoration:none;padding:6px 12px;border-radius:6px}
+header a.on{color:var(--ink);background:#21262d}
+header .c{background:var(--blue);color:#fff;border-radius:10px;padding:0 6px;font-size:12px;margin-left:4px}
+header .at{margin-left:auto;color:var(--muted);font-size:12px}
+.chips{display:flex;gap:8px;padding:16px 32px;border-bottom:1px solid var(--line)}
+.chip{border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:12px;display:flex;align-items:center;gap:6px}
+.chip::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--green)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:20px 32px}
+section{border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+h2{font-size:14px;margin:0;padding:12px 16px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+h2 .n{background:#30363d;border-radius:10px;padding:0 8px;font-size:12px;color:var(--muted)}
+ul{list-style:none;margin:0;padding:0}
+li{padding:12px 16px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:auto 1fr;gap:4px 10px}
+li:last-child{border-bottom:0}
+.pill{font-size:12px;border-radius:999px;padding:0 8px;border:1px solid}
+.p-you{color:var(--blue);border-color:var(--blue)}.p-done{color:var(--violet);border-color:var(--violet)}
+.ref{color:var(--muted)}
+.meta{grid-column:2;color:var(--muted);font-size:12px}
+.empty{padding:28px 16px;color:var(--muted);text-align:center}
+</style></head><body>
+<header><b>Software factory</b><a class="on" href="#">Now<span class="c">2</span></a><a href="#">Activity</a><a href="#">Metrics</a><a href="#">Report</a><span class="at">Updated 2 min ago · 4 repos + board</span></header>
+<div class="chips"><span class="chip">relay ok</span><span class="chip">autodeploy ok</span><span class="chip">pursegraph-web-1</span><span class="chip">pursegraph-postgres-1</span><span class="chip">listing-watch</span><span class="chip">pursegraph HTTP up</span><span class="chip">listing-watch HTTP up</span></div>
+<div class="grid">
+<section><h2>Waiting on you <span class="n">2</span></h2><ul>
+<li><span class="pill p-you">Ready for review</span><span><span class="ref">listing-watch#35</span> Prepare Core 5.0.0</span><span class="meta">opened 29 min ago · 2 steward rounds</span></li>
+<li><span class="pill p-you">Has questions</span><span><span class="ref">listing-watch-notificators#10</span> Prepare the 2.0.0 release for Core 5: version, dependency, changelog</span><span class="meta">issue · opened 33 min ago</span></li>
+</ul></section>
+<section><h2>In flight <span class="n">0</span></h2><p class="empty">Idle. No runs, no queued tickets, no PRs in CI.</p></section>
+<section><h2>Merged today <span class="n">9</span></h2><ul>
+<li><span class="pill p-done">Deployed</span><span><span class="ref">pursegraph#263</span> Transactions: float the bulk bar so ticking a row doesn't shift the page</span><span class="meta">merged 10:52 · deployed 10:57</span></li>
+<li><span class="pill p-done">Merged</span><span><span class="ref">listing-watch-spiders#36</span> Add CODING_STANDARDS.md with the specific type hints standard</span><span class="meta">merged 10:16</span></li>
+<li><span class="pill p-done">Merged</span><span><span class="ref">listing-watch#30</span> Add ruff, type-check the whole repo, add CODING_STANDARDS.md</span><span class="meta">merged 10:14 · 8 steward rounds</span></li>
+</ul></section>
+<section><h2>Incidents <span class="n">0</span></h2><p class="empty">No open incidents. 1 this week.</p></section>
+</div>
+</body></html>
