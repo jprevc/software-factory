@@ -178,10 +178,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      # The marker counts automatic rounds in the gate.
+      # The owner's comment or review gets 👀; its inline comments get it too, since GitHub has no reaction
+      # on a review itself. CI and conflict rounds, and a review with only a body, get a comment instead,
+      # whose marker counts automatic rounds in the gate.
       - name: Claim the round
         run: |
-          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward is on it (${TRIGGER%%:*}): $RUN_URL <!-- factory-steward -->"
+          eyes() { gh api -X POST "$1" -f content=eyes --silent; }
+          reacted=false
+          case $TRIGGER in
+            comment:*) eyes "repos/$GITHUB_REPOSITORY/issues/comments/${TRIGGER#comment:}/reactions" && reacted=true ;;
+            review:*)
+              for id in $(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/${TRIGGER#review:}/comments" --jq '.[].id'); do
+                eyes "repos/$GITHUB_REPOSITORY/pulls/comments/$id/reactions" && reacted=true
+              done ;;
+          esac
+          $reacted || gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward is on it (${TRIGGER%%:*}): $RUN_URL <!-- factory-steward -->"
 
       - uses: actions/checkout@v4
         with:
