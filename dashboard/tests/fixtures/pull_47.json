@@ -1,0 +1,8 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/pulls/47",
+  "recorded": "2026-12-11",
+  "body": {
+    "number": 47,
+    "mergeable_state": "unknown"
+  }
+}

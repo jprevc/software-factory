@@ -1,0 +1,99 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/issues/28/events?per_page=100",
+  "recorded": "2026-12-11",
+  "body": [
+    {
+      "id": 39043354943,
+      "event": "blocked_by_added",
+      "created_at": "2026-12-11T16:27:17Z",
+      "actor": {
+        "login": "jprevc"
+      },
+      "label": null
+    },
+    {
+      "id": 39043398104,
+      "event": "blocking_added",
+      "created_at": "2026-12-11T16:27:42Z",
+      "actor": {
+        "login": "jprevc"
+      },
+      "label": null
+    },
+    {
+      "id": 39043458887,
+      "event": "labeled",
+      "created_at": "2026-12-11T16:28:18Z",
+      "actor": {
+        "login": "jprevc"
+      },
+      "label": {
+        "name": "ready-for-agent"
+      }
+    },
+    {
+      "id": 39046742682,
+      "event": "unlabeled",
+      "created_at": "2026-12-11T17:00:11Z",
+      "actor": {
+        "login": "jprevc-factory[bot]"
+      },
+      "label": {
+        "name": "ready-for-agent"
+      }
+    },
+    {
+      "id": 39046745292,
+      "event": "labeled",
+      "created_at": "2026-12-11T17:00:13Z",
+      "actor": {
+        "login": "jprevc-factory[bot]"
+      },
+      "label": {
+        "name": "ready-for-agent"
+      }
+    },
+    {
+      "id": 39046790720,
+      "event": "labeled",
+      "created_at": "2026-12-11T17:00:40Z",
+      "actor": {
+        "login": "github-actions[bot]"
+      },
+      "label": {
+        "name": "agent-working"
+      }
+    },
+    {
+      "id": 39046935106,
+      "event": "unlabeled",
+      "created_at": "2026-12-11T17:02:06Z",
+      "actor": {
+        "login": "github-actions[bot]"
+      },
+      "label": {
+        "name": "ready-for-agent"
+      }
+    },
+    {
+      "id": 39046935152,
+      "event": "unlabeled",
+      "created_at": "2026-12-11T17:02:06Z",
+      "actor": {
+        "login": "github-actions[bot]"
+      },
+      "label": {
+        "name": "agent-working"
+      }
+    },
+    {
+      "id": 39053039114,
+      "event": "closed",
+      "created_at": "2026-12-11T18:04:11Z",
+      "actor": {
+        "login": "jprevc"
+      },
+      "label": null
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/commits/d68a56fda46295823f496088048c9cd6db7c632c/check-runs",
+  "recorded": "2026-12-11",
+  "body": {
+    "check_runs": [
+      {
+        "name": "factory / implement-after-triage",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-11T18:04:22Z"
+      },
+      {
+        "name": "factory / update",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-11T18:04:21Z"
+      },
+      {
+        "name": "factory / triage",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-11T18:04:21Z"
+      },
+      {
+        "name": "factory / implement",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-11T18:04:14Z"
+      },
+      {
+        "name": "factory / steward",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-11T18:04:14Z"
+      },
+      {
+        "name": "factory / unblocked",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-11T18:04:13Z"
+      },
+      {
+        "name": "check",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-11T17:02:03Z"
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "endpoint": "/rate_limit",
+  "recorded": "2026-12-11",
+  "body": {
+    "resources": {
+      "core": {
+        "limit": 5850,
+        "used": 5,
+        "remaining": 5845,
+        "reset": 1797016861
+      }
+    }
+  }
+}

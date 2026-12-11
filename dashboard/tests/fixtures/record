@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Records GitHub responses from public repos only, trimmed to the fields core/collect.py reads.
+# Each fixture holds its endpoint and recording date. Run it from this directory with `gh` logged in.
+set -euo pipefail
+REPO=jprevc/software-factory
+DATE=$(date -u +%F)
+rec() {  # rec <file> <endpoint> <jq filter for the body>
+  gh api "$2" | jq --arg e "/$2" --arg d "$DATE" "{endpoint: \$e, recorded: \$d, body: ($3)}" > "$1.json"
+}
+LABELS='[.labels[] | {name}]'
+rec rate_limit rate_limit '{resources: {core: .resources.core}}'
+rec issues "repos/$REPO/issues?state=all&per_page=100" "[.[] | select(.number == 28 or .number == 29) | {number, title, html_url, state, labels: $LABELS, created_at, updated_at, closed_at}]"
+rec pulls "repos/$REPO/pulls?state=closed&per_page=100" "[.[] | select(.number == 47) | {number, title, html_url, state, labels: $LABELS, created_at, updated_at, closed_at, merged_at, head: {ref: .head.ref, sha: .head.sha}}]"
+rec pull_47 "repos/$REPO/pulls/47" '{number, mergeable_state}'
+SHA=$(jq -r '.body[0].head.sha' pulls.json)
+rec check_runs "repos/$REPO/commits/$SHA/check-runs" '{check_runs: [.check_runs[] | {name, status, conclusion, started_at}]}'
+rec events_28 "repos/$REPO/issues/28/events?per_page=100" '[.[] | {id, event, created_at, actor: {login: .actor.login}, label: (if .label then {name: .label.name} else null end)}]'
+rec comments_28 "repos/$REPO/issues/28/comments?per_page=100" '[.[] | {id, html_url, created_at, body: (.body | split("\n")[0]), user: {login: .user.login, type: .user.type}}]'
+rec runs "repos/$REPO/actions/runs?status=completed&per_page=100" '{workflow_runs: [.workflow_runs[] | select(.id == 48831315595 or .id == 48826634640) | {id, name, updated_at, head_branch, pull_requests: [.pull_requests[] | {number}]}]}'
+rec jobs_implement "repos/$REPO/actions/runs/48831315595/jobs?per_page=100" '{jobs: [.jobs[] | {name, status, conclusion, html_url, started_at, completed_at}]}'
+rec jobs_steward "repos/$REPO/actions/runs/48826634640/jobs?per_page=100" '{jobs: [.jobs[] | {name, status, conclusion, html_url, started_at, completed_at}]}'
+rec artifacts "repos/$REPO/actions/artifacts?per_page=100" '{artifacts: [.artifacts[] | select(.workflow_run.id == 48831315595 or .workflow_run.id == 48826634640) | {id, name, expired, workflow_run: {id: .workflow_run.id}}]}'
+# An artifact's zip holds factory-metrics.json; keep the numbers the code reads.
+ID=$(jq -r '.body.artifacts[] | select(.name == "factory-metrics-implement-28").id' artifacts.json)
+gh api "repos/$REPO/actions/artifacts/$ID/zip" > /tmp/factory-metrics.zip
+unzip -p /tmp/factory-metrics.zip factory-metrics.json |
+  jq --arg e "/repos/$REPO/actions/artifacts/$ID/zip (factory-metrics.json)" --arg d "$DATE" \
+    '{endpoint: $e, recorded: $d, body: {result, turns, duration_ms, cost_estimate_usd, tools, skills}}' > metrics_implement.json

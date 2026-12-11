@@ -1,0 +1,80 @@
+{
+  "endpoint": "/repos/jprevc/software-factory/actions/runs/48826634640/jobs?per_page=100",
+  "recorded": "2026-12-11",
+  "body": {
+    "jobs": [
+      {
+        "name": "factory / steward / gate",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129509034",
+        "started_at": "2026-12-11T16:35:19Z",
+        "completed_at": "2026-12-11T16:35:22Z"
+      },
+      {
+        "name": "factory / triage",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129511718",
+        "started_at": "2026-12-11T16:35:18Z",
+        "completed_at": "2026-12-11T16:35:17Z"
+      },
+      {
+        "name": "factory / update",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129512916",
+        "started_at": "2026-12-11T16:35:18Z",
+        "completed_at": "2026-12-11T16:35:17Z"
+      },
+      {
+        "name": "factory / implement-unblocked",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129513025",
+        "started_at": "2026-12-11T16:35:18Z",
+        "completed_at": "2026-12-11T16:35:17Z"
+      },
+      {
+        "name": "factory / implement-after-triage",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129513802",
+        "started_at": "2026-12-11T16:35:18Z",
+        "completed_at": "2026-12-11T16:35:17Z"
+      },
+      {
+        "name": "factory / steward / steward (44, conflict, agent/23)",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129572953",
+        "started_at": "2026-12-11T16:35:26Z",
+        "completed_at": "2026-12-11T16:36:45Z"
+      },
+      {
+        "name": "factory / unblocked",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129597095",
+        "started_at": "2026-12-11T16:35:25Z",
+        "completed_at": "2026-12-11T16:35:17Z"
+      },
+      {
+        "name": "factory / implement",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150129606290",
+        "started_at": "2026-12-11T16:35:26Z",
+        "completed_at": "2026-12-11T16:35:17Z"
+      },
+      {
+        "name": "factory / steward / explain",
+        "status": "completed",
+        "conclusion": "skipped",
+        "html_url": "https://github.com/jprevc/software-factory/actions/runs/48826634640/job/150130496628",
+        "started_at": "2026-12-11T16:36:45Z",
+        "completed_at": "2026-12-11T16:36:45Z"
+      }
+    ]
+  }
+}
