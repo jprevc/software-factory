@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# deploy-factory-dashboard: update the Django dashboard on bosgame.
+# Installed by hand into ~/.local/bin and never run from the checkout, so a deploy can't replace the
+# script that is running. Autodeploy runs it through an apps.json entry; it is also the manual path.
+#
+#   deploy-factory-dashboard
+#
+# Nothing under dashboard/ changed: fast-forward the checkout and stop.
+# Otherwise: sync the venv, stop the collect timer, back up the database, migrate, collectstatic,
+# restart, and health-check for 90 s. On failure, roll back (sha, venv, database) and exit non-zero.
+set -euo pipefail
+
+CHECKOUT=${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}
+BRANCH=${FACTORY_BRANCH:-main}
+UV=$HOME/.local/bin/uv
+DB=${FACTORY_DASHBOARD_DB:-$HOME/.local/state/factory-dashboard/db.sqlite3}
+HEALTH=http://localhost:8600/healthz
+SERVICE=factory-dashboard.service
+TIMER=factory-dashboard-collect.timer
+
+git -C "$CHECKOUT" fetch -q origin "$BRANCH"
+prev=$(git -C "$CHECKOUT" rev-parse HEAD)
+git -C "$CHECKOUT" merge -q --ff-only "origin/$BRANCH"
+new=$(git -C "$CHECKOUT" rev-parse HEAD)
+
+# --- No-change path: nothing the dashboard runs has moved. ---
+if git -C "$CHECKOUT" diff --quiet "$prev" "$new" -- dashboard/; then
+  echo "deploy-factory-dashboard: nothing under dashboard/ changed ($new); not restarting"
+  exit 0
+fi
+
+# --- Full path ---
+dash() { (cd "$CHECKOUT/dashboard" && "$@"); }
+backup=$DB.pre-deploy
+
+healthy() {
+  local deadline=$((SECONDS + 90))
+  while ((SECONDS < deadline)); do
+    curl -fsS -o /dev/null --max-time 5 "$HEALTH" && return 0
+    sleep 3
+  done
+  return 1
+}
+
+rollback() {
+  echo "deploy-factory-dashboard: failed; rolling back to ${prev:0:7}" >&2
+  systemctl --user stop "$SERVICE" || true
+  git -C "$CHECKOUT" reset -q --hard "$prev"
+  dash "$UV" sync --locked --no-dev || true
+  [[ -f $backup ]] && cp "$backup" "$DB"
+  systemctl --user restart "$SERVICE" || true
+}
+
+# The timer always comes back, whatever happened.
+trap 'systemctl --user start "$TIMER" || true' EXIT
+
+dash "$UV" sync --locked --no-dev
+systemctl --user stop "$TIMER"
+mkdir -p "$(dirname "$DB")"
+if [[ -f $DB ]]; then
+  rm -f "$backup"
+  sqlite3 "$DB" ".backup '$backup'"
+fi
+
+if dash "$UV" run --no-sync python manage.py migrate --noinput &&
+   dash "$UV" run --no-sync python manage.py collectstatic --noinput &&
+   systemctl --user restart "$SERVICE" &&
+   healthy; then
+  echo "deploy-factory-dashboard: deployed ${new:0:7}"
+else
+  rollback
+  healthy || echo "deploy-factory-dashboard: still unhealthy after rollback" >&2
+  exit 1
+fi

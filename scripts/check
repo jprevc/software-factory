@@ -30,6 +30,28 @@ for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); d
   bash -n "$f"
 done
 
+echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
+bad=0
+for f in host/systemd/*.service; do
+  while read -r line; do
+    cmd=${line#*=}; cmd=${cmd#[-@+!:]}
+    [[ $cmd == /* || $cmd == %h/* ]] || { echo "$f: ExecStart is not absolute: $line"; bad=1; }
+  done < <(grep '^ExecStart=' "$f")
+done
+if command -v systemd-analyze >/dev/null; then
+  # The binaries live on bosgame, not here: only "not executable" complaints are expected.
+  out=$(systemd-analyze verify --user host/systemd/*.service host/systemd/*.timer 2>&1 | grep -v 'is not executable' || true)
+  [ -z "$out" ] || { echo "$out"; bad=1; }
+fi
+[ "$bad" = 0 ]
+
+echo "== shellcheck: deploy-factory-dashboard"
+if command -v shellcheck >/dev/null; then
+  shellcheck host/deploy-factory-dashboard
+else
+  echo "shellcheck not installed: skipped here"
+fi
+
 echo "== json and yaml parse"
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
 import glob, json, sys, yaml

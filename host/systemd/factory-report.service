@@ -1,6 +1,7 @@
 [Unit]
 Description=Factory report: the week's factory runs and Claude Code sessions, as a report issue on the board
-After=network-online.target
+After=network-online.target factory-dashboard.service
+Wants=factory-dashboard.service
 
 [Service]
 Type=oneshot
