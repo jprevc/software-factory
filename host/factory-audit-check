@@ -32,7 +32,7 @@ def metric_keys():
 
 
 def is_number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, int | float) and not isinstance(v, bool)
 
 
 def problems(audit, pr_opened):
