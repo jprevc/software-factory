@@ -41,9 +41,20 @@ jobs:
     outputs:
       work: ${{ steps.gate.outputs.work }}
     steps:
+      # For a conflict after a push: claude-code-action refuses push events, so the gate posts a comment as the
+      # factory's app, and that comment's issue_comment event starts the round.
+      - name: Factory app token
+        id: app
+        if: github.event_name == 'push'
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
           MAX_AUTO: ${{ inputs.max-auto-rounds }}
@@ -95,6 +106,14 @@ jobs:
               add "$pr" "review:$id" "$branch" ;;
             issue_comment)
               [[ $(jq -r '.issue.pull_request.url // ""' "$ev") ]] || skip "comment on an issue"
+              # The push branch below hands a conflict over with a marked comment from the factory's app.
+              if [[ $(jq -r .comment.user.login "$ev") == "$OWNER-factory[bot]" ]] \
+                && jq -e '.comment.body | contains("<!-- factory-conflict -->")' "$ev" >/dev/null; then
+                pr=$(jq .issue.number "$ev")
+                read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+                add "$pr" conflict "$branch"
+                finish
+              fi
               [[ $(jq -r .comment.user.login "$ev") == "$OWNER" ]] || skip "comment not by the owner"
               pr=$(jq .issue.number "$ev")
               read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
@@ -120,8 +139,15 @@ jobs:
                 jq -e 'any(.mergeable == "UNKNOWN")' <<<"$prs" >/dev/null || break
                 sleep 10
               done
+              # claude-code-action refuses push events: hand each conflict to an issue_comment round instead.
               while read -r pr branch; do
-                auto_ok "$pr" && add "$pr" conflict "$branch"
+                auto_ok "$pr" || continue
+                if [[ -n $APP_TOKEN ]]; then
+                  GH_TOKEN=$APP_TOKEN gh pr comment "$pr" --body "🏭 This PR now conflicts with \`$DEFAULT_BRANCH\`, so the steward will merge it in. <!-- factory-conflict -->"
+                else
+                  gh pr edit "$pr" --add-label ready-for-human
+                  gh pr comment "$pr" --body "🏭 This PR conflicts with \`$DEFAULT_BRANCH\`. Without the factory app's secrets (\`factory-token\`) the steward can't start on a push, so it's yours: a comment hands it back."
+                fi
               done < <(jq -r '.[] | select(.mergeable == "CONFLICTING") | "\(.number) \(.headRefName)"' <<<"$prs") ;;
             *) skip "event $GITHUB_EVENT_NAME" ;;
           esac
