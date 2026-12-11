@@ -38,7 +38,6 @@ REPORT_STATE = Path.home() / ".local/state/factory-report"
 WINDOW = timedelta(days=30)
 TIMELINE = timedelta(days=14)
 API = "https://api.github.com"
-STEWARD_MARK = "<!-- factory-steward -->"
 HUMAN_LABELS = ("ready-for-human", "needs-info", "needs-grilling")
 QUEUE_LABELS = ("ready-for-agent", "agent-working", "needs-triage")
 START_LABELS = ("needs-triage", "ready-for-agent")
@@ -142,8 +141,42 @@ def ci_state(gh, repo, sha):
     return "red"
 
 
-def collect_prs(gh, repo, owner, since):
+STEWARD_JOB = re.compile(r"steward \((\d+), ")
+
+
+def collect_steward_rounds(gh, repo, url_since):
+    """PR number -> start times of its steward rounds: every steward job in the factory's runs, however the
+    round began (a CI or conflict round posts a marked comment, one the owner started gets only 👀).
+    A finished run's rounds are cached, so each run's jobs are read once."""
+    rounds = {}
+    day = url_since.strftime("%Y-%m-%d")
+    for page in range(1, 11):
+        runs = gh.get(f"/repos/{repo}/actions/runs?created=>={day}&per_page=100&page={page}")["workflow_runs"]
+        for run in runs:
+            if run["name"] != "factory" or run["event"] not in ("issue_comment", "pull_request_review", "workflow_run", "push"):
+                continue
+            cached = CACHE_DIR / f"rounds-{run['id']}.json"
+            if cached.exists():
+                found = json.loads(cached.read_text())
+            else:
+                found = []
+                for job in gh.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+                    m = STEWARD_JOB.search(job["name"])
+                    if m and job["conclusion"] != "skipped":
+                        found.append([int(m.group(1)), job["started_at"]])
+                if run["status"] == "completed":
+                    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    cached.write_text(json.dumps(found))
+            for pr, started in found:
+                rounds.setdefault(pr, []).append(started)
+        if len(runs) < 100:
+            break
+    return rounds
+
+
+def collect_prs(gh, repo, owner, since, url_since):
     out = []
+    rounds = collect_steward_rounds(gh, repo, url_since)
     for p in gh.get(f"/repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=60"):
         if not p["head"]["ref"].startswith("agent/"):
             continue
@@ -156,10 +189,9 @@ def collect_prs(gh, repo, owner, since):
             "merged": p["merged_at"], "state": p["state"],
             "labels": [l["name"] for l in p["labels"]],
         }
-        comments = gh.get(f"/repos/{repo}/issues/{p['number']}/comments?per_page=100")
-        pr["steward_rounds"] = sum(STEWARD_MARK in (c["body"] or "") for c in comments)
-        steward = [c for c in comments if STEWARD_MARK in (c["body"] or "")]
-        pr["last_steward"] = steward[-1]["created_at"] if steward else None
+        mine = sorted(rounds.get(p["number"], []))
+        pr["steward_rounds"] = len(mine)
+        pr["last_steward"] = mine[-1] if mine else None
         if p["state"] == "open":
             pr["ci"] = ci_state(gh, repo, p["head"]["sha"])
             detail = gh.get(f"/repos/{repo}/pulls/{p['number']}")
@@ -343,7 +375,7 @@ def collect():
     factory_repo = cfg.get("factory_repo", f"{owner}/software-factory")
     data["report"] = attempt("weekly report", lambda: collect_report(gh)) if board else None
     for repo in repos + [r for r in [factory_repo] if r not in repos]:
-        data["prs"] += attempt(f"{repo} PRs", lambda: collect_prs(gh, repo, owner, since))
+        data["prs"] += attempt(f"{repo} PRs", lambda: collect_prs(gh, repo, owner, since, url_since))
         data["issues"] += attempt(f"{repo} issues", lambda: collect_issues(gh, repo, since))
         data["running"] += attempt(f"{repo} runs", lambda: collect_running(gh, repo))
         data["metrics"] += attempt(f"{repo} metrics", lambda: collect_metrics(gh, repo, since))
