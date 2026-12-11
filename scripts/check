@@ -43,6 +43,51 @@ for s in plugin["skills"]:
 sys.exit(bad and 1)
 PY
 
+echo "== factory-audit-check: good and bad fixtures, and the embed round trip"
+python3 -I - <<'PY'
+import importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("fac", "host/factory-audit-check")
+spec = importlib.util.spec_from_loader("fac", loader)
+fac = importlib.util.module_from_spec(spec)
+loader.exec_module(fac)
+
+def item(**kw):
+    return {"what": "w", "why": "y", "metric": "cost", "from": 1.5, "to": 1, **kw}
+
+good = {"summary": "s", "changed": [item()], "unexplained": [{"lead": "l", "would_explain": "e"}],
+        "suggestions": [{"what": "w", "detail": "d", "metric": "compactions", "from": 3, "to": 1}]}
+cases = [  # name, audit, PR written, expected problem fragment (None: good)
+    ("good with a PR", good, True, None),
+    ("good, nothing changed", {"summary": "s"}, False, None),
+    ("unknown metric", {**good, "changed": [item(metric="nope")]}, True, "not in config"),
+    ("non-numeric from", {**good, "changed": [item(**{"from": "1"})]}, True, "from must be a number"),
+    ("boolean to", {**good, "changed": [item(to=True)]}, True, "to must be a number"),
+    ("pr written by the agent", {**good, "changed": [item(pr="https://x")]}, True, "the factory sets it"),
+    ("changed without a PR", good, False, "no PR was written"),
+    ("PR without changed", {"summary": "s"}, True, "changed is empty"),
+    ("missing summary", {"changed": []}, False, "summary"),
+]
+bad = 0
+for name, audit, pr, want in cases:
+    found = fac.problems(audit, pr)
+    ok = (not found) if want is None else any(want in f for f in found)
+    if not ok:
+        print(f"fixture {name!r}: got {found}"); bad += 1
+if len(fac.metric_keys()) != 13:
+    print("config/report-metrics.json should list 13 metrics"); bad += 1
+
+tricky = {**good, "summary": "a -- b --> c", "changed": [item(what="--", why="<!-- x -->")]}
+pr_url = "https://github.com/o/software-factory/pull/1"
+block = fac.embed(tricky, pr_url)
+if "--" in block[len("<!-- "):-len(" -->")]:
+    print("embed left -- inside the comment"); bad += 1
+want = json.loads(json.dumps(tricky))
+want["changed"][0]["pr"] = pr_url
+if fac.extract("prose\n\n" + block + "\nPR: x") != want:
+    print("embed does not round-trip"); bad += 1
+sys.exit(bad and 1)
+PY
+
 echo "== permissions: no called job asks for more than its caller grants"
 # GitHub refuses such a run at startup, for every event, with no comment anywhere (pursegraph #262).
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
