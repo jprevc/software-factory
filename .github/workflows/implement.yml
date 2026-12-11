@@ -10,6 +10,7 @@
 # The app repo provides:
 #   - secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`);
 #   - the Claude GitHub App installed, so the PR it opens starts the repo's CI;
+#   - optionally secrets FACTORY_APP_ID/FACTORY_APP_KEY: the agent then pushes as the factory's app, which may change workflows;
 #   - optionally .github/factory-setup.sh: whatever the repo's checks need (a database, uv sync, ...).
 name: factory-implement
 
@@ -30,6 +31,11 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      # The factory's GitHub App, whose token the agent pushes with (.github/actions/factory-app-token).
+      FACTORY_APP_ID:
+        required: false
+      FACTORY_APP_KEY:
+        required: false
 
 jobs:
   # Starts implement on ready-for-agent, or on the owner's answer to the questions implement asked.
@@ -129,11 +135,20 @@ jobs:
       - name: Repo setup
         run: if [[ -x .github/factory-setup.sh ]]; then .github/factory-setup.sh; fi
 
+      - name: Factory app token
+        id: app
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+
       - name: factory-implement
         id: claude
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Empty without the app: the Claude GitHub App's token.
+          github_token: ${{ steps.app.outputs.token }}
           prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
           # Loop 3's issues are filed and labelled by the factory's GitHub App, and after triage its run is the app's event;
           # the route lets only its issues and the owner's through.

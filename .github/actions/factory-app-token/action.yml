@@ -1,0 +1,30 @@
+# A token of the factory's GitHub App (<owner>-factory) for an agent run, so the agent's pushes start CI
+# and may change .github/workflows/ (the app has the Workflows permission; the Claude GitHub App has not).
+# Empty without the FACTORY_APP_ID/FACTORY_APP_KEY secrets (`factory-token`) or when GitHub refuses one:
+# claude-code-action then falls back to the Claude GitHub App's token, as before.
+name: factory app token
+description: A token of the factory's GitHub App, or empty.
+inputs:
+  app-id:
+    default: ""
+  app-key:
+    default: ""
+outputs:
+  token:
+    value: ${{ steps.app.outputs.token }}
+runs:
+  using: composite
+  steps:
+    - id: app
+      if: inputs.app-id != '' && inputs.app-key != ''
+      continue-on-error: true
+      uses: actions/create-github-app-token@v2
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-key }}
+    - shell: bash
+      env:
+        TOKEN: ${{ steps.app.outputs.token }}
+      run: |
+        [[ -n $TOKEN ]] && echo "pushing as the factory's GitHub App" \
+          || echo "::warning::no factory app token, so the agent pushes as the Claude GitHub App and can't change workflow files"

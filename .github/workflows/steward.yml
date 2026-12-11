@@ -23,6 +23,11 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      # The factory's GitHub App, whose token the agent pushes with (.github/actions/factory-app-token).
+      FACTORY_APP_ID:
+        required: false
+      FACTORY_APP_KEY:
+        required: false
 
 jobs:
   # Decides which PRs need a round, without a checkout or an agent. Most events end here.
@@ -165,14 +170,22 @@ jobs:
       - name: Repo setup
         run: if [[ -x .github/factory-setup.sh ]]; then .github/factory-setup.sh; fi
 
-      # No github_token input: the Claude GitHub App's token pushes, so the push starts CI.
+      - name: Factory app token
+        id: app
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+
+      # The factory app's token pushes, or without it the Claude GitHub App's: either push starts CI.
       - name: factory-steward
         id: claude
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # A red CI run after the steward's own push is credited to the app.
-          allowed_bots: claude
+          github_token: ${{ steps.app.outputs.token }}
+          # A red CI run after the steward's own push is credited to the app that pushed.
+          allowed_bots: ${{ format('claude,{0}-factory', github.repository_owner) }}
           # The action denies running the checkout's code (uv, docker, npm, the tests) on a PR whose author
           # it can't confirm has write access, and the Claude app is such an author. The gate only lets
           # through agent/* branches of this repo, never a fork's, so the code is the factory's own.

@@ -8,8 +8,8 @@
 #   your reviews until you merge.
 # (Loop 2's incidents live on the private factory board, not here.)
 # Needs: secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) and the Claude GitHub App
-# installed on this repo. Optional: FACTORY_APP_ID and FACTORY_APP_KEY, so the factory keeps its PRs
-# up to date with the default branch. `factory-token` sets all three. Repo-specific setup for the checks: .github/factory-setup.sh.
+# installed on this repo. Optional: FACTORY_APP_ID and FACTORY_APP_KEY, so the agents push as the factory's
+# app (and may change workflows) and the factory keeps its PRs up to date with the default branch. `factory-token` sets all three. Repo-specific setup for the checks: .github/factory-setup.sh.
 name: factory
 
 on:
