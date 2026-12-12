@@ -36,3 +36,22 @@ main{padding:0 var(--gutter)}
 .pulse{animation:pulse 1.6s ease-out infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 70%,transparent)}100%{box-shadow:0 0 0 7px transparent}}
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
+
+/* Now tab: two tables left, Line status right (400px). */
+.now{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:var(--gutter);align-items:start}
+.board{width:100%;border-collapse:collapse}
+.board th{font:600 13px/1 var(--f-label);text-transform:uppercase;letter-spacing:.07em;color:var(--muted);text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid var(--rule)}
+.board td{padding:8px 10px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+.board .title{color:var(--muted)}
+.board .stage{font-family:var(--f-label);text-transform:uppercase;letter-spacing:.07em}
+.board .age{white-space:nowrap;color:var(--muted)}
+.plate{display:inline-block;border:1.5px solid var(--ink);border-radius:3px;padding:0 6px;font:600 13px/18px var(--f-label);text-transform:uppercase;letter-spacing:.07em;white-space:nowrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:7px}
+.flag{border:1px solid var(--ink);border-radius:3px;padding:0 5px;font-size:12px;margin-left:6px}
+.line-status ul{list-style:none;margin:0;padding:0}
+.line{display:grid;grid-template-columns:6px 1fr auto;gap:12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--rule)}
+.line .bar{align-self:stretch;border-radius:3px;background:var(--good)}
+.line-part .bar{background:var(--ink)}.line-down .bar{background:var(--bad)}
+.line .state{font:600 14px/1 var(--f-label);text-transform:uppercase;letter-spacing:.07em}
+.stale{margin:10px 0;color:var(--ink);border-left:3px solid var(--bad);padding-left:10px;font-size:13px}
+@media (max-width:1100px){.now{grid-template-columns:1fr}}

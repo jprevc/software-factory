@@ -20,7 +20,7 @@ def test_each_tab_renders_in_the_shell(path):
     for tab in ("Now", "Activity", "Metrics", "Report"):
         assert f"{tab}" in body
     assert 'aria-current="page"' in body
-    assert "Nothing to show yet" in body
+    assert "Nothing to show yet" in body or path == "/"
 
 
 def test_title_carries_the_waiting_count():

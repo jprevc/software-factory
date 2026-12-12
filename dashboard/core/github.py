@@ -57,6 +57,7 @@ class Client:
     api_calls: int = 0
     not_modified: int = 0
     errors: int = 0
+    last_error: str = ""
     remaining: int | None = None
     limit: int | None = None
     requested: set[str] = field(default_factory=set)
@@ -95,7 +96,8 @@ class Client:
         self.api_calls += 1
         if status != 200:
             self.errors += 1
-            raise GitHubError(f"GET {url}: HTTP {status}")
+            self.last_error = f"GET {url}: HTTP {status}"
+            raise GitHubError(self.last_error)
         text = body.decode()
         if "etag" in resp_headers:
             self.cache[url] = (resp_headers["etag"], text)
@@ -117,7 +119,8 @@ class Client:
             return None
         if status != 200:
             self.errors += 1
-            raise GitHubError(f"GET {url}: HTTP {status}")
+            self.last_error = f"GET {url}: HTTP {status}"
+            raise GitHubError(self.last_error)
         return body
 
     def trimmed_cache(self) -> dict[str, tuple[str, str]]:
