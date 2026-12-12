@@ -1,10 +1,10 @@
 <section class="panel">
   <h2>{{ chart.title }}</h2>
   <p class="headline">{{ chart.headline }}</p>
-  <p class="legend">{% for name, shape, color in chart.legend %}<span><svg viewBox="0 0 12 12" aria-hidden="true">{% if shape == "ring" %}<circle cx="6" cy="6" r="4" style="fill:none;stroke:{{ color }};stroke-width:1.8"/>{% elif shape == "dot" %}<circle cx="6" cy="6" r="4.5" style="fill:{{ color }}"/>{% else %}<rect width="12" height="12" rx="2" style="fill:{{ color }}"/>{% endif %}</svg>{{ name }}</span>{% endfor %}</p>
+  <p class="legend">{% for name, shape, color in chart.legend %}<span><svg viewBox="0 0 12 12" aria-hidden="true">{% if shape == "ring" %}<circle cx="6" cy="6" r="4" style="fill:none;stroke:{{ color }};stroke-width:1.8"/>{% elif shape == "diamond" %}<path d="M6,0.5 11.5,6 6,11.5 0.5,6Z" style="fill:{{ color }}"/>{% elif shape == "dot" %}<circle cx="6" cy="6" r="4.5" style="fill:{{ color }}"/>{% else %}<rect width="12" height="12" rx="2" style="fill:{{ color }}"/>{% endif %}</svg>{{ name }}</span>{% endfor %}</p>
   <svg class="ch" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.aria }}">
     {% include "core/chart/grid.html" %}
-    {% include "core/chart/columns.html" %}
+    {% if chart.kind == "scatter" %}{% include "core/chart/dots.html" %}{% else %}{% include "core/chart/columns.html" %}{% endif %}
     {% include "core/chart/axis.html" %}
   </svg>
   <details class="tbl"><summary>Table</summary>

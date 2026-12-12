@@ -85,6 +85,13 @@ def autodeploy_apps(cfg: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def configured_apps() -> dict[str, str]:
+    """``autodeploy_apps`` of the apps.json the collector reads; empty (every repo ends at merged) when it can't be read."""
+    path = Path(os.environ.get("FACTORY_APPS_JSON") or Path.home() / ".config" / "factory-relay" / "apps.json")
+    cfg = _json(path)
+    return autodeploy_apps(cfg) if isinstance(cfg, dict) and "apps" in cfg else {}
+
+
 def deployed_at(item: WorkItem, apps: dict[str, str]) -> datetime | None:
     """When a merged Agent PR reached production: the first `deployed` Deploy of its app after `merged_at`.
 

@@ -6,7 +6,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
-from core.models import Collection, Run, WorkItem
+from core.models import Collection, Deploy, Run, WorkItem
 
 pytestmark = pytest.mark.django_db
 HOST = "bosgame:8600"
@@ -44,17 +44,19 @@ def test_every_chart_has_a_label_and_one_column_per_bin() -> None:
     for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", 13)):
         body = get(query)
         found = charts(body)
-        assert len(found) == 2
-        for svg in found:
+        assert len(found) == 6
+        # Runs, outcomes, lead time (dots, none here), cost, Rounds (six buckets) and Deploys.
+        for svg, columns in zip(found, (bins, bins, 0, bins, 6, bins), strict=True):
             assert 'role="img"' in svg and re.search(r'aria-label="[^"]+"', svg)
-            assert svg.count('class="col"') == bins
+            assert svg.count('class="col"') == columns
 
 
 def test_every_mark_carries_a_data_tip() -> None:
     seed()
     for svg in charts(get()):
-        groups = re.findall(r'<g class="col"[^>]*>', svg)
-        assert groups and all('data-tip="' in g for g in groups)
+        groups = re.findall(r'<g class="col[ "][^>]*>', svg)
+        assert groups or "Lead time per Agent PR" in svg  # the lead time chart has no dots until something deploys
+        assert all('data-tip="' in g for g in groups)
         for tip in re.findall(r'data-tip="([^"]*)"', svg):
             data = json.loads(tip.replace("&quot;", '"'))
             assert data["t"] and isinstance(data["r"], list)
@@ -101,4 +103,38 @@ def test_the_range_and_the_collection_age() -> None:
 
 
 def test_a_hit_with_no_data_still_draws_empty_charts() -> None:
-    assert len(charts(get("?window=all"))) == 2
+    assert len(charts(get("?window=all"))) == 6
+
+
+def test_lead_time_rounds_cost_and_deploy_headlines(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    apps = tmp_path / "apps.json"
+    apps.write_text(json.dumps({"apps": [{"name": "web", "repo": "o/web", "deploy": "x"}]}))
+    monkeypatch.setenv("FACTORY_APPS_JSON", str(apps))
+    now = timezone.now()
+    WorkItem.objects.create(kind="agent_pr", repo="o/web", number=1, state="merged", created_at=now - timedelta(hours=3), closed_at=now - timedelta(hours=2))
+    WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=2, state="merged", created_at=now - timedelta(hours=1), closed_at=now - timedelta(minutes=30))
+    Deploy.objects.create(at=now - timedelta(hours=1), app="web", sha="a", result="deployed")
+    Deploy.objects.create(at=now, app="web", sha="b", result="failed")
+    WorkItem.objects.create(kind="incident", repo="o/board", number=1, created_at=now)
+    Run.objects.create(repo="o/web", run_id=1, job="j", kind="implement", status="completed", finished_at=now, cost_usd=1.0)
+    body = get()
+    assert "median 1 h 15 · 90% within 2 h 00 · 2 Agent PRs" in body
+    assert "$1.00 estimated · $0.50 per merged Agent PR" in body
+    assert "0.0 Rounds per Agent PR · 0 past the limit of 2" in body
+    assert "1 deployed · 1 failed or skipped · 1 Incident" in body
+    assert "steward stops after 2 (ADR 0011)" in body
+    assert len(charts(body)) == 6
+
+
+def test_the_lead_time_table_has_a_row_per_dot_and_says_where_each_ends(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("FACTORY_APPS_JSON", str(tmp_path / "none.json"))  # no autodeploy: every repo ends at merged
+    now = timezone.now()
+    for n in (1, 2):
+        WorkItem.objects.create(kind="agent_pr", repo="o/a", number=n, state="merged", created_at=now - timedelta(hours=2), closed_at=now)
+    svg = next(c for c in charts(get()) if "Lead time" in c or "lead time" in c)
+    assert svg.count('class="col dot"') == 2
+    section = re.search(r'<section class="panel">\s*<h2>Lead time.*?</section>', get(), re.S)
+    assert section
+    rows = re.findall(r"<tbody>(.*?)</tbody>", section.group(0), re.S)[0].split("</tr>")[:-1]
+    assert len(rows) == 2 and all("<td>merged</td>" in r and "<td>2 h 00</td>" in r for r in rows)
+    assert "Ends at" in section.group(0)
