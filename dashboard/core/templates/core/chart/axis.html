@@ -1,0 +1,4 @@
+{% for t in chart.yticks %}<text class="ax" x="{{ chart.left|add:-6|floatformat:1 }}" y="{{ t.y|add:4|floatformat:1 }}" text-anchor="end">{{ t.label }}</text>{% endfor %}
+<line class="base" x1="{{ chart.left|floatformat:1 }}" x2="{{ chart.right|floatformat:1 }}" y1="{{ chart.baseline|floatformat:1 }}" y2="{{ chart.baseline|floatformat:1 }}"/>
+{% for x in chart.xlabels %}<text class="ax" x="{{ x.x|floatformat:1 }}" y="{{ chart.baseline|add:15|floatformat:1 }}" text-anchor="middle">{{ x.text }}</text>{% endfor %}
+{% for l in chart.lane_labels %}<text class="ax" x="{{ chart.left|add:-6|floatformat:1 }}" y="{{ l.y|floatformat:1 }}" text-anchor="end">{{ l.text }}</text>{% endfor %}
