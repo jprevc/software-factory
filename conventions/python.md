@@ -67,17 +67,15 @@ Repos with Python code (a `pyproject.toml` or `*.py` files).
 
 **Source:** https://github.com/jprevc/listing-watch-notificators/pull/5#issuecomment-7614000066, reworded on https://github.com/jprevc/software-factory/pull/3#discussion_r4884947507
 
-## Test code is fully annotated
+## All Python code is fully annotated
 
 **Kind:** check
-**Rule:** Every function in test code (tests, fixtures, `conftest.py`, test helpers) has type hints on every parameter and its return, enforced by mypy.
-**How:** the whole-repo `mypy .` run (see "The whole repo is type-checked") fails on an unannotated test function. Where the repo does not already set `disallow_untyped_defs = true` for its tests, add an override naming the test modules, adapted to the repo's layout:
+**Rule:** Every function in every Python file (source, tests, fixtures, `conftest.py`, scripts, helpers) has type hints on every parameter and its return, enforced by mypy.
+**How:** the whole-repo `mypy .` run (see "The whole repo is type-checked") fails on an unannotated function. Where the repo does not already set them, add to `[tool.mypy]`:
 
-    [[tool.mypy.overrides]]
-    module = ["tests.*", "*.tests.*", "conftest", "*.conftest"]
     disallow_untyped_defs = true
     disallow_incomplete_defs = true
 
-A test function returns `-> None`; a fixture's parameters and return carry real types. Remove any override that loosens these flags for test modules.
+A test function returns `-> None`; a fixture's parameters and return carry real types. Remove any override that loosens these flags for any module, tests included.
 
 **Source:** https://github.com/jprevc/software-factory/pull/49#discussion_r4892500638
