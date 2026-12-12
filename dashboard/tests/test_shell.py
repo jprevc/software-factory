@@ -13,7 +13,7 @@ TOKENS = Path(__file__).resolve().parent.parent / "core" / "static" / "core" / "
 
 
 @pytest.mark.parametrize("path", ["/", "/activity", "/metrics", "/report"])
-def test_each_tab_renders_in_the_shell(path: str):
+def test_each_tab_renders_in_the_shell(path: str) -> None:
     response = Client().get(path, HTTP_HOST=HOST)
     body = response.content.decode()
     assert response.status_code == 200
@@ -27,7 +27,7 @@ def test_each_tab_renders_in_the_shell(path: str):
         assert "Nothing to show yet" not in body
 
 
-def test_title_carries_the_waiting_count():
+def test_title_carries_the_waiting_count() -> None:
     body = Client().get("/", HTTP_HOST=HOST).content.decode()
     assert re.search(r"<title>[^<]*\(0\)[^<]*</title>", body)
     other = Client().get("/metrics", HTTP_HOST=HOST).content.decode()
@@ -35,14 +35,14 @@ def test_title_carries_the_waiting_count():
 
 
 @pytest.mark.parametrize("kind", sorted(KIND_LABELS))
-def test_badge_renders_icon_and_word(kind):
+def test_badge_renders_icon_and_word(kind: str) -> None:
     html = Template(f"{{% load shell %}}{{% kind_badge '{kind}' %}}").render(Context())
     assert "<svg" in html and "<path" in html or "<circle" in html or "<rect" in html
     assert f"</svg>{KIND_LABELS[kind]}</span>" in html
     assert f"kind-{kind}" in html
 
 
-def test_polling_attribute_has_the_visibility_guard():
+def test_polling_attribute_has_the_visibility_guard() -> None:
     html = Template("{% load shell %}<div {% poll '/x' 30 %}></div>").render(Context())
     assert 'hx-trigger="every 30s [document.visibilityState === &#x27;visible&#x27;]"' in html
 
@@ -67,6 +67,6 @@ def _themes() -> dict[str, dict[str, str]]:
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 @pytest.mark.parametrize("kind", sorted(KIND_LABELS))
-def test_badge_text_passes_contrast_on_its_fill(theme, kind):
+def test_badge_text_passes_contrast_on_its_fill(theme: str, kind: str) -> None:
     colours = _themes()[theme]
     assert _contrast(colours[f"kind-{kind}-bg"], colours[f"kind-{kind}-fg"]) >= 4.5

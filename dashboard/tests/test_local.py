@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def deploy(at: datetime, app: str = "web", result: str = "deployed") -> None:
 
 # -- deploy matching
 
-def test_a_pr_is_deployed_by_the_first_deployed_deploy_after_the_merge():
+def test_a_pr_is_deployed_by_the_first_deployed_deploy_after_the_merge() -> None:
     deploy(T0 - timedelta(minutes=1))  # just before the merge: not this PR's
     deploy(T0 + timedelta(minutes=2), result="failed")
     deploy(T0 + timedelta(minutes=5))
@@ -47,23 +48,23 @@ def test_a_pr_is_deployed_by_the_first_deployed_deploy_after_the_merge():
     assert deployed_at(pr(), APPS) == T0 + timedelta(minutes=5)
 
 
-def test_only_a_deploy_before_the_merge_means_not_deployed_yet():
+def test_only_a_deploy_before_the_merge_means_not_deployed_yet() -> None:
     deploy(T0 - timedelta(minutes=1))
     assert deployed_at(pr(), APPS) is None
 
 
-def test_a_plugin_repo_maps_to_its_apps_deploys():
+def test_a_plugin_repo_maps_to_its_apps_deploys() -> None:
     deploy(T0 + timedelta(minutes=1))
     assert deployed_at(pr(repo="o/plugin"), APPS) == T0 + timedelta(minutes=1)
 
 
-def test_a_repo_without_autodeploy_ends_at_merged():
+def test_a_repo_without_autodeploy_ends_at_merged() -> None:
     deploy(T0 + timedelta(minutes=1), app="factory-dashboard")
     assert deployed_at(pr(repo="jprevc/software-factory"), APPS) == T0
     assert deployed_at(pr(repo="o/unknown"), APPS) == T0
 
 
-def test_an_unmerged_pr_is_not_deployed():
+def test_an_unmerged_pr_is_not_deployed() -> None:
     item = pr()
     item.state = "open"
     assert deployed_at(item, APPS) is None
@@ -75,7 +76,7 @@ def line(at: str, sha: str = "abc") -> str:
     return json.dumps({"at": at, "app": "web", "sha": sha, "result": "deployed", "subject": "s"})
 
 
-def test_each_run_appends_only_lines_past_the_last_stored_at(tmp_path):
+def test_each_run_appends_only_lines_past_the_last_stored_at(tmp_path: Path) -> None:
     f = tmp_path / "deploys.jsonl"
     f.write_text(line("2026-12-01T10:00:00Z") + "\n" + line("2026-12-01T11:00:00Z", "def") + "\nnot json\n")
     assert import_deploys(f, all_lines=False) == 2
@@ -87,11 +88,11 @@ def test_each_run_appends_only_lines_past_the_last_stored_at(tmp_path):
 
 # -- host state
 
-def rows(result="success", paused=()):
+def rows(result: str = "success", paused: Sequence[str] = ()) -> dict[str, dict]:
     return {"unit:factory-relay": {"result": result}, **{f"paused:{p}": {} for p in paused}, "relay": {"filed_count": 1}}
 
 
-def test_a_changed_unit_result_appends_one_event_and_no_change_appends_none():
+def test_a_changed_unit_result_appends_one_event_and_no_change_appends_none() -> None:
     assert store_host(rows(), T0) == 0  # first sight is not a change
     assert store_host({**rows(), "relay": {"filed_count": 2}}, T0 + timedelta(minutes=5)) == 0
     assert store_host(rows("failed"), T0 + timedelta(minutes=10)) == 1
@@ -100,7 +101,7 @@ def test_a_changed_unit_result_appends_one_event_and_no_change_appends_none():
     assert HostState.objects.get(key="unit:factory-relay").value == {"result": "failed"}
 
 
-def test_pause_and_unpause_are_events():
+def test_pause_and_unpause_are_events() -> None:
     store_host(rows(), T0)
     assert store_host(rows(paused=["autodeploy-paused"]), T0 + timedelta(minutes=1)) == 1
     assert store_host(rows(), T0 + timedelta(minutes=2)) == 1
@@ -108,7 +109,7 @@ def test_pause_and_unpause_are_events():
     assert not HostState.objects.filter(key__startswith="paused:").exists()
 
 
-def test_read_host(tmp_path):
+def test_read_host(tmp_path: Path) -> None:
     (tmp_path / "autodeploy-paused-web").touch()
     (tmp_path / "relay.json").write_text('{"filed_count": 3}')
 
@@ -122,7 +123,7 @@ def test_read_host(tmp_path):
 
 # -- Reports
 
-def latest(week="2026-11-24") -> dict:
+def latest(week: str = "2026-11-24") -> dict:
     return {"week": week, "filed": "2026-12-01T08:00:00", "board": BOARD, "issue": 5, "url": "u",
             "factory": {"runs": 3}, "sessions": {"n": 2}, "detail": [{"s": 1}]}
 
@@ -145,7 +146,7 @@ def paths(tmp_path: Path) -> Paths:
     return Paths(tmp_path / "cfg", tmp_path / "relay", tmp_path / "report", tmp_path / "metrics")
 
 
-def collect_with(tmp_path, comments):
+def collect_with(tmp_path: Path, comments: list[dict]) -> dict[str, int]:
     p = paths(tmp_path)
     p.report.mkdir(exist_ok=True)
     (p.report / "latest.json").write_text(json.dumps(latest()))
@@ -153,14 +154,14 @@ def collect_with(tmp_path, comments):
     return collect_local(Client(fake_with_comments(comments)), CFG, p, T0)
 
 
-def test_a_report_with_a_valid_block_stores_the_parsed_block_and_the_markdown(tmp_path):
+def test_a_report_with_a_valid_block_stores_the_parsed_block_and_the_markdown(tmp_path: Path) -> None:
     collect_with(tmp_path, [comment(2, "🏭 working"), comment(3, block('{"summary":"ok"}'))])
     r = Report.objects.get()
     assert r.audit == {"summary": "ok"} and r.audit_url == "https://c/3" and "answer" in r.audit_markdown
     assert (r.factory, r.detail, r.work_item.number) == ({"runs": 3}, [{"s": 1}], 5)  # type: ignore[union-attr]
 
 
-def test_a_report_with_no_block_or_an_unknown_version_keeps_only_the_markdown(tmp_path):
+def test_a_report_with_no_block_or_an_unknown_version_keeps_only_the_markdown(tmp_path: Path) -> None:
     collect_with(tmp_path, [comment(3, "plain answer")])
     assert (Report.objects.get().audit, Report.objects.get().audit_markdown) == (None, "plain answer")
     collect_with(tmp_path, [comment(4, block('{"summary":"x"}', "v2"))])
@@ -168,7 +169,7 @@ def test_a_report_with_no_block_or_an_unknown_version_keeps_only_the_markdown(tm
     assert r.audit is None and "v2" in r.audit_markdown
 
 
-def test_the_last_of_two_audit_comments_wins_and_a_rerun_makes_no_duplicate(tmp_path):
+def test_the_last_of_two_audit_comments_wins_and_a_rerun_makes_no_duplicate(tmp_path: Path) -> None:
     comments = [comment(2, block('{"summary":"first"}')), comment(3, block('{"summary":"second"}')), comment(4, "owner", "User")]
     collect_with(tmp_path, comments)
     collect_with(tmp_path, comments)
@@ -178,7 +179,7 @@ def test_the_last_of_two_audit_comments_wins_and_a_rerun_makes_no_duplicate(tmp_
 
 # -- import
 
-def test_the_import_twice_creates_no_duplicates(tmp_path):
+def test_the_import_twice_creates_no_duplicates(tmp_path: Path) -> None:
     p = paths(tmp_path)
     for d in (p.metrics, p.relay, p.report):
         d.mkdir()
@@ -201,7 +202,7 @@ def test_the_import_twice_creates_no_duplicates(tmp_path):
     assert Report.objects.get(week="2026-11-24").detail == [{"s": 1}] and Report.objects.get(week="2026-11-17").detail == []
 
 
-def test_the_import_skips_a_run_the_collection_already_has(tmp_path):
+def test_the_import_skips_a_run_the_collection_already_has(tmp_path: Path) -> None:
     Run.objects.create(repo="o/web", run_id=99, job="factory / implement / implement (7)", kind="implement")
     p = paths(tmp_path)
     p.metrics.mkdir()
@@ -209,6 +210,6 @@ def test_the_import_skips_a_run_the_collection_already_has(tmp_path):
     assert import_local(p)["runs"] == 0
 
 
-def test_the_import_command_prints_counts(tmp_path, capsys):
+def test_the_import_command_prints_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     call_command("import_local", metrics_dir=str(tmp_path), relay_state=str(tmp_path), report_state=str(tmp_path))
     assert "deploys: 0" in capsys.readouterr().out

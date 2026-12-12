@@ -1,6 +1,7 @@
 import json
 import re
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from django.test import Client
@@ -106,7 +107,7 @@ def test_a_hit_with_no_data_still_draws_empty_charts() -> None:
     assert len(charts(get("?window=all"))) == 6
 
 
-def test_lead_time_rounds_cost_and_deploy_headlines(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_lead_time_rounds_cost_and_deploy_headlines(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     apps = tmp_path / "apps.json"
     apps.write_text(json.dumps({"apps": [{"name": "web", "repo": "o/web", "deploy": "x"}]}))
     monkeypatch.setenv("FACTORY_APPS_JSON", str(apps))
@@ -126,7 +127,7 @@ def test_lead_time_rounds_cost_and_deploy_headlines(monkeypatch: pytest.MonkeyPa
     assert len(charts(body)) == 6
 
 
-def test_the_lead_time_table_has_a_row_per_dot_and_says_where_each_ends(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_the_lead_time_table_has_a_row_per_dot_and_says_where_each_ends(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("FACTORY_APPS_JSON", str(tmp_path / "none.json"))  # no autodeploy: every repo ends at merged
     now = timezone.now()
     for n in (1, 2):
