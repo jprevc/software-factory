@@ -32,6 +32,11 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 plugins = ["mypy_django_plugin.main"]
 
+[[tool.mypy.overrides]]
+module = ["tests.*", "conftest"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+
 [tool.django-stubs]
 django_settings_module = "factory_dashboard.settings"
 

@@ -1,27 +1,30 @@
+from pathlib import Path
+
 import pytest
 from django.db import connection
 from django.test import Client
+from pytest_django.fixtures import Settings
 
 pytestmark = pytest.mark.django_db
 
 
-def test_healthz_is_ok():
+def test_healthz_is_ok() -> None:
     assert Client().get("/healthz", HTTP_HOST="bosgame:8600").status_code == 200
 
 
-def test_healthz_is_exempt_from_the_host_redirect():
+def test_healthz_is_exempt_from_the_host_redirect() -> None:
     assert Client().get("/healthz", HTTP_HOST="192.168.1.5:8600").status_code == 200
 
 
-def test_healthz_is_503_when_sqlite_fails(monkeypatch):
-    def boom(*args, **kwargs):
+def test_healthz_is_503_when_sqlite_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
         raise RuntimeError("down")
 
     monkeypatch.setattr(connection, "cursor", boom)
     assert Client().get("/healthz", HTTP_HOST="bosgame:8600").status_code == 503
 
 
-def test_other_host_is_redirected_to_canonical():
+def test_other_host_is_redirected_to_canonical() -> None:
     response = Client().get("/?a=1", HTTP_HOST="localhost:8000")
     assert response.status_code in (301, 302)
     assert response["Location"] == "http://bosgame:8600/?a=1"
@@ -29,7 +32,7 @@ def test_other_host_is_redirected_to_canonical():
 
 
 
-def test_wal_mode_is_on(tmp_path, settings):
+def test_wal_mode_is_on(tmp_path: Path, settings: Settings) -> None:
     # In-memory SQLite can't be WAL, so open a file database with the project's init_command.
     import sqlite3
 
@@ -39,7 +42,7 @@ def test_wal_mode_is_on(tmp_path, settings):
     assert con.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
-def test_settings_configure_wal_without_atomic_requests(settings):
+def test_settings_configure_wal_without_atomic_requests(settings: Settings) -> None:
     db = settings.DATABASES["default"]
     assert "journal_mode=WAL" in db["OPTIONS"]["init_command"]
     assert db["OPTIONS"]["transaction_mode"] == "IMMEDIATE"

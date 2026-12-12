@@ -6,6 +6,7 @@ from core.report import (
     NOT_MOVED,
     PENDING,
     WORSE,
+    Verdict,
     fmt,
     metric,
     value_of,
@@ -17,7 +18,7 @@ def report(week: str = "2026-12-03", **factory: float) -> Report:
     return Report(week=week, factory=factory, sessions={})
 
 
-def judge(item: dict, now: Report, nxt: Report | None):
+def judge(item: dict, now: Report, nxt: Report | None) -> Verdict:
     return verdict({"metric": "cost", "from": 2, "to": 1, **item}, now, nxt)
 
 

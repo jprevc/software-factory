@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from django.test import Client
+from pytest_django.fixtures import Settings
 
 from core.models import Report, Run, WorkItem
 
@@ -95,7 +96,7 @@ def test_so_far_shows_the_factory_only_with_no_sessions_or_audit() -> None:
     assert "Lead" not in body
 
 
-def test_labels_come_from_the_metrics_config(settings, tmp_path: Path) -> None:
+def test_labels_come_from_the_metrics_config(settings: Settings, tmp_path: Path) -> None:
     config = tmp_path / "m.json"
     config.write_text(json.dumps({"metrics": [{"key": "cost", "label": "Spend, relabelled", "unit": "USD", "better": "lower"}]}))
     settings.REPORT_METRICS = config

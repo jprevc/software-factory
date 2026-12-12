@@ -34,11 +34,11 @@ def fake() -> FakeGitHub:
     ("feature/x", None),
     ("agent/incident-x", None),
 ])
-def test_origin_of_each_branch_form(branch, origin):
+def test_origin_of_each_branch_form(branch: str, origin: tuple[str, int] | None) -> None:
     assert origin_of(branch, APP_REPO, BOARD) == origin
 
 
-def test_an_agent_pr_is_linked_to_its_origin_issue(fake):
+def test_an_agent_pr_is_linked_to_its_origin_issue(fake: FakeGitHub) -> None:
     collect(fake)
     pr = WorkItem.objects.get(repo=APP_REPO, number=47)
     assert (pr.kind, pr.state, pr.origin_repo, pr.origin_number) == ("agent_pr", "merged", APP_REPO, 28)
@@ -46,7 +46,7 @@ def test_an_agent_pr_is_linked_to_its_origin_issue(fake):
 
 # -- job names
 
-def test_parse_job_for_every_recorded_factory_job():
+def test_parse_job_for_every_recorded_factory_job() -> None:
     names = [j["name"] for f in ("jobs_implement", "jobs_steward") for j in fixture(f)["jobs"]]
     parsed = {n: parse_job(n) for n in names}
     assert {n: p for n, p in parsed.items() if p} == {
@@ -67,13 +67,13 @@ def test_parse_job_for_every_recorded_factory_job():
     ("factory / implement / explain", None),
     ("factory / triage", None),
 ])
-def test_parse_job(name, parsed):
+def test_parse_job(name: str, parsed: tuple[str, int] | None) -> None:
     assert parse_job(name) == parsed
 
 
 # -- runs
 
-def test_a_run_is_filled_in_from_its_artifact(fake):
+def test_a_run_is_filled_in_from_its_artifact(fake: FakeGitHub) -> None:
     collect(fake)
     run = Run.objects.get(job="factory / implement / implement (28)")
     assert (run.kind, run.result, run.turns, run.duration_s, run.tools) == ("implement", "pr", 9, 59.282, {"Bash": 8})
@@ -81,7 +81,7 @@ def test_a_run_is_filled_in_from_its_artifact(fake):
     assert not run.is_stuck
 
 
-def test_a_steward_run_is_a_round_on_its_pr_and_a_broken_artifact_falls_back_to_the_conclusion(fake):
+def test_a_steward_run_is_a_round_on_its_pr_and_a_broken_artifact_falls_back_to_the_conclusion(fake: FakeGitHub) -> None:
     collect(fake)
     run = Run.objects.get(kind="steward")
     assert run.work_item is None  # PR 44 was not collected in this fixture world
@@ -89,7 +89,7 @@ def test_a_steward_run_is_a_round_on_its_pr_and_a_broken_artifact_falls_back_to_
     assert not run.is_round
 
 
-def test_an_artifactless_cancelled_run_is_still_stuck(fake):
+def test_an_artifactless_cancelled_run_is_still_stuck(fake: FakeGitHub) -> None:
     jobs = fixture("jobs_implement")
     for j in jobs["jobs"]:
         if j["name"].endswith("implement (28)"):
@@ -103,7 +103,7 @@ def test_an_artifactless_cancelled_run_is_still_stuck(fake):
     assert run.is_stuck
 
 
-def test_an_in_flight_run_is_recorded_and_not_stuck(fake):
+def test_an_in_flight_run_is_recorded_and_not_stuck(fake: FakeGitHub) -> None:
     jobs = fixture("jobs_implement")
     for j in jobs["jobs"]:
         if j["name"].endswith("implement (28)"):
@@ -115,8 +115,8 @@ def test_an_in_flight_run_is_recorded_and_not_stuck(fake):
     assert (run.status, run.result, run.is_stuck) == ("in_progress", "", False)
 
 
-def test_stuck_and_asked_you():
-    def run(result="", conclusion=""):
+def test_stuck_and_asked_you() -> None:
+    def run(result: str = "", conclusion: str = "") -> Run:
         return Run(result=result, conclusion=conclusion)
 
     assert run("stuck").is_stuck
@@ -133,7 +133,7 @@ def test_stuck_and_asked_you():
 
 # -- tracking and events
 
-def test_tracks_labelled_issues_and_stores_only_the_owners_and_factorys_comments(fake):
+def test_tracks_labelled_issues_and_stores_only_the_owners_and_factorys_comments(fake: FakeGitHub) -> None:
     collect(fake)
     assert set(WorkItem.objects.values_list("number", flat=True)) == {28, 29, 47}
     assert WorkItem.objects.get(number=29).labels == ["ready-for-agent", "agent-working"]
@@ -144,7 +144,7 @@ def test_tracks_labelled_issues_and_stores_only_the_owners_and_factorys_comments
     assert sorted(kinds) == ["closed", "labeled", "labeled", "labeled", "unlabeled", "unlabeled", "unlabeled"]
 
 
-def test_an_issue_that_never_carried_a_factory_label_is_not_tracked(fake):
+def test_an_issue_that_never_carried_a_factory_label_is_not_tracked(fake: FakeGitHub) -> None:
     issues = fixture("issues")
     issues.append({**issues[0], "number": 99, "labels": [{"name": "bug"}]})
     fake.route(f"/repos/{APP_REPO}/issues?state=open&sort=updated&direction=desc", [i for i in issues if i["state"] == "open"])
@@ -155,7 +155,7 @@ def test_an_issue_that_never_carried_a_factory_label_is_not_tracked(fake):
     assert not WorkItem.objects.filter(number=99).exists()
 
 
-def test_an_issue_that_once_carried_a_factory_label_is_tracked(fake):
+def test_an_issue_that_once_carried_a_factory_label_is_tracked(fake: FakeGitHub) -> None:
     issues = fixture("issues")
     issues.append({**issues[0], "number": 99, "state": "open", "labels": []})
     fake.route(f"/repos/{APP_REPO}/issues?state=open&sort=updated&direction=desc", [i for i in issues if i["state"] == "open"])
@@ -166,7 +166,7 @@ def test_an_issue_that_once_carried_a_factory_label_is_tracked(fake):
     assert WorkItem.objects.filter(number=99).exists()
 
 
-def test_board_issues_take_their_kind_from_their_label(fake):
+def test_board_issues_take_their_kind_from_their_label(fake: FakeGitHub) -> None:
     issue = {**fixture("issues")[0], "number": 5, "labels": [{"name": "incident"}]}
     fake.route(f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc", [issue])
     fake.route(f"/repos/{BOARD}/issues?state=all&sort=updated&direction=desc", [issue])
@@ -176,7 +176,7 @@ def test_board_issues_take_their_kind_from_their_label(fake):
     assert WorkItem.objects.get(repo=BOARD, number=5).kind == "incident"
 
 
-def test_running_collect_twice_appends_no_duplicate_events(fake):
+def test_running_collect_twice_appends_no_duplicate_events(fake: FakeGitHub) -> None:
     collect(fake)
     first = Event.objects.count()
     assert first > 0
@@ -189,7 +189,7 @@ def test_running_collect_twice_appends_no_duplicate_events(fake):
 
 # -- CI state and conflict
 
-def test_ci_state_ci_started_at_and_conflict_are_overwritten(fake):
+def test_ci_state_ci_started_at_and_conflict_are_overwritten(fake: FakeGitHub) -> None:
     fake.open_pr(ci="pending", dirty=True)
     collect(fake)
     pr = WorkItem.objects.get(number=47)
@@ -207,7 +207,7 @@ def test_ci_state_ci_started_at_and_conflict_are_overwritten(fake):
     assert pr.ci_state == "red"
 
 
-def test_ci_ignores_factory_jobs(fake):
+def test_ci_ignores_factory_jobs(fake: FakeGitHub) -> None:
     fake.open_pr(ci="green")
     collect(fake)
     # Every `factory / …` check is skipped or would be pending; only `check` counts.
@@ -216,7 +216,7 @@ def test_ci_ignores_factory_jobs(fake):
 
 # -- the client
 
-def test_a_304_reuses_the_cached_body_and_counts_as_free(fake):
+def test_a_304_reuses_the_cached_body_and_counts_as_free(fake: FakeGitHub) -> None:
     first = collect(fake)
     assert first.not_modified == 0
     assert EtagCache.objects.count() > 0
@@ -227,20 +227,20 @@ def test_a_304_reuses_the_cached_body_and_counts_as_free(fake):
     assert WorkItem.objects.count() == 3
 
 
-def test_the_etag_cache_drops_urls_not_requested_in_the_run(fake):
+def test_the_etag_cache_drops_urls_not_requested_in_the_run(fake: FakeGitHub) -> None:
     EtagCache.objects.create(url="https://api.github.com/stale", etag='"x"', body="{}")
     collect(fake)
     assert not EtagCache.objects.filter(url="https://api.github.com/stale").exists()
     assert EtagCache.objects.filter(url__contains="/pulls").exists()
 
 
-def test_artifact_download_does_not_send_the_token_to_blob_storage(fake):
+def test_artifact_download_does_not_send_the_token_to_blob_storage(fake: FakeGitHub) -> None:
     run_collection(Client(fake, token="secret"), BOARD, [APP_REPO, BOARD])
     assert fake.blob_headers
     assert all("Authorization" not in h for h in fake.blob_headers)
 
 
-def test_a_failing_repo_is_counted_and_the_rest_still_lands(fake):
+def test_a_failing_repo_is_counted_and_the_rest_still_lands(fake: FakeGitHub) -> None:
     fake.statuses[f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc"] = 500
     collection = collect(fake)
     assert collection.errors == 1
@@ -250,7 +250,7 @@ def test_a_failing_repo_is_counted_and_the_rest_still_lands(fake):
 
 # -- the rate-limit guard
 
-def test_the_rate_limit_guard_skips_the_history_work(fake):
+def test_the_rate_limit_guard_skips_the_history_work(fake: FakeGitHub) -> None:
     fake.open_pr(ci="green")
     fake.remaining, fake.limit = 900, 5000  # 18%
     collection = collect(fake)
@@ -262,7 +262,7 @@ def test_the_rate_limit_guard_skips_the_history_work(fake):
     assert not Event.objects.exists()
 
 
-def test_the_guard_still_records_in_flight_runs(fake):
+def test_the_guard_still_records_in_flight_runs(fake: FakeGitHub) -> None:
     jobs = fixture("jobs_implement")
     for j in jobs["jobs"]:
         if j["name"].endswith("implement (28)"):
@@ -274,7 +274,7 @@ def test_the_guard_still_records_in_flight_runs(fake):
     assert Run.objects.get().status == "queued"
 
 
-def test_plenty_of_rate_limit_collects_the_history(fake):
+def test_plenty_of_rate_limit_collects_the_history(fake: FakeGitHub) -> None:
     fake.remaining = 1000  # 20%: not below it
     assert not collect(fake).low_rate_limit
     assert Run.objects.count() == 2
@@ -282,7 +282,7 @@ def test_plenty_of_rate_limit_collects_the_history(fake):
 
 # -- the placeholder page
 
-def test_the_placeholder_page_shows_how_long_ago_collection_ran(fake):
+def test_the_placeholder_page_shows_how_long_ago_collection_ran(fake: FakeGitHub) -> None:
     collection = collect(fake)
     Collection.objects.filter(pk=collection.pk).update(started_at=timezone.now() - timedelta(seconds=42))
     page = WebClient().get("/", HTTP_HOST="bosgame:8600").content.decode()
@@ -290,11 +290,11 @@ def test_the_placeholder_page_shows_how_long_ago_collection_ran(fake):
     assert "1 repo + board" in page
 
 
-def test_the_placeholder_page_without_a_collection(client):
+def test_the_placeholder_page_without_a_collection(client: WebClient) -> None:
     assert "no data collected yet" in client.get("/", HTTP_HOST="bosgame:8600").content.decode()
 
 
-def test_a_gone_artifact_is_not_an_error_and_a_failing_phase_does_not_stop_the_others(fake):
+def test_a_gone_artifact_is_not_an_error_and_a_failing_phase_does_not_stop_the_others(fake: FakeGitHub) -> None:
     fake.statuses["/repos/jprevc/software-factory/actions/artifacts/16548040183/zip"] = 410
     fake.statuses[f"/repos/{APP_REPO}/pulls?state=open&sort=updated&direction=desc"] = 502
     collection = collect(fake)
@@ -304,14 +304,14 @@ def test_a_gone_artifact_is_not_an_error_and_a_failing_phase_does_not_stop_the_o
     assert Run.objects.count() == 2  # and the runs after it
 
 
-def test_a_bad_rate_limit_call_does_not_abort_the_collection(fake):
+def test_a_bad_rate_limit_call_does_not_abort_the_collection(fake: FakeGitHub) -> None:
     fake.statuses["/rate_limit"] = 401
     collection = collect(fake)
     assert collection.errors == 1
     assert WorkItem.objects.count() == 3
 
 
-def test_a_low_rate_limit_collection_is_not_the_since_anchor(fake):
+def test_a_low_rate_limit_collection_is_not_the_since_anchor(fake: FakeGitHub) -> None:
     fake.remaining, fake.limit = 100, 5000
     collect(fake)
     fake.remaining = 5000
@@ -320,7 +320,7 @@ def test_a_low_rate_limit_collection_is_not_the_since_anchor(fake):
     assert Event.objects.exists()
 
 
-def test_a_backfill_anchors_on_the_given_date_whatever_the_last_collection(fake):
+def test_a_backfill_anchors_on_the_given_date_whatever_the_last_collection(fake: FakeGitHub) -> None:
     collect(fake)
     run_collection(Client(fake), BOARD, [APP_REPO, BOARD], backfill_since=timezone.now() - timedelta(days=3650))
     assert Collection.objects.count() == 2
