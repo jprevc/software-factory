@@ -15,5 +15,6 @@
     <span class="stamp">{% if collected_at %}data from {{ collected_at|date:"H:i" }} · {{ repos }} repo{{ repos|pluralize }} + board · collected {{ collected_ago }} s ago{% else %}no data collected yet{% endif %}</span>
   </nav>
   <main>{% block content %}<p class="empty">Nothing here yet.</p>{% endblock %}</main>
+  <footer class="foot"><form method="post" action="/worktrees"><input type="hidden" name="next" value="{{ request.get_full_path }}">{% if worktrees %}<button type="submit">This browser opens worktrees: on</button>{% else %}<input type="hidden" name="on" value="1"><button type="submit">This browser opens worktrees: off</button>{% endif %}</form></footer>
 </body>
 </html>

@@ -2,7 +2,7 @@
 <details class="jr{% if t.waiting %} y{% endif %}" data-key="{{ t.key }}"{% if t.key in opened %} open{% endif %}>
   <summary>
     <span class="k">{% kind_badge t.kind %}</span>
-    <span class="tt">{% if t.url %}<a class="ref" href="{{ t.url }}">{{ t.ref }}</a>{% else %}<span class="ref">{{ t.ref }}</span>{% endif %}<span class="ti">{{ t.title }}</span>{% if t.pr %}<span class="via">{% kind_badge "pr" %}<a class="ref" href="{{ t.pr.url }}">{{ t.pr_ref }}</a></span>{% endif %}</span>
+    <span class="tt">{% if t.url %}<a class="ref" href="{{ t.url }}">{{ t.ref }}</a>{% else %}<span class="ref">{{ t.ref }}</span>{% endif %}<span class="ti">{{ t.title }}</span>{% if t.pr %}<span class="via">{% kind_badge "pr" %}<a class="ref" href="{{ t.pr.url }}">{{ t.pr_ref }}</a></span>{% endif %}{% if worktrees and t.pr and t.pr.state == "open" %}{% worktree_link t.pr %}{% endif %}</span>
     <span class="cmc m">{% if t.comments %}<svg class="cm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v7.5H7L4 13v-2.5H2.5z"/></svg>{{ t.comments }}<span class="sr"> comment{{ t.comments|pluralize }}</span>{% endif %}</span>
     <span class="m">{% if t.cost %}${{ t.cost|floatformat:2 }}{% endif %}</span>
     <span class="plat{% if t.waiting %} wait{% elif t.state == "Deployed" or t.state == "Merged" %} good{% endif %}">{{ t.state }}</span>

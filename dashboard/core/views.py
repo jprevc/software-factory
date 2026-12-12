@@ -7,15 +7,37 @@ from typing import Any
 from urllib.parse import urlencode
 
 from django.db import connection
-from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseNotAllowed,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.shortcuts import render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
 from . import numbers
 from . import report as rep
-from .charts import Lane, Series, StackedChart, make_bins, stacked_chart
+from .charts import (
+    Lane,
+    ScatterChart,
+    ScatterPoint,
+    Series,
+    StackedChart,
+    category_bins,
+    format_duration,
+    lead_time_chart,
+    make_bins,
+    median,
+    percentile,
+    stacked_chart,
+)
 from .linestatus import line_status, stale_error
+from .local import configured_apps
 from .models import Collection, Report, WorkItem
 from .pipeline import pipeline, waiting_on_you
 
@@ -45,6 +67,29 @@ def load_config() -> dict[str, Any]:
     return cfg if isinstance(cfg, dict) else {}
 
 
+WORKTREE_COOKIE = "worktrees"
+
+
+def _worktrees(request: HttpRequest) -> bool:
+    """Whether this browser opted in to the open-in-worktree action."""
+    return request.COOKIES.get(WORKTREE_COOKIE) == "1"
+
+
+def worktrees(request: HttpRequest) -> HttpResponse:
+    """The footer switch: POST `on=1` sets the long-lived cookie, anything else clears it."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    target = request.POST.get("next", "/")
+    if not url_has_allowed_host_and_scheme(target, allowed_hosts=None) or target.startswith("//"):
+        target = "/"
+    response = HttpResponseRedirect(target)
+    if request.POST.get("on") == "1":
+        response.set_cookie(WORKTREE_COOKIE, "1", max_age=10 * 365 * 86400, samesite="Lax", httponly=True)
+    else:
+        response.delete_cookie(WORKTREE_COOKIE, samesite="Lax")
+    return response
+
+
 def _context(key: str) -> dict[str, Any]:
     tab = next((t for t in TABS if t.key == key), None)
     if tab is None:
@@ -63,7 +108,7 @@ def _context(key: str) -> dict[str, Any]:
 
 
 def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> HttpResponse:
-    return render(request, template, _context(key))
+    return render(request, template, _context(key) | {"worktrees": _worktrees(request)})
 
 
 def now(request: HttpRequest) -> HttpResponse:
@@ -99,7 +144,7 @@ def activity(request: HttpRequest) -> HttpResponse:
         "repo_chips": [(act.short(r), r in query.repos, query.link(repos=act.toggled(query.repos, r))) for r in sorted({r for t in every for r in t.repos})],
         "window_chips": [(w, label, w == query.window, query.link(window=w)) for w, (label, _) in act.WINDOWS.items()],
         "clear": query.link(kinds=frozenset(), repos=frozenset()) if query.kinds or query.repos else "",
-        "base_query": query.link()[1:],
+        "base_query": query.link()[1:], "worktrees": _worktrees(request),
     }
     if part == "more":
         return render(request, "core/activity_more.html", context)
@@ -118,7 +163,7 @@ def _url(window: str, repos: list[str]) -> str:
     return "/metrics" + (f"?{urlencode(params)}" if params else "")
 
 
-def _charts(data: numbers.FactoryNumbers) -> list[StackedChart]:
+def _charts(data: numbers.FactoryNumbers) -> list[StackedChart | ScatterChart]:
     w, runs, prs = data.window, data.runs, data.pr_outcomes
     stuck, asked = sum(runs.stuck), sum(runs.asked_you)
     run_chart = stacked_chart(
@@ -139,20 +184,90 @@ def _charts(data: numbers.FactoryNumbers) -> list[StackedChart]:
         bins=w.bins,
         series=[Series("Merged", "var(--good)", prs.merged), Series("Closed unmerged", "var(--track)", prs.closed)],
     )
-    return [run_chart, pr_chart]
+    return [run_chart, pr_chart, _lead_chart(data), _cost_chart(data), _rounds_chart(data), _deploy_chart(data)]
+
+
+def _lead_chart(data: numbers.FactoryNumbers) -> ScatterChart:
+    w, leads = data.window, data.lead_times
+    seconds = [lt.seconds for lt in leads]
+    if leads:
+        headline = f"median {format_duration(median(seconds))} · 90% within {format_duration(percentile(seconds, 0.9))} · {len(leads)} Agent PRs"
+    else:
+        headline = "No Agent PRs deployed in this window"
+    return lead_time_chart(
+        title="Lead time, filed → deployed",
+        headline=headline,
+        aria=f"Lead time per Agent PR on a log axis: {headline}",
+        first=w.first,
+        last=w.last,
+        grain=w.grain,
+        bins=w.bins,
+        points=[ScatterPoint(lt.end, lt.seconds, lt.name, lt.ends_at) for lt in leads],
+        color="var(--run-implement)",
+    )
+
+
+def _cost_chart(data: numbers.FactoryNumbers) -> StackedChart:
+    w = data.window
+    total = sum(sum(v) for v in data.cost.values())
+    merged = sum(data.pr_outcomes.merged)
+    per_pr = f"${total / merged:.2f} per merged Agent PR" if merged else "no merged Agent PRs"
+    headline = f"${total:.2f} estimated · {per_pr}"
+    return stacked_chart(
+        title="Estimated cost",
+        headline=headline,
+        aria=f"Estimated cost per {w.grain} by Run kind: {headline}",
+        grain=w.grain,
+        bins=w.bins,
+        series=[Series(name, RUN_COLORS[i], data.cost[name]) for i, (name, _) in enumerate(numbers.RUN_KIND_GROUPS)],
+        tick_fmt=lambda v: f"${v:g}",
+        value_fmt=lambda v: f"${v:.2f}",
+    )
+
+
+def _rounds_chart(data: numbers.FactoryNumbers) -> StackedChart:
+    r = data.rounds
+    labels = [str(n) for n in range(numbers.ROUNDS_TOP)] + [f"{numbers.ROUNDS_TOP}+"]
+    headline = f"{r.per_pr:.1f} Rounds per Agent PR · {r.past_limit} past the limit of {numbers.ROUND_LIMIT}"
+    return stacked_chart(
+        title="Rounds per Agent PR",
+        headline=headline,
+        aria=f"Agent PRs by Rounds taken, 0 to {labels[-1]}: {headline}",
+        grain="category",
+        bins=category_bins(labels, [f"{n} {'Round' if n == '1' else 'Rounds'}" for n in labels]),
+        series=[Series("Agent PRs", "var(--run-steward)", r.buckets)],
+        caps=True,
+        divider_after=numbers.ROUND_LIMIT,
+        divider_label=f"steward stops after {numbers.ROUND_LIMIT} (ADR 0011)",
+    )
+
+
+def _deploy_chart(data: numbers.FactoryNumbers) -> StackedChart:
+    w, d = data.window, data.deploys
+    deployed, failed, incidents = sum(d.deployed), sum(d.failed), sum(d.incidents)
+    headline = f"{deployed} deployed · {failed} failed or skipped · {incidents} {'Incident' if incidents == 1 else 'Incidents'}"
+    return stacked_chart(
+        title="Deploys and Incidents",
+        headline=headline,
+        aria=f"Deploys per {w.grain}: {headline}",
+        grain=w.grain,
+        bins=w.bins,
+        series=[Series("Deployed", "var(--good)", d.deployed), Series("Failed or skipped", "var(--bad)", d.failed)],
+        lanes=[Lane("Incidents", "diamond", "var(--bad)", d.incidents)],
+    )
 
 
 def metrics(request: HttpRequest) -> HttpResponse:
     names = numbers.repo_names()
     selected = [r for r in names if r in request.GET.getlist("repo")]
     window = numbers.make_window(request.GET.get("window", ""), timezone.now().date(), numbers.earliest_day())
-    data = numbers.factory_numbers(window, selected)
+    data = numbers.factory_numbers(window, selected, configured_apps())
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     ago = None
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         ago = max(0, int((timezone.now() - done).total_seconds() // 60))
-    context = _context("metrics")
+    context = _context("metrics") | {"worktrees": _worktrees(request)}
     context |= {
         "windows": [
             {"label": label, "url": _url(key, selected), "current": key == window.key}
