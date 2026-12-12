@@ -59,7 +59,13 @@ systemctl --user stop "$TIMER"
 mkdir -p "$(dirname "$DB")"
 if [[ -f $DB ]]; then
   rm -f "$backup"
-  sqlite3 "$DB" ".backup '$backup'"
+  # SQLite's online backup through Python's sqlite3 module: bosgame has no sqlite3 command.
+  python3 - "$DB" "$backup" <<'PY'
+import sqlite3, sys
+src, dst = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
+with dst:
+    src.backup(dst)
+PY
 fi
 
 if dash "$UV" run --no-sync python manage.py migrate --noinput &&

@@ -176,6 +176,21 @@ def test_board_issues_take_their_kind_from_their_label(fake: FakeGitHub) -> None
     assert WorkItem.objects.get(repo=BOARD, number=5).kind == "incident"
 
 
+def test_a_tracked_board_issue_stripped_of_its_labels_still_updates(fake: FakeGitHub) -> None:
+    issue = {**fixture("issues")[0], "number": 5, "labels": [{"name": "incident"}, {"name": "ready-for-human"}]}
+    fake.route(f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc", [issue])
+    fake.route(f"/repos/{BOARD}/issues?state=all&sort=updated&direction=desc", [issue])
+    fake.route(f"/repos/{BOARD}/issues/5/events", [])
+    fake.route(f"/repos/{BOARD}/issues/5/comments", [])
+    collect(fake)
+    closed = {**issue, "state": "closed", "labels": [], "updated_at": timezone.now().isoformat(), "closed_at": timezone.now().isoformat()}
+    fake.route(f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc", [])
+    fake.route(f"/repos/{BOARD}/issues?state=all&sort=updated&direction=desc", [closed])
+    collect(fake)
+    item = WorkItem.objects.get(repo=BOARD, number=5)
+    assert (item.kind, item.state, item.labels) == ("incident", "closed", [])
+
+
 def test_running_collect_twice_appends_no_duplicate_events(fake: FakeGitHub) -> None:
     collect(fake)
     first = Event.objects.count()
