@@ -14,6 +14,15 @@ The database is `~/.local/state/factory-dashboard/db.sqlite3`; set `FACTORY_DASH
 
 Reads `~/.config/factory-relay/apps.json` (or `FACTORY_APPS_JSON`) and fills the database from GitHub for every app repo and the Board, with a token from `host/factory-github-token` (or `FACTORY_GITHUB_TOKEN`). Requests are ETag-cached in the database; below 20% of the rate limit it collects only what Now needs. Tests run on recorded responses in `dashboard/tests/fixtures/` (`record` re-records them from public repos).
 
+`collect` also reads what only the host has: new lines of `deploys.jsonl` (Deploys, each also an Event), the units' state, the autodeploy pause flags and `relay.json` (`FACTORY_RELAY_STATE`, default `~/.local/state/factory-relay`), and the latest weekly report (`FACTORY_REPORT_STATE`, default `~/.local/state/factory-report`) with the audit's answer from its Board issue. A host change (a unit's result, a pause or unpause) is appended as an Event. A merged Agent PR is deployed by the first `deployed` Deploy of its app after the merge (`core.local.deployed_at`); repos without autodeploy, including `software-factory`, end at merged.
+
+### Backfill
+
+    uv run --project dashboard python manage.py collect --since 2026-01-01
+    uv run --project dashboard python manage.py import_local
+
+`collect --since <date>` runs the same code path over every issue and PR changed since that date, with their Events and comments, and over the runs and artifacts GitHub still keeps (90 days). `import_local` then imports what GitHub no longer has: the old dashboard's metrics cache (`FACTORY_METRICS_CACHE`, default `~/.local/state/factory-dashboard/metrics`; a file's mtime is the run's finish time), all of `deploys.jsonl`, `history.jsonl` as one Report per week with totals only, and `latest.json` for the latest week's detail. Override the directories with `--metrics-dir`, `--relay-state` and `--report-state`. It prints counts, to compare with the old dashboard at the cutover, and running it twice adds nothing.
+
 ## Serve
 
     uv run --locked --project dashboard gunicorn factory_dashboard.wsgi --worker-class gthread --workers 2 --threads 4 --bind 0.0.0.0:8600

@@ -1,12 +1,15 @@
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
 
 from core.collect import run_collection
 from core.github import Client, mint_token, urllib_transport
+from core.local import Paths, collect_local
 
 
 def configured_repos(cfg: dict[str, Any]) -> list[str]:
@@ -22,6 +25,9 @@ def configured_repos(cfg: dict[str, Any]) -> list[str]:
 class Command(BaseCommand):
     help = "Collect the factory's state from GitHub into the database."
 
+    def add_arguments(self, parser: Any) -> None:
+        parser.add_argument("--since", help="backfill: read every issue, PR and run since this date (YYYY-MM-DD)")
+
     def handle(self, *args: Any, **options: Any) -> None:
         path = Path(os.environ.get("FACTORY_APPS_JSON") or Path.home() / ".config" / "factory-relay" / "apps.json")
         try:
@@ -29,11 +35,20 @@ class Command(BaseCommand):
         except (OSError, ValueError) as e:
             raise CommandError(f"cannot read {path}: {e}") from e
         token = os.environ.get("FACTORY_GITHUB_TOKEN") or mint_token()
-        collection = run_collection(Client(urllib_transport, token), cfg["board"], configured_repos(cfg))
+        since = None
+        if options["since"]:
+            try:
+                since = datetime.fromisoformat(options["since"]).replace(tzinfo=UTC)
+            except ValueError as e:
+                raise CommandError(f"--since wants a date like 2026-01-31: {e}") from e
+        client = Client(urllib_transport, token)
+        collection = run_collection(client, cfg["board"], configured_repos(cfg), since)
+        local = collect_local(client, cfg, Paths.default(path.parent), timezone.now())
         note = " (rate limit low: collected only what Now needs)" if collection.low_rate_limit else ""
         self.stdout.write(
             f"collected in {collection.duration_s:.1f}s: {collection.api_calls} calls, "
             f"{collection.not_modified} not modified, {collection.errors} errors{note}"
         )
+        self.stdout.write("local: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in local.items()))
         if collection.errors:
             raise CommandError("some requests failed")

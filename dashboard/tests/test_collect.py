@@ -318,3 +318,10 @@ def test_a_low_rate_limit_collection_is_not_the_since_anchor(fake):
     collect(fake)  # starts from scratch, so it reads the history the first skipped
     assert Run.objects.count() == 2
     assert Event.objects.exists()
+
+
+def test_a_backfill_anchors_on_the_given_date_whatever_the_last_collection(fake):
+    collect(fake)
+    run_collection(Client(fake), BOARD, [APP_REPO, BOARD], backfill_since=timezone.now() - timedelta(days=3650))
+    assert Collection.objects.count() == 2
+    assert WorkItem.objects.filter(repo=APP_REPO).count() == 3
