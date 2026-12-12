@@ -129,3 +129,6 @@ main{padding:0 var(--gutter)}
 .tip b{display:block;font-weight:600;margin-bottom:2px}
 .tip div{display:flex;align-items:center;gap:6px}
 .tip i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.foot{padding:24px var(--gutter);color:var(--muted);font-size:13px}.foot button{all:unset;cursor:pointer;text-decoration:underline dotted}
+.wt{display:inline-flex;align-items:center;margin-left:10px;color:var(--muted)}.wt svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5}.wt .busy-t{display:none;margin-left:4px;font-size:12px}.wt.busy svg{display:none}.wt.busy .busy-t{display:inline}
+.wtc{width:1%;text-align:right}.wtc .wt{margin-left:0}

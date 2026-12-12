@@ -8,5 +8,6 @@ urlpatterns = [
     path("activity", views.activity, name="activity"),
     path("metrics", views.metrics, name="metrics"),
     path("report", views.report, name="report"),
+    path("worktrees", views.worktrees, name="worktrees"),
     path("healthz", views.healthz, name="healthz"),
 ]
