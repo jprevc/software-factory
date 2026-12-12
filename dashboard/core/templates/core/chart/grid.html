@@ -1,0 +1,1 @@
+{% for t in chart.yticks %}<line class="gl" x1="{{ chart.left|floatformat:1 }}" x2="{{ chart.right|floatformat:1 }}" y1="{{ t.y|floatformat:1 }}" y2="{{ t.y|floatformat:1 }}"/>{% endfor %}
