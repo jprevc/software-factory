@@ -9,7 +9,8 @@
       Summarise this machine's Claude Code sessions as JSON (numbers, tool names, command
       names; never prompt or tool text). The desktop pipes it to bosgame daily.
   factory-report weekly [--days 7] [--dry-run]
-      On bosgame: the factory's runs and PRs (from the dashboard's data) plus every machine's
+      On bosgame: the factory's runs and PRs (from the dashboard's /api/report; it fails when the
+      dashboard is down) plus every machine's
       sessions, as a report issue on the private board, labelled `report`. The board then runs
       factory-audit on it.
 
@@ -23,7 +24,6 @@ import os
 import re
 import shlex
 import socket
-import statistics
 import subprocess
 import sys
 import urllib.request
@@ -32,7 +32,8 @@ from pathlib import Path
 BIG = 20_000            # characters: a tool result this large is a waste suspect
 REPEAT = 3              # the same Read this many times in a session is a waste suspect
 STATE = Path.home() / ".local/state/factory-report"
-DASHBOARD_DATA = Path.home() / ".local/state/factory-dashboard/data.json"
+DASHBOARD_URL = "http://bosgame:8600"
+STALE_HOURS = 1         # older dashboard data gets a line at the top of the Report
 CONFIG_DIR = Path.home() / ".config/factory-relay"
 TOKEN_CMD = Path.home() / ".local/bin/factory-github-token"
 # Commands named with their first argument too (`git status`, `gh pr`): the rest of a command
@@ -94,14 +95,6 @@ def describe(name, inp):
     if name == "Skill":
         return inp.get("skill", "?")
     return ""
-
-
-def outcome(m):
-    """A run's FACTORY_RESULT; `none (<how the session ended>)` without one; `not recorded` for
-    artifacts from before the result was recorded."""
-    if "result" not in m:
-        return "not recorded"
-    return m["result"] or (f"none ({m['subtype']})" if m.get("subtype") else "none")
 
 
 def result_size(content):
@@ -271,10 +264,6 @@ def fmt_tokens(n):
     return f"{n / 1e6:.1f} M" if n >= 1e6 else f"{n / 1e3:.0f} k"
 
 
-def hours(a, b):
-    return (parse_time(b) - parse_time(a)).total_seconds() / 3600
-
-
 def table(head, rows):
     if not rows:
         return "_none_\n"
@@ -283,65 +272,53 @@ def table(head, rows):
     return "\n".join(lines) + "\n"
 
 
-def in_window(t, since):
-    return bool(t) and parse_time(t) >= since
+def fetch_report(since, until):
+    """The dashboard's /api/report for the days `since` to `until`. No fallback: a dashboard that is down fails the run."""
+    url = f"{DASHBOARD_URL}/api/report?since={since.isoformat()}&until={until.isoformat()}"
+    with urllib.request.urlopen(url, timeout=30) as r:
+        return json.loads(r.read())
 
 
-def factory_section(data, since):
-    runs = [m for m in data.get("metrics", []) if in_window(m.get("finished"), since)]
-    prs = data.get("prs", [])
-    merged = [p for p in prs if in_window(p.get("merged"), since)]
-    opened = [p for p in prs if in_window(p.get("created"), since)]
-    stale = [p for p in prs if p["state"] == "open" and hours(p["created"], now().isoformat()) > 72]
-    board = [i for i in data.get("issues", []) if i.get("board")]
-    inc_new = [i for i in board if in_window(i.get("created"), since)]
-    inc_closed = [i for i in board if in_window(i.get("closed"), since)]
-    cost = sum(m.get("cost_estimate_usd") or 0 for m in runs)
-    totals = {"runs": len(runs), "cost": round(cost, 2), "merged": len(merged), "opened": len(opened),
-              "incidents": len(inc_new)}
+def stale_line(collected_at, at):
+    """A line for the top of the Report when the dashboard's last good collection is over an hour old."""
+    if not collected_at:
+        return "Dashboard data: no successful collection yet, so the factory numbers are empty.\n\n"
+    age = (at - parse_time(collected_at)).total_seconds() / 3600
+    if age <= STALE_HOURS:
+        return ""
+    return f"Dashboard data is {age:.1f} h old: its last successful collection finished at {collected_at}.\n\n"
+
+
+def factory_section(rep):
+    """The factory half of the Report, from the dashboard's `factory` numbers; and its totals."""
+    f = rep["factory"]
+    totals = f["totals"]
     md = ["## Factory runs\n"]
-    if merged:
-        ttm = statistics.median(hours(p["created"], p["merged"]) for p in merged)
-        totals["median_hours_to_merge"] = round(ttm, 1)
-    md.append(f"{len(runs)} runs, ${cost:.2f} (API-equivalent, from the subscription). "
-              f"Agent PRs: {len(opened)} opened, {len(merged)} merged"
-              + (f", median {totals['median_hours_to_merge']} h from PR to merge" if merged else "")
-              + f". Incidents: {len(inc_new)} filed, {len(inc_closed)} closed.\n")
-
+    md.append(f"{totals['runs']} runs ({totals['stuck']} stuck, {totals['asked_you']} asked you, "
+              f"{totals['impl_no_result']} implement without a result), ${totals['cost']:.2f} "
+              f"(API-equivalent, from the subscription). Agent PRs: {totals['opened']} opened, {totals['merged']} merged"
+              + (f", median {totals['median_hours_to_merge']} h from PR to merge" if totals["median_hours_to_merge"] is not None else "") + ".\n")
     md.append("\n### Outcomes\n")
-    rows = []
-    for kind in ("implement", "triage", "steward", "audit", "retro"):
-        k = [m for m in runs if m.get("kind") == kind]
-        if not k:
-            continue
-        res = collections.Counter(outcome(m) for m in k)
-        rows.append([kind, len(k), ", ".join(f"{r} {n}" for r, n in res.most_common()),
-                     f"${sum(m.get('cost_estimate_usd') or 0 for m in k):.2f}",
-                     f"{statistics.median((m.get('duration_ms') or 0) / 60000 for m in k):.1f} min",
-                     f"{statistics.median(m.get('turns') or 0 for m in k):.0f}"])
-    md.append(table(["kind", "runs", "results", "cost", "median time", "median turns"], rows))
-    if merged:
+    md.append(table(["kind", "runs", "results", "cost", "median time", "median turns"], [
+        [o["kind"], o["runs"], ", ".join(f"{r} {n}" for r, n in o["results"].items()), f"${o['cost']:.2f}",
+         f"{o['median_minutes']:.1f} min", f"{o['median_turns']:.0f}"] for o in f["outcomes"]]))
+    if f["merged"]:
         md.append("\nMerged:\n")
-        md += [f"- {p['repo']}#{p['number']} {p['title']}: {hours(p['created'], p['merged']):.0f} h, "
-               f"{p.get('steward_rounds', 0)} steward rounds\n" for p in merged]
-    if stale:
-        md.append("\nOpen for more than 3 days (waiting on you?):\n")
-        md += [f"- {p['url']} ({', '.join(p['labels']) or 'no labels'})\n" for p in stale]
-
+        md += [f"- {p['repo']}#{p['number']} {p['title']}: "
+               f"{'?' if p['hours_to_merge'] is None else format(p['hours_to_merge'], '.0f')} h, "
+               f"{p['rounds']} steward rounds\n" for p in f["merged"]]
+    if f["waiting"]:
+        md.append("\nWaiting on you:\n")
+        md += [f"- {w['url'] or w['repo'] + '#' + str(w['number'])} ({', '.join(w['labels']) or w['kind']})\n"
+               for w in f["waiting"]]
     md.append("\n### The most expensive runs\n")
-    top = sorted(runs, key=lambda m: -(m.get("cost_estimate_usd") or 0))[:3]
-    md.append(table(["run", "kind", "result", "cost", "turns", "tools", "results > 20k"], [
-        [f"[{m['repo'].split('/')[1]}#{m['issue']}]({m['run']})", m.get("kind"), outcome(m),
-         f"${m.get('cost_estimate_usd') or 0:.2f}", m.get("turns"),
-         ", ".join(f"{k} {v}" for k, v in sorted((m.get("tools") or {}).items(), key=lambda x: -x[1])[:5]),
-         "; ".join(f"{t} {w} {c // 1000}k".replace("  ", " ") for t, w, c in m.get("big_results") or [])
-         or m.get("tool_results_over_20k", 0)]
-        for m in top]))
-    skills = collections.Counter(s for m in runs for s in m.get("skills") or [])
-    impl = [m for m in runs if m.get("kind") == "implement"]
-    if impl:
-        md.append(f"\nSkills used: {', '.join(f'{s} {n}' for s, n in skills.most_common()) or 'none'}. "
-                  f"`tdd` in {sum('tdd' in str(m.get('skills')) for m in impl)} of {len(impl)} implement runs.\n")
+    md.append(table(["run", "kind", "result", "cost", "turns", "tools"], [
+        [f"[{m['repo'].split('/')[1]}#{m['issue']}]({m['url']})", m["kind"], m["result"] or "none",
+         f"${m['cost']:.2f}", m["turns"], ", ".join(f"{k} {v}" for k, v in m["tools"].items())]
+        for m in f["top_runs"]]))
+    if f["implement_runs"]:
+        md.append(f"\nSkills used: {', '.join(f'{s} {n}' for s, n in f['skills'].items()) or 'none'}. "
+                  f"`tdd` in {f['tdd_implement_runs']} of {f['implement_runs']} implement runs.\n")
     return "".join(md), totals
 
 
@@ -415,12 +392,18 @@ def sessions_section(files, since):
 
 
 def trend(history):
-    rows = [[h["week"], h["factory"]["runs"], f"${h['factory']['cost']:.2f}", h["factory"]["merged"],
-             h["factory"].get("median_hours_to_merge", "-"), h["sessions"]["sessions"],
-             fmt_tokens(h["sessions"]["input_tokens"]), h["sessions"]["big_results"]]
-            for h in history[-6:]]
+    rows = [[h["week"], h["factory"].get("runs", "-"), f"${h['factory'].get('cost', 0):.2f}",
+             h["factory"].get("merged", "-"), h["factory"].get("median_hours_to_merge") or "-",
+             h["sessions"].get("sessions", "-"), fmt_tokens(h["sessions"].get("input_tokens", 0)),
+             h["sessions"].get("big_results", "-")]
+            for h in history]
     return "## Trend\n\n" + table(["week", "factory runs", "cost", "PRs merged", "h to merge",
                                    "your sessions", "your input tokens", "results > 20k"], rows)
+
+
+def trend_rows(rep, week, ftot, stot):
+    """The past Report rows from the dashboard, then this week's totals, added in memory."""
+    return [r for r in rep["reports"] if r["week"] != week] + [{"week": week, "factory": ftot, "sessions": stot}]
 
 
 def github_post(path, body):
@@ -432,32 +415,34 @@ def github_post(path, body):
         return json.loads(r.read())
 
 
-def weekly(args):
+def render_weekly(rep, smd, stot, week, at):
+    """The Report issue's body: the dashboard's factory numbers, the sessions section, the Trend."""
+    fmd, ftot = factory_section(rep)
+    body = (f"{stale_line(rep['collected_at'], at)}Week from {week}. Numbers only: no prompt, transcript or tool text. "
+            f"factory-audit reads this and proposes changes to the factory as a PR, or says why not.\n\n"
+            f"{fmd}\n{smd}\n{trend(trend_rows(rep, week, ftot, stot))}\n<!-- factory-report {week} -->\n")
+    return body, ftot
+
+
+def weekly(args, fetch=fetch_report):
     since = now() - dt.timedelta(days=args.days)
-    week = (now() - dt.timedelta(days=args.days)).date().isoformat()
-    data = json.loads(DASHBOARD_DATA.read_text())
+    week = since.date().isoformat()
+    rep = fetch(since.date(), since.date() + dt.timedelta(days=args.days - 1))   # whole days, both ends included
     STATE.mkdir(parents=True, exist_ok=True)
     mine = STATE / f"sessions-{socket.gethostname()}.json"
     r = subprocess.run([sys.executable, __file__, "sessions", "--days", str(args.days + 1)],
                        capture_output=True, text=True, check=True)
     mine.write_text(r.stdout)
-    fmd, ftot = factory_section(data, since)
     smd, stot, sdetail = sessions_section(sorted(STATE.glob("sessions-*.json")), since)
-    hist_file = STATE / "history.jsonl"
-    history = [json.loads(ln) for ln in hist_file.read_text().splitlines()] if hist_file.exists() else []
-    history = [h for h in history if h["week"] != week] + [{"week": week, "factory": ftot, "sessions": stot}]
-    body = (f"Week from {week}. Numbers only: no prompt, transcript or tool text. "
-            f"factory-audit reads this and proposes changes to the factory as a PR, or says why not.\n\n"
-            f"{fmd}\n{smd}\n{trend(history)}\n<!-- factory-report {week} -->\n")
+    body, ftot = render_weekly(rep, smd, stot, week, now())
     (STATE / f"report-{week}.md").write_text(body)
     if args.dry_run:
         print(body)
         return
-    board = data["board"]
+    board = rep["board"]
     issue = github_post(f"/repos/{board}/issues", {
         "title": f"Factory report: week from {week}", "body": body, "labels": ["report"]})
-    hist_file.write_text("".join(json.dumps(h) + "\n" for h in history))
-    # For the dashboard's Weekly report section; the issue stays the record and the audit's trigger.
+    # For the dashboard's collection to read; the issue stays the record and the audit's trigger.
     (STATE / "latest.json").write_text(json.dumps({
         "week": week, "filed": now().isoformat(timespec="seconds"), "board": board,
         "issue": issue["number"], "url": issue["html_url"], "factory": ftot, "sessions": stot,
@@ -479,7 +464,10 @@ def main():
     w.add_argument("--days", type=int, default=7)
     w.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    {"execution": execution, "sessions": sessions, "weekly": weekly}[args.cmd](args)
+    if args.cmd == "weekly":
+        weekly(args)
+    else:
+        {"execution": execution, "sessions": sessions}[args.cmd](args)
 
 
 if __name__ == "__main__":
