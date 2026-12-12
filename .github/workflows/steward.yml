@@ -245,10 +245,13 @@ jobs:
           claude_args: >-
             --max-budget-usd ${{ inputs.budget-usd }}
             --allowedTools Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch
+          # No background tasks: a headless session that ends its turn with a subagent or shell still running
+          # loses that work and prints no FACTORY_RESULT (pursegraph #264). Foreground subagents still work.
           settings: |
             {
               "attribution": {"commit": "", "pr": ""},
               "includeCoAuthoredBy": false,
+              "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
               "permissions": {
                 "deny": [
                   "AskUserQuestion",
