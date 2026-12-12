@@ -3,14 +3,14 @@
   <div class="now-tables">
     <section aria-labelledby="h-waiting">
       <h2 id="h-waiting">Waiting on you ({{ waiting_rows|length }})</h2>
-      {% if waiting_rows %}<table class="board" id="waiting"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Why</th><th>Waiting</th></tr></thead>
-      <tbody>{% include "core/now_rows.html" with rows=waiting_rows flight=False %}</tbody></table>
+      {% if waiting_rows %}<table class="board" id="waiting"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Why</th><th>Waiting</th>{% if worktrees %}<th></th>{% endif %}</tr></thead>
+      <tbody>{% include "core/now_rows.html" with rows=waiting_rows flight=False worktrees=worktrees %}</tbody></table>
       {% else %}<p class="empty">Nothing waits on you.</p>{% endif %}
     </section>
     <section aria-labelledby="h-flight">
       <h2 id="h-flight">In flight ({{ flight_rows|length }})</h2>
-      {% if flight_rows %}<table class="board" id="flight"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Stage</th><th>Job</th><th>In station</th></tr></thead>
-      <tbody>{% include "core/now_rows.html" with rows=flight_rows flight=True %}</tbody></table>
+      {% if flight_rows %}<table class="board" id="flight"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Stage</th><th>Job</th><th>In station</th>{% if worktrees %}<th></th>{% endif %}</tr></thead>
+      <tbody>{% include "core/now_rows.html" with rows=flight_rows flight=True worktrees=worktrees %}</tbody></table>
       {% else %}<p class="empty">Nothing is in flight.</p>{% endif %}
     </section>
   </div>

@@ -1,0 +1,7 @@
+<div class="col-board"><h3>{{ title }}</h3>
+{% if note %}<p class="m">{{ note }}</p>{% endif %}
+<table>{% for r in rows %}<tr>
+  <th scope="row">{{ r.label }}</th><td class="v">{{ r.value }}</td>
+  <td class="m">{% if r.change %}{{ r.change }}{% if r.word %} <b class="w-{{ r.word }}">{{ r.word }}</b>{% endif %}{% endif %}</td>
+  <td>{% if r.bars %}<svg class="wk-bars" viewBox="0 0 {{ r.width }} 24" role="img" aria-label="{{ r.label }} by week">{% for title, x, y, h, sel in r.bars %}<rect{% if sel %} class="on"{% endif %} x="{{ x }}" y="{{ y }}" width="8" height="{{ h }}"><title>{{ title }}</title></rect>{% endfor %}</svg>{% endif %}</td>
+</tr>{% endfor %}</table></div>

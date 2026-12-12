@@ -1,0 +1,76 @@
+{% extends "core/base.html" %}
+{% load shell %}
+{% block content %}
+<form class="filters" aria-label="Week">
+  <h2 class="wk-title">{% if now %}This week so far{% elif report %}Week from {{ week_text }}{% else %}Report{% endif %}</h2>
+  <nav aria-label="Weeks">
+    {% if earlier %}<a href="{{ earlier }}">← Earlier</a>{% else %}<span class="off">← Earlier</span>{% endif %}
+    {% for c in chips %}<a href="{{ c.url }}"{% if c.current %} aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}
+    <a href="/report?week=now"{% if now %} aria-current="true"{% endif %}>So far</a>
+    {% if later %}<a href="{{ later }}">Later →</a>{% else %}<span class="off">Later →</span>{% endif %}
+  </nav>
+</form>
+{% if empty %}<p class="empty">No Report filed yet. <a href="/report?week=now">This week so far</a> shows the factory's numbers.</p>{% else %}
+<p class="census">{% for label, value in census %}<span><b>{{ value }}</b> {{ label }}</span>{% endfor %}</p>
+{% if now %}<p class="m">The factory's numbers since the last Report was filed. Sessions and the audit come with Monday's Report.</p>{% endif %}
+
+<section class="ledger">
+  <h2>Follow-through</h2>
+  <p class="m">Did it work? Every change and suggestion, judged by the next Report.</p>
+  <table>
+    <thead><tr><th scope="col">Week</th><th scope="col">Kind</th><th scope="col">What the audit did or asked</th><th scope="col">Number</th><th scope="col">By the next Report</th></tr></thead>
+    <tbody>{% include "core/report/ledger_rows.html" %}{% if older_url %}<tr class="more"><td colspan="5"><a href="{{ older_url }}" hx-get="{{ older_url }}" hx-target="closest tr" hx-swap="outerHTML">Show older weeks</a></td></tr>{% endif %}</tbody>
+  </table>
+</section>
+
+{% if not now %}
+<section class="unexplained">
+  <h2>Still unexplained</h2>
+  {% if unexplained is None %}<pre class="md">{{ report.audit_markdown|default:"The audit has not answered this Report yet." }}</pre>
+  {% elif unexplained %}<ul>{% for u in unexplained %}<li><b>{{ u.lead }}</b><div class="m">What would explain it: {{ u.would_explain }}</div></li>{% endfor %}</ul>
+  {% else %}<p class="m">Nothing left unexplained.</p>{% endif %}
+</section>
+{% endif %}
+
+<section class="board">
+  <h2>Numbers · against the week before</h2>
+  <div class="two">
+    {% include "core/report/board_column.html" with title="Factory" rows=factory_rows note="" %}
+    {% if now %}{% include "core/report/board_column.html" with title="Your sessions" rows=session_rows note="Come with Monday's Report." %}
+    {% else %}{% include "core/report/board_column.html" with title="Your sessions" rows=session_rows note="" %}{% endif %}
+  </div>
+</section>
+
+<section class="onboard">
+  <h2>The Report on the Board</h2>
+  {% if report and report.work_item %}<p>{% kind_badge "report" %} <a href="{{ report.work_item.url }}">{{ board_ref }}</a> <span class="m">filed {{ report.filed_at|date:"j M H:i" }}</span></p>
+  {% else %}<p class="m">{% if now %}Not filed yet.{% else %}No Board issue recorded for this week.{% endif %}</p>{% endif %}
+</section>
+
+<section class="evidence">
+  <h2>Evidence</h2>
+  <h3>Factory runs by kind</h3>
+  {% if evidence.by_kind %}<table><thead><tr><th scope="col">Kind</th><th scope="col">Runs</th><th scope="col">Results</th><th scope="col">Cost</th><th scope="col">Median time</th><th scope="col">Median turns</th></tr></thead>
+  <tbody>{% for k in evidence.by_kind %}<tr><th scope="row">{{ k.kind }}</th><td>{{ k.runs }}</td><td>{% for name, n in k.results %}<span class="plate plate-result">{{ name }} {{ n }}</span> {% endfor %}</td><td>${{ k.cost|floatformat:2 }}</td><td>{{ k.median_minutes|floatformat:1 }} min</td><td>{{ k.median_turns|floatformat:0 }}</td></tr>{% endfor %}</tbody></table>
+  {% else %}<p class="m">No runs in this period.</p>{% endif %}
+  <h3>The most expensive runs</h3>
+  {% if evidence.expensive %}<table><thead><tr><th scope="col">Run</th><th scope="col">Kind</th><th scope="col">Result</th><th scope="col">Cost</th><th scope="col">Turns</th></tr></thead>
+  <tbody>{% for r in evidence.expensive %}<tr><th scope="row">{% if r.url %}<a href="{{ r.url }}">{{ r.job }}</a>{% else %}{{ r.job }}{% endif %}</th><td>{{ r.kind }}</td><td>{{ r.result|default:r.conclusion }}</td><td>${{ r.cost_usd|default:0|floatformat:2 }}</td><td>{{ r.turns|default_if_none:"—" }}</td></tr>{% endfor %}</tbody></table>
+  {% else %}<p class="m">No runs in this period.</p>{% endif %}
+  <h3>Agent PRs merged</h3>
+  {% if evidence.merged %}<table><thead><tr><th scope="col">PR</th><th scope="col">Hours</th><th scope="col">Rounds</th></tr></thead>
+  <tbody>{% for p in evidence.merged %}<tr><th scope="row"><a href="{{ p.url }}">{{ p.ref }}</a> {{ p.title }}</th><td>{{ p.hours|floatformat:0 }}</td><td>{{ p.rounds }}</td></tr>{% endfor %}</tbody></table>
+  {% else %}<p class="m">None merged in this period.</p>{% endif %}
+  {% if not now %}
+  <h3>Waste suspects in your sessions</h3>
+  {% if detail %}{% if detail.big %}<table><thead><tr><th scope="col">Tool</th><th scope="col">Times</th><th scope="col">Characters</th></tr></thead>
+  <tbody>{% for name, n, chars in detail.big %}<tr><th scope="row">{{ name }}</th><td>{{ n }}</td><td>{{ chars }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+  <p class="m">{{ detail.extra_reads|default:0 }} repeated reads · {{ detail.tool_errors|default:0 }} failed tool calls, {{ detail.denials|default:0 }} denied.</p>
+  <h3>Your largest sessions</h3>
+  <table><thead><tr><th scope="col">Project</th><th scope="col">Machine</th><th scope="col">Input tokens</th><th scope="col">Requests</th><th scope="col">Compactions</th></tr></thead>
+  <tbody>{% for project, host, size, requests, compactions in detail.largest %}<tr><th scope="row">{{ project }}</th><td>{{ host }}</td><td>{{ size }}</td><td>{{ requests }}</td><td>{{ compactions }}</td></tr>{% endfor %}</tbody></table>
+  {% else %}<p class="m">The sessions detail is kept for the latest Report only.</p>{% endif %}
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

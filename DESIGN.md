@@ -76,7 +76,22 @@ Server-rendered SVG, no charting library. Scales, ticks and bins are Python in `
 - **Ticks**: linear axes start at 0 and step 1, 2, 5 or 10 times a power of ten; log axes use 1, 2 and 5 times a power of ten. Days are bins up to 31 days; past that, weeks from Monday.
 - **Stacked columns**: at most 24px wide, 4px rounded top, square baseline, a 2px gap of ground between segments. Gridlines and the baseline are 1px hairlines (`rule` and `track`).
 - **Run kinds** use the teal ramp above (Audit and retro share the darkest step). **Agent PR outcomes**: Merged in `good`, Closed unmerged in `track`.
-- **Lanes** under the axis: Stuck is a `bad` dot, Asked you is a `you` ring; a count is printed beside a mark where the column is at least 30px wide.
+- **Lanes** under the axis: Stuck is a `bad` dot, Asked you is a `you` ring, Incidents (Deploys chart) are `bad` diamonds; a count is printed beside a mark where the column is at least 30px wide.
 - **Every chart** has `role="img"` and an `aria-label` that says its headline, and a collapsed **Table** twin with the same numbers. Colour never carries meaning alone: legend, lane names and the Table name every series.
 - **Tooltip**: every column has `tabindex="0"` and a `data-tip` JSON attribute (`{"t": title, "r": [[value, name, colour], …]}`). `chart-tip.js` (about 1 KB) builds the tooltip with `textContent`; focus shows what hover shows.
 - **Filter row**: window (7 d, 30 d default, 90 d, All) and repo chips as links, so filters live in the URL; "Clear filters" appears when a repo is chosen; the range and "collected n min ago" sit on the right. The tab does not poll. Panels sit two per row on a wall.
+
+## Report tab
+
+Layout "Follow-through": the ledger leads, the number board sits under it, evidence below the fold. `core/report.py` derives everything on read from stored Reports, Runs and Work items; `config/report-metrics.json` supplies each metric's label, unit and better direction. The tab does not poll.
+
+- **Week picker** (filter row): `← Earlier`, week chips (six around the shown week), `So far`, `Later →`; the URL carries `?week=YYYY-MM-DD` or `?week=now`. The default is the latest filed Report. `So far` is the factory's numbers since the last Report was filed, with no sessions and no audit.
+- **Census**: one line of bold numbers with their words.
+- **Ledger**: columns Week, Kind (Changed, For you, Nothing, Answer), what the audit did or asked (a PR badge, ref and state for a change), Number and By the next Report. The shown week's rows have a panel fill and a 3px ink bar at the left. Eight weeks show; "Show older weeks" is an htmx append (`/report/older`).
+- **Verdict plates** (`.plate`, uppercase label text, so colour never carries the meaning): **Met** filled `good`; **Moved** ink outline; **Not moved** muted outline; **Worse** filled `bad`; **Judged in the next Report** dashed outline. A plate is followed by `from → to · target`.
+- **Number board**: two columns, Factory and Your sessions; each row is the value, the signed change with the word *better* or *worse*, and a week-bar sparkline (one 8px bar per filed week in `track`, the shown week in `ink`, each with an SVG `<title>`). Bars are hidden with only one filed week and never include the partial week.
+- **Evidence**: plain tables in the same type as the ledger.
+- **Lead time, filed → deployed** is a scatter, one `run-implement` dot per Agent PR: x is when it was deployed (across the window), y is lead time on a log axis from 5 min to 30 d. Duration axes tick at natural steps (5 min, 15 min, 1 h, 4 h, 1 d, 3 d, 7 d, 30 d) rather than 1-2-5; durations read "12 min", "1 h 56", "28.2 d". A dashed `muted` median line is labelled at its right end. A dot is a `col` group, so it takes focus and shows a tooltip like a column. The Table twin has a row per dot: Agent PR, **Ends at** (`deployed`, or `merged` for a repo with no autodeploy), Lead time, Deployed.
+- **Estimated cost**: stacked columns by Run kind on the teal ramp, on a `$` axis.
+- **Rounds per Agent PR**: one `run-steward` column per count, 0 to 5+, each with its value printed on the cap, and a dashed `muted` vertical line between 2 and 3 labelled "steward stops after 2 (ADR 0011)".
+- **Deploys and Incidents**: Deployed in `good`, Failed or skipped in `bad`, and an Incidents lane of `bad` diamonds under the axis. Incidents are filed on the Board, so the repo filter doesn't narrow them.

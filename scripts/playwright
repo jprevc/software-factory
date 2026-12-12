@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Run a Python script with Playwright, installed on demand: it is not a dashboard dependency.
+# Uses the system Chromium when there is one (CHROMIUM overrides); otherwise installs Playwright's own.
+set -euo pipefail
+if [ -z "${CHROMIUM:-}" ]; then
+  CHROMIUM=$(command -v chromium chromium-browser google-chrome 2>/dev/null | head -n1 || true)
+fi
+if [ -z "$CHROMIUM" ]; then
+  uvx --quiet playwright install chromium >&2
+fi
+export CHROMIUM
+exec uv run --quiet --no-project --python 3.12 --with playwright python "$@"

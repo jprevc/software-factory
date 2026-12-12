@@ -118,6 +118,64 @@ if fac.extract("prose\n\n" + block + "\nPR: x") != want:
 sys.exit(bad and 1)
 PY
 
+echo "== factory-report: weekly renders a canned /api/report from a stub dashboard"
+python3 -I - <<'PY'
+import datetime as dt, http.server, importlib.machinery, importlib.util, json, sys, threading
+loader = importlib.machinery.SourceFileLoader("fr", "host/factory-report")
+spec = importlib.util.spec_from_loader("fr", loader)
+fr = importlib.util.module_from_spec(spec)
+loader.exec_module(fr)
+
+at = dt.datetime(2026, 12, 12, 12, 0, tzinfo=dt.UTC)
+def row(week, n):
+    return {"week": week, "factory": {"runs": n, "cost": 1.5, "merged": 1}, "sessions": {"sessions": n, "input_tokens": 2000, "big_results": 0}}
+canned = {
+    "since": "2026-12-05", "until": "2026-12-12", "board": "o/board",
+    "collected_at": "2026-12-12T11:30:00+00:00",
+    "reports": [row(f"2026-11-{d}", d) for d in (10, 11, 12, 13, 14, 15)],
+    "factory": {
+        "totals": {"runs": 4, "cost": 3.0, "stuck": 1, "asked_you": 1, "merged": 1, "opened": 2,
+                   "median_hours_to_merge": 8.0, "impl_no_result": 1},
+        "outcomes": [{"kind": "implement", "runs": 2, "results": {"pr": 1, "none (error)": 1}, "cost": 2.0,
+                      "median_minutes": 2.0, "median_turns": 10}],
+        "merged": [{"repo": "o/a", "number": 5, "title": "Fix it", "url": "u", "hours_to_merge": 8.0, "rounds": 1}],
+        "waiting": [{"repo": "o/a", "number": 7, "title": "Q", "url": "https://x/7", "kind": "issue", "labels": ["needs-info"]}],
+        "top_runs": [{"repo": "o/a", "issue": 5, "kind": "implement", "result": "pr", "url": "https://r/1",
+                      "cost": 1.5, "turns": 10, "tools": {"Bash": 3}}],
+        "skills": {"tdd": 1}, "tdd_implement_runs": 1, "implement_runs": 2,
+    },
+}
+seen = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        seen.append(self.path)
+        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(canned).encode())
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+fr.DASHBOARD_URL = f"http://127.0.0.1:{srv.server_port}"
+rep = fr.fetch_report(dt.date(2026, 12, 5), dt.date(2026, 12, 12))
+bad = 0
+def expect(cond, what):
+    global bad
+    if not cond:
+        print(f"factory-report: {what}"); bad += 1
+expect(seen == ["/api/report?since=2026-12-05&until=2026-12-12"], f"requested {seen}")
+smd, stot = "## Your sessions\n", {"sessions": 9, "input_tokens": 5000, "big_results": 2}
+body, ftot = fr.render_weekly(rep, smd, stot, "2026-12-05", at)
+expect("## Factory runs" in body and "implement without a result" in body, "factory section missing")
+expect("Waiting on you" in body and "https://x/7" in body, "waiting list missing")
+expect(ftot["impl_no_result"] == 1, "impl_no_result not in the totals")
+trend = body.split("## Trend")[1]
+expect(trend.count("\n| 2026-") == 7 and "| 2026-12-05 | 4 |" in trend and "| 2026-11-10 |" in trend, "trend is not the 6 rows plus this week")
+expect(not body.startswith("Dashboard data is"), "stale line on fresh data")
+old, _ = fr.render_weekly({**rep, "collected_at": "2026-12-12T10:00:00+00:00"}, smd, stot, "2026-12-05", at)
+expect(old.startswith("Dashboard data is 2.0 h old"), "no stale line at 2 h")
+src = open("host/factory-report").read()
+expect("data.json" not in src and "history.jsonl" not in src, "still mentions data.json or history.jsonl")
+sys.exit(bad and 1)
+PY
+
 echo "== permissions: no called job asks for more than its caller grants"
 # GitHub refuses such a run at startup, for every event, with no comment anywhere (pursegraph #262).
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'

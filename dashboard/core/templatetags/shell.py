@@ -27,6 +27,12 @@ def kind_badge(kind: str) -> dict[str, str]:
     return {"kind": kind, "label": KIND_LABELS[kind]}
 
 
+@register.inclusion_tag("core/worktree.html")
+def worktree_link(pr: object) -> dict[str, str]:
+    """The open-in-worktree button for an open Agent PR (`wt:` URL handler); the caller checks the cookie."""
+    return {"url": pr.url}  # type: ignore[attr-defined]
+
+
 @register.simple_tag
 def poll(url: str, seconds: int = 60) -> str:
     """The htmx attributes for a partial that refreshes every `seconds`, only in a visible tab."""

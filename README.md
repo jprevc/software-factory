@@ -122,11 +122,11 @@ Start a PR comment (conversation, review or inline) with `factory:` to say how w
 - `factory-report weekly` (bosgame, `host/systemd/factory-report.timer`, Mondays 07:00) adds the dashboard's runs and PRs and bosgame's own sessions, and files **Factory report: week from <date>** on the board, labelled `report`:
   - **Factory runs**: outcomes per run kind, merged agent PRs with time to merge and steward rounds, PRs open more than 3 days, the most expensive runs, skill use;
   - **Your sessions**: per project and machine, tokens, cache share, compactions, subagents; waste suspects (tool results over 20k by what made them, repeated reads, failed and denied calls); the largest sessions;
-  - **Trend**: the last six weeks (`~/.local/state/factory-report/history.jsonl`).
+  - **Trend**: the last six weeks (the dashboard's Report rows, plus this week).
 
   `factory-report weekly --dry-run` prints it without filing.
 - The board's `audit` job runs `skills/factory-audit` on it, on a checkout of this repo. Where a factory-run number has a cause in a skill or workflow line, it changes at most two things and opens a PR here (`agent/report-<n>`). With thin data it changes nothing. It always answers on the report: what it changed or why not, the leads it couldn't explain, and suggestions for your own sessions, which stay on the private board because this repo is public. An answered report is closed; a report the audit couldn't answer stays open.
-- The dashboard's **Weekly report** section is where you read it: the headline numbers with their change from last week, the audit's answer, the waste suspects in your sessions and the trend. `factory-report weekly` saves the numbers for it in `latest.json`; the issue is the record.
+- The dashboard's **Report** tab is where you read it: a follow-through ledger (each change and suggestion the audit made, judged against the next Report), the numbers against the week before, and the evidence behind them: runs, merged PRs and the waste suspects in your sessions. `factory-report weekly` saves the numbers for it in `latest.json`; the issue is the record.
 
 ### How an app repo calls the factory
 
