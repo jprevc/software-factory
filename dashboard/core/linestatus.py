@@ -1,0 +1,63 @@
+"""Line status: one row per host unit and per app, plus Incidents and the last Report."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from .models import Collection, Deploy, HostState, Report, WorkItem
+
+GOOD, PART, DOWN = "Good service", "Part suspended", "Down"
+STALE_AFTER = timedelta(minutes=5)
+
+
+@dataclass(frozen=True)
+class Line:
+    name: str
+    note: str
+    state: str  # Good service, Part suspended, Down, or "n open"
+    level: str  # good, part or down: the colour of the line bar
+
+
+def _unit(key: str, value: dict[str, Any], paused: set[str]) -> Line:
+    name = key.removeprefix("unit:")
+    if value.get("result") != "success":
+        return Line(name, f"last result {value.get('result') or 'unknown'}", DOWN, "down")
+    if name == "factory-autodeploy" and "autodeploy-paused" in paused:
+        return Line(name, "paused for every app", PART, "part")
+    if value.get("timer") not in (None, "active"):
+        return Line(name, f"timer {value.get('timer')}", PART, "part")
+    return Line(name, "timer active", GOOD, "good")
+
+
+def _app(name: str, paused: set[str]) -> Line:
+    last = Deploy.objects.filter(app=name).order_by("-at").first()
+    note = f"{last.sha[:7]} {last.result}" if last else "no deploys yet"
+    if f"autodeploy-paused-{name}" in paused or "autodeploy-paused" in paused:
+        return Line(name, "autodeploy paused", PART, "part")
+    if last is None or last.result == "deployed":
+        return Line(name, note, GOOD, "good")
+    return Line(name, note, DOWN if last.result == "failed" else PART, "down" if last.result == "failed" else "part")
+
+
+def line_status(cfg: dict[str, Any]) -> list[Line]:
+    host = {h.key: h for h in HostState.objects.all()}
+    paused = {k.removeprefix("paused:") for k in host if k.startswith("paused:")}
+    lines = [_unit(k, h.value, paused) for k, h in sorted(host.items()) if k.startswith("unit:")]
+    lines += [_app(a["name"], paused) for a in cfg.get("apps", []) if a.get("deploy")]
+    incidents = WorkItem.objects.filter(kind=WorkItem.Kind.INCIDENT, state="open").count()
+    lines.append(Line("Incidents", "on the Board", f"{incidents} open" if incidents else GOOD, "down" if incidents else "good"))
+    report = Report.objects.order_by("-week").first()
+    if report is not None:
+        open_report = report.work_item is not None and report.work_item.state == "open"
+        lines.append(Line("Report", f"week of {report.week}", "1 open" if open_report else GOOD, "part" if open_report else "good"))
+    return lines
+
+
+def stale_error(now: datetime) -> str | None:
+    """The warning when the last successful collection is over 5 min old; it carries the last error seen since."""
+    ok = Collection.objects.filter(ok=True).order_by("-started_at").first()
+    if ok is not None and now - ok.started_at <= STALE_AFTER:
+        return None
+    failed = Collection.objects.exclude(error="").filter(started_at__gt=ok.started_at if ok else datetime.min.replace(tzinfo=now.tzinfo)).order_by("-started_at").first()
+    since = f"last collected {int((now - ok.started_at).total_seconds() // 60)} min ago" if ok else "never collected"
+    return f"{since}: {failed.error}" if failed else since

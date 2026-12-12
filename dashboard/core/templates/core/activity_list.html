@@ -1,0 +1,17 @@
+{% load shell %}<div id="activity" class="activity" {% poll "/activity?"|add:base_query|add:"&part=list" 60 %} hx-vals='js:{shown: document.querySelectorAll("details.jr").length, open: [...document.querySelectorAll("details.jr[open]")].map(d => d.dataset.key).join(",")}'>
+  <div class="fbar">
+    <div class="frow">
+      <span class="fl">Kind</span>
+      <span class="fg">{% for k, on, href in kind_chips %}<a class="fk{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-pressed="true"{% endif %}>{% kind_badge k %}</a>{% endfor %}</span>
+      <span class="fl">Window</span>
+      <span class="fg">{% for w, label, on, href in window_chips %}<a class="fw{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</span>
+      {% if clear %}<a class="clr" href="{{ clear }}">Clear filters</a>{% endif %}
+      <span class="cnt m">{{ count }} Work item{{ count|pluralize }} · {{ event_count }} event{{ event_count|pluralize }}</span>
+    </div>
+    <div class="frow">
+      <span class="fl">Repo</span>
+      <span class="fg">{% for r, on, href in repo_chips %}<a class="fr{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-pressed="true"{% endif %}>{{ r }}</a>{% endfor %}</span>
+    </div>
+  </div>
+  {% if rows %}{% include "core/activity_more.html" %}{% else %}<p class="empty">No Work item has an Event in this window with these filters.</p>{% endif %}
+</div>

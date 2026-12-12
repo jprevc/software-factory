@@ -1,0 +1,189 @@
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+from django.utils import timezone
+
+from core.models import Deploy, Event, Run, WorkItem
+from core.pipeline import Row, derive, pipeline, waiting_on_you
+
+pytestmark = pytest.mark.django_db
+REPO = "o/app"
+BOARD = "o/factory-board"
+NOW = timezone.now()
+CFG: dict[str, Any] = {"board": BOARD, "apps": [{"name": "app", "repo": REPO, "deploy": "x"}, {"name": "plain", "repo": "o/plain"}]}
+DEPLOYED = {REPO: "app"}
+
+
+def origin(number: int = 1, labels: list[str] | None = None, kind: str = "issue", repo: str = REPO, state: str = "open") -> WorkItem:
+    return WorkItem.objects.create(kind=kind, repo=repo, number=number, title=f"t{number}", url=f"https://x/{number}",
+                                   labels=labels or [], state=state, created_at=NOW - timedelta(hours=5), updated_at=NOW - timedelta(hours=4))
+
+
+def agent_pr(of: WorkItem, number: int = 100, **fields: Any) -> WorkItem:
+    return WorkItem.objects.create(kind="agent_pr", repo=REPO, number=number, title="pr", url="https://x/pr", origin_repo=of.repo,
+                                   origin_number=of.number, created_at=NOW - timedelta(hours=2), **{"state": "open", **fields})
+
+
+def run(item: WorkItem, kind: str, status: str = "in_progress", minutes: int = 4, job: str = "") -> Run:
+    return Run.objects.create(repo=item.repo, run_id=item.number * 1000 + minutes, job=job or f"{kind} ({item.number})", kind=kind,
+                              work_item=item, status=status, started_at=NOW - timedelta(minutes=minutes))
+
+
+def stage(o: WorkItem, pr: WorkItem | None = None, runs: list[Run] | None = None, events: list[Event] | None = None) -> Row:
+    row = derive(o, pr, runs or [], events or [], DEPLOYED, NOW)
+    assert row is not None
+    return row
+
+
+@pytest.mark.parametrize(("labels", "want"), [
+    (["needs-triage"], "triage"),
+    (["ready-for-agent"], "queued"),
+    (["agent-working"], "implementing"),
+])
+def test_an_issue_without_a_pr_is_at_the_stage_its_label_names(labels: list[str], want: str) -> None:
+    assert stage(origin(labels=labels)).stage == want
+
+
+def test_a_triage_run_in_flight_is_triage_even_when_ready() -> None:
+    o = origin(labels=["ready-for-agent"])
+    row = stage(o, runs=[run(o, "triage")])
+    assert (row.stage, row.running, row.job) == ("triage", True, "triage run · 4 min")
+
+
+def test_an_implement_run_in_flight_is_implementing_though_queued() -> None:
+    o = origin(labels=["ready-for-agent"])
+    row = stage(o, runs=[run(o, "implement")])
+    assert (row.stage, row.running, row.job) == ("implementing", True, "implement run · 4 min")
+
+
+def test_a_finished_run_does_not_count_as_in_flight() -> None:
+    o = origin(labels=["ready-for-agent"])
+    assert stage(o, runs=[run(o, "implement", status="completed")]).stage == "queued"
+
+
+@pytest.mark.parametrize(("fields", "want"), [
+    ({"ci_state": ""}, "PR open"),
+    ({"ci_state": "pending"}, "CI"),
+    ({"ci_state": "red"}, "CI"),
+    ({"ci_state": "green"}, "review"),
+])
+def test_an_open_pr_is_at_the_stage_its_ci_names(fields: dict[str, Any], want: str) -> None:
+    o = origin(labels=["agent-working"])
+    assert stage(o, agent_pr(o, **fields)).stage == want
+
+
+def test_a_steward_run_in_flight_is_steward_with_its_round() -> None:
+    o = origin()
+    pr = agent_pr(o, ci_state="red")
+    done = run(pr, "steward", status="completed", minutes=60, job="steward (100, ci, b)")
+    now = run(pr, "steward", minutes=3, job="steward (100, x, b)")
+    row = stage(o, pr, runs=[done, now])
+    assert (row.stage, row.job, row.running) == ("steward", "steward round 2 · 3 min", True)
+
+
+def test_time_at_a_stage_comes_from_where_the_stage_started() -> None:
+    o = origin(labels=["ready-for-agent"])
+    queued = Event(kind="labeled", detail="ready-for-agent", at=NOW - timedelta(minutes=10))
+    assert stage(o, events=[queued]).since == queued.at
+    started, completed = NOW - timedelta(minutes=50), NOW - timedelta(minutes=20)
+    assert stage(o, agent_pr(o, ci_state="pending", ci_started_at=started)).since == started
+    assert stage(o, agent_pr(o, number=101, ci_state="green", ci_started_at=started, ci_completed_at=completed)).since == completed
+
+
+def test_a_merged_pr_is_merged_then_deployed() -> None:
+    o = origin(state="closed")
+    pr = agent_pr(o, state="merged", closed_at=NOW - timedelta(hours=1))
+    assert stage(o, pr).stage == "merged"
+    at = NOW - timedelta(minutes=5)
+    Deploy.objects.create(at=at, app="app", sha="abc", result="deployed")
+    row = stage(o, pr)
+    assert (row.stage, row.since) == ("deployed", at)
+
+
+def test_a_repo_without_autodeploy_ends_at_merged() -> None:
+    o = origin(repo="o/plain", state="closed")
+    pr = WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=5, state="merged", origin_repo="o/plain", origin_number=1,
+                                 closed_at=NOW - timedelta(hours=1))
+    Deploy.objects.create(at=NOW, app="plain", sha="abc", result="deployed")
+    assert stage(o, pr).stage == "merged"
+
+
+@pytest.mark.parametrize("kind", ["incident", "retro"])
+def test_incidents_and_retros_start_at_implementing(kind: str) -> None:
+    assert stage(origin(kind=kind, repo=BOARD)).stage == "implementing"
+
+
+def test_a_report_shows_as_implementing_only_while_its_audit_runs() -> None:
+    report = origin(kind="report", repo=BOARD)
+    assert derive(report, None, [], [], DEPLOYED, NOW) is None
+    assert stage(report, runs=[run(report, "audit")]).stage == "implementing"
+
+
+def test_later_takes_the_item_off_the_pipeline() -> None:
+    o = origin(labels=["ready-for-agent", "later"])
+    assert derive(o, None, [], [], DEPLOYED, NOW) is None
+    assert derive(o, agent_pr(o), [], [], DEPLOYED, NOW) is None
+
+
+def test_a_closed_origin_with_no_pr_is_off_the_pipeline() -> None:
+    assert derive(origin(labels=["ready-for-agent"], state="closed"), None, [], [], DEPLOYED, NOW) is None
+
+
+@pytest.mark.parametrize(("label", "why"), [
+    ("needs-info", "Needs your answer"),
+    ("needs-grilling", "Needs grilling"),
+    ("ready-for-human", "Yours to build"),
+])
+def test_a_label_that_asks_the_owner_flags_the_current_stage(label: str, why: str) -> None:
+    asked = Event(kind="labeled", detail=label, at=NOW - timedelta(hours=3))
+    row = stage(origin(labels=["needs-triage", label]), events=[asked])
+    assert (row.stage, row.waiting, row.waiting_since) == ("triage", why, asked.at)
+
+
+def test_an_issue_that_only_asks_for_info_stays_at_triage() -> None:
+    row = stage(origin(labels=["needs-info"]))
+    assert (row.stage, row.waiting) == ("triage", "Needs your answer")
+
+
+def test_a_conflict_flags_the_prs_stage() -> None:
+    o = origin()
+    row = stage(o, agent_pr(o, ci_state="green", conflict=True))
+    assert (row.stage, row.waiting) == ("review", "Merge conflict")
+
+
+def test_a_queued_item_the_factory_has_not_started_waits_on_you() -> None:
+    o = origin(labels=["ready-for-agent"])
+    fresh = Event(kind="labeled", detail="ready-for-agent", at=NOW - timedelta(minutes=5))
+    old = Event(kind="labeled", detail="ready-for-agent", at=NOW - timedelta(hours=2))
+    assert stage(o, events=[fresh]).waiting == ""
+    assert stage(o, events=[old]).waiting == "Not started"
+
+
+def test_pipeline_lists_open_origins_with_their_pr_and_leaves_out_parked_and_done() -> None:
+    a = origin(1, ["agent-working"])
+    agent_pr(a, ci_state="green")
+    origin(2, ["ready-for-agent", "later"])
+    done = origin(3, state="closed")
+    agent_pr(done, number=103, state="merged", closed_at=NOW)
+    origin(4, repo="o/plain", labels=["ready-for-agent"])
+    merged = origin(5, repo="o/plain", state="closed")
+    WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=6, state="merged", origin_repo="o/plain", origin_number=merged.number)
+    rows = pipeline(CFG, NOW)
+    assert [(r.origin.number, r.stage, r.station) for r in rows] == [(1, "review", "app"), (3, "merged", "app"), (4, "queued", "plain")]
+
+
+def test_waiting_on_you_is_oldest_first() -> None:
+    for number, hours in ((1, 1), (2, 9), (3, 4)):
+        o = origin(number, ["needs-info"])
+        Event.objects.create(work_item=o, source_id=f"e{number}", kind="labeled", detail="needs-info", at=NOW - timedelta(hours=hours))
+    assert [r.origin.number for r in waiting_on_you(pipeline(CFG, NOW), NOW)] == [2, 3, 1]
+
+
+def test_in_flight_runs_come_from_the_origin_and_its_pr() -> None:
+    o = origin(labels=["agent-working"])
+    pr = agent_pr(o, ci_state="green")
+    run(pr, "steward")
+    row = pipeline(CFG, NOW)[0]
+    assert row.stage == "steward"
+    assert isinstance(row.since, datetime)
