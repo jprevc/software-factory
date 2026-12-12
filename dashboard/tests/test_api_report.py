@@ -1,15 +1,17 @@
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.test import Client
-from django.utils import timezone
 
 from core import numbers
 from core.models import Collection, Report, Run, WorkItem
 
 pytestmark = pytest.mark.django_db
 HOST = "bosgame:8600"
+# A fixed morning: PR 5 is opened the day before ("10 hours ago") and merged today ("2 hours ago").
+# On the real clock this held only from 02:00 to 10:00 UTC.
+NOW = datetime(2026, 12, 10, 8, tzinfo=UTC)
 
 
 def get(query: str) -> dict:
@@ -19,7 +21,7 @@ def get(query: str) -> dict:
 
 
 def seed() -> datetime:
-    now = timezone.now()
+    now = NOW
     pr = WorkItem.objects.create(
         kind="agent_pr", repo="o/a", number=5, title="Fix it", url="https://x/5", state="merged",
         created_at=now - timedelta(hours=10), closed_at=now - timedelta(hours=2))
