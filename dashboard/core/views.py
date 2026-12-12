@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 from django.db import connection
 from django.http import Http404, HttpRequest, HttpResponse
@@ -8,6 +9,8 @@ from django.shortcuts import render
 from django.utils import timezone
 
 from . import activity as act
+from . import numbers
+from .charts import Lane, Series, StackedChart, stacked_chart
 from .models import Collection
 
 
@@ -26,7 +29,7 @@ TABS = [
 ]
 
 
-def _shell(key: str) -> dict[str, Any]:
+def _context(key: str) -> dict[str, Any]:
     tab = next((t for t in TABS if t.key == key), None)
     if tab is None:
         raise Http404
@@ -40,7 +43,7 @@ def _shell(key: str) -> dict[str, Any]:
 
 
 def _tab(request: HttpRequest, key: str) -> HttpResponse:
-    return render(request, "core/empty.html", _shell(key))
+    return render(request, "core/empty.html", _context(key))
 
 
 def now(request: HttpRequest) -> HttpResponse:
@@ -77,12 +80,70 @@ def activity(request: HttpRequest) -> HttpResponse:
         return render(request, "core/activity_more.html", context)
     if part == "list":
         return render(request, "core/activity_list.html", context)
-    context.update(_shell("activity"))
+    context.update(_context("activity"))
     return render(request, "core/activity.html", context)
 
 
+RUN_COLORS = ["var(--run-triage)", "var(--run-implement)", "var(--run-steward)", "var(--run-audit)"]
+
+
+def _url(window: str, repos: list[str]) -> str:
+    query = {"window": window} if window != numbers.DEFAULT_WINDOW else {}
+    params = [*query.items(), *(("repo", r) for r in repos)]
+    return "/metrics" + (f"?{urlencode(params)}" if params else "")
+
+
+def _charts(data: numbers.FactoryNumbers) -> list[StackedChart]:
+    w, runs, prs = data.window, data.runs, data.pr_outcomes
+    stuck, asked = sum(runs.stuck), sum(runs.asked_you)
+    run_chart = stacked_chart(
+        title="Runs",
+        headline=f"{runs.total} Runs · {stuck} stuck · {asked} asked you",
+        aria=f"Runs per {w.grain} by kind: {runs.total} Runs, {stuck} stuck, {asked} asked you",
+        grain=w.grain,
+        bins=w.bins,
+        series=[Series(name, RUN_COLORS[i], runs.by_kind[name]) for i, (name, _) in enumerate(numbers.RUN_KIND_GROUPS)],
+        lanes=[Lane("Stuck", "dot", "var(--bad)", runs.stuck), Lane("Asked you", "ring", "var(--you)", runs.asked_you)],
+    )
+    merged, closed = sum(prs.merged), sum(prs.closed)
+    pr_chart = stacked_chart(
+        title="Agent PR outcomes",
+        headline=f"{merged} merged · {closed} closed unmerged · {prs.open} open",
+        aria=f"Agent PRs closed per {w.grain}: {merged} merged, {closed} closed unmerged, {prs.open} open",
+        grain=w.grain,
+        bins=w.bins,
+        series=[Series("Merged", "var(--good)", prs.merged), Series("Closed unmerged", "var(--track)", prs.closed)],
+    )
+    return [run_chart, pr_chart]
+
+
 def metrics(request: HttpRequest) -> HttpResponse:
-    return _tab(request, "metrics")
+    names = numbers.repo_names()
+    selected = [r for r in names if r in request.GET.getlist("repo")]
+    window = numbers.make_window(request.GET.get("window", ""), timezone.now().date(), numbers.earliest_day())
+    data = numbers.factory_numbers(window, selected)
+    latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
+    ago = None
+    if latest:
+        done = latest.started_at + timedelta(seconds=latest.duration_s)
+        ago = max(0, int((timezone.now() - done).total_seconds() // 60))
+    context = _context("metrics")
+    context |= {
+        "windows": [
+            {"label": label, "url": _url(key, selected), "current": key == window.key}
+            for key, label in (("7d", "7 d"), ("30d", "30 d"), ("90d", "90 d"), ("all", "All"))
+        ],
+        "repo_chips": [
+            {"name": n, "on": n in selected, "url": _url(window.key, [r for r in names if (r in selected) != (r == n)])}
+            for n in names
+        ],
+        "repo_selected": bool(selected),
+        "clear_url": _url(window.key, []),
+        "range_text": f"{window.first:%-d %b} – {window.last:%-d %b} · by {window.grain}",
+        "collected_ago_min": ago,
+        "charts": _charts(data),
+    }
+    return render(request, "core/metrics.html", context)
 
 
 def report(request: HttpRequest) -> HttpResponse:

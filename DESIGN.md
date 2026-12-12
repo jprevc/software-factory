@@ -50,3 +50,15 @@ Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, hea
 - **Running pulse**: class `pulse`, off under `prefers-reduced-motion`.
 - **Activity: Journeys** (`activity_more.html`, `core/activity.py`): one `<details>` row per thread, a thread being an origin with its Agent PR (or one Host thread per day), under day headings from the thread's latest Event. The header reads kind badge, ref and title, the PR's badge and ref, comment count, Run cost, a state plate and the age of the latest Event. The **station strip** below runs Filed → Triage → Implement → PR opened → Round n → Merged → Deployed with the time under each stop; consecutive Rounds fold into "Rounds ×n". Stop colours: Filed, PR opened, Merged and Deployed use their kind's colour; Run stops use the neutral `--muted` ring (`.s-run`), never a kind colour, because `--bad` red means failure only. A good stop is filled, a failed one is red, a stop waiting on you is the larger `--you` ring. The track turns `--good` green from Merged on. The strip scrolls sideways when long.
 - **Filter bar** (`.fbar`): kind chips, window segment (24 h · 7 d default · 14 d · 30 d), repo chips, "Clear filters" and the count. The chips are plain links, so the filters live in the URL (`?kind=pr,issue&repo=o/web&window=14d`; the default window is left out). Paging appends 15 threads through htmx; polling re-fetches the shown rows every 60 s and keeps the open rows open.
+
+## Charts (Metrics tab)
+
+Server-rendered SVG, no charting library. Scales, ticks and bins are Python in `core/charts.py`; the templates in `core/templates/core/chart/` (`grid`, `columns`, `axis`, and `stacked` around them) only draw what it computed.
+
+- **Ticks**: linear axes start at 0 and step 1, 2, 5 or 10 times a power of ten; log axes use 1, 2 and 5 times a power of ten. Days are bins up to 31 days; past that, weeks from Monday.
+- **Stacked columns**: at most 24px wide, 4px rounded top, square baseline, a 2px gap of ground between segments. Gridlines and the baseline are 1px hairlines (`rule` and `track`).
+- **Run kinds** use the teal ramp above (Audit and retro share the darkest step). **Agent PR outcomes**: Merged in `good`, Closed unmerged in `track`.
+- **Lanes** under the axis: Stuck is a `bad` dot, Asked you is a `you` ring; a count is printed beside a mark where the column is at least 30px wide.
+- **Every chart** has `role="img"` and an `aria-label` that says its headline, and a collapsed **Table** twin with the same numbers. Colour never carries meaning alone: legend, lane names and the Table name every series.
+- **Tooltip**: every column has `tabindex="0"` and a `data-tip` JSON attribute (`{"t": title, "r": [[value, name, colour], …]}`). `chart-tip.js` (about 1 KB) builds the tooltip with `textContent`; focus shows what hover shows.
+- **Filter row**: window (7 d, 30 d default, 90 d, All) and repo chips as links, so filters live in the URL; "Clear filters" appears when a repo is chosen; the range and "collected n min ago" sit on the right. The tab does not poll. Panels sit two per row on a wall.
