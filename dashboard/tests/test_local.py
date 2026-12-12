@@ -210,6 +210,15 @@ def test_the_import_skips_a_run_the_collection_already_has(tmp_path: Path) -> No
     assert import_local(p)["runs"] == 0
 
 
+def test_the_import_reads_a_run_given_as_its_url(tmp_path: Path) -> None:
+    p = paths(tmp_path)
+    p.metrics.mkdir()
+    (p.metrics / "1.json").write_text(json.dumps(
+        {"repo": "o/web", "issue": 7, "kind": "triage", "run": "https://github.com/o/web/actions/runs/48554389494"}))
+    assert import_local(p)["runs"] == 1
+    assert Run.objects.get().run_id == 48554389494
+
+
 def test_the_import_command_prints_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     call_command("import_local", metrics_dir=str(tmp_path), relay_state=str(tmp_path), report_state=str(tmp_path))
     assert "deploys: 0" in capsys.readouterr().out

@@ -223,7 +223,9 @@ def import_metrics(directory: Path) -> int:
         if not isinstance(m, dict) or "error" in m or not {"repo", "issue", "run", "kind"} <= m.keys():
             continue
         try:
-            repo, number, run_id, kind = str(m["repo"]), int(m["issue"]), int(m["run"]), str(m["kind"])
+            # The factory writes the run as its URL (…/actions/runs/<id>); a bare id works too.
+            run_id = int(str(m["run"]).rstrip("/").rsplit("/", 1)[-1])
+            repo, number, kind = str(m["repo"]), int(m["issue"]), str(m["kind"])
         except (TypeError, ValueError):
             continue
         if any(parse_job(r.job) == (kind, number) for r in Run.objects.filter(repo=repo, run_id=run_id, kind=kind)):
