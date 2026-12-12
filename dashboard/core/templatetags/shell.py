@@ -1,4 +1,7 @@
+from datetime import datetime
+
 from django import template
+from django.utils import timezone
 from django.utils.html import format_html
 
 register = template.Library()
@@ -26,3 +29,16 @@ def kind_badge(kind: str) -> dict[str, str]:
 def poll(url: str, seconds: int = 60) -> str:
     """The htmx attributes for a partial that refreshes every `seconds`, only in a visible tab."""
     return format_html('hx-get="{}" hx-trigger="every {}s [{}]" hx-swap="outerHTML"', url, int(seconds), VISIBLE)
+
+
+@register.filter
+def age(since: datetime | None) -> str:
+    """How long ago, as the tables show it: 4 min, 3 h, 2 d."""
+    if since is None:
+        return "–"
+    minutes = max(0, int((timezone.now() - since).total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 60 * 48:
+        return f"{minutes // 60} h"
+    return f"{minutes // 1440} d"

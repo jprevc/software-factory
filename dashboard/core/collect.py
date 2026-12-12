@@ -70,8 +70,8 @@ def comment_line(body: str) -> str | None:
     return lines[0][:160]
 
 
-def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None]:
-    """Summarise a commit's check-runs as (state, when the first one started).
+def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None, datetime | None]:
+    """Summarise a commit's check-runs as (state, when the first one started, when the last one completed).
 
     Runs named "factory / ..." are ignored, as host/factory-autodeploy ignores them.
     The state is "pending" if no runs remain or any is unfinished, "green" if all finished
@@ -80,10 +80,11 @@ def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None]:
     runs = [c for c in check_runs if not c["name"].startswith("factory / ")]
     started = min((s for s in (ts(c.get("started_at")) for c in runs) if s), default=None)
     if not runs or any(c["status"] != "completed" for c in runs):
-        return "pending", started
+        return "pending", started, None
+    completed = max((s for s in (ts(c.get("completed_at")) for c in runs) if s), default=None)
     if all(c["conclusion"] in ("success", "neutral", "skipped") for c in runs):
-        return "green", started
-    return "red", started
+        return "green", started, completed
+    return "red", started, completed
 
 
 @dataclass
@@ -209,13 +210,13 @@ class Collector:
                 "title": p["title"], "url": p["html_url"], "state": state, "labels": [lb["name"] for lb in p["labels"]],
                 "created_at": ts(p["created_at"]), "updated_at": ts(p["updated_at"]), "closed_at": ts(p.get("closed_at")),
                 "branch": branch, "origin_repo": origin[0], "origin_number": origin[1],
-                "ci_state": "", "ci_started_at": None, "conflict": False,
+                "ci_state": "", "ci_started_at": None, "ci_completed_at": None, "conflict": False,
             }
             if state == "open":
                 detail = self.client.get(f"/repos/{repo}/pulls/{number}")
                 fields["conflict"] = detail.get("mergeable_state") == "dirty"
                 checks = self.client.get(f"/repos/{repo}/commits/{p['head']['sha']}/check-runs?per_page=100")
-                fields["ci_state"], fields["ci_started_at"] = ci_state(checks["check_runs"])
+                fields["ci_state"], fields["ci_started_at"], fields["ci_completed_at"] = ci_state(checks["check_runs"])
             changed = self._changed(p["updated_at"]) and not self.low
             self.items.append(ItemData(WorkItem.Kind.AGENT_PR, repo, number, fields, changed,
                                        self._events(repo, number) if changed else []))
@@ -322,7 +323,7 @@ def write(collector: Collector, started: datetime, duration: float) -> Collectio
                 "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)})
         collection = Collection.objects.create(
             started_at=started, duration_s=duration, api_calls=client.api_calls, not_modified=client.not_modified,
-            errors=client.errors, repos=len(collector.repos) - 1, low_rate_limit=collector.low, ok=client.errors == 0)
+            errors=client.errors, error=client.last_error[:300], repos=len(collector.repos) - 1, low_rate_limit=collector.low, ok=client.errors == 0)
         Collection.objects.filter(started_at__lt=started - KEEP_COLLECTIONS).delete()
         EtagCache.objects.all().delete()
         EtagCache.objects.bulk_create([EtagCache(url=u, etag=e, body=b) for u, (e, b) in client.trimmed_cache().items()])

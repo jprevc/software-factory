@@ -29,6 +29,7 @@ class WorkItem(models.Model):
     # Open Agent PRs only, overwritten on every collection.
     ci_state = models.CharField(max_length=10, default="", blank=True)  # pending, green or red
     ci_started_at = models.DateTimeField(null=True)
+    ci_completed_at = models.DateTimeField(null=True)  # the last check run's, once CI is green or red
     conflict = models.BooleanField(default=False)
 
     class Meta:
@@ -154,6 +155,7 @@ class Collection(models.Model):
     repos = models.PositiveIntegerField(default=0)
     low_rate_limit = models.BooleanField(default=False)
     ok = models.BooleanField(default=True)
+    error = models.CharField(max_length=300, default="", blank=True)  # the last failed request, if any
 
     def __str__(self) -> str:
         return f"collection {self.started_at:%F %T}"

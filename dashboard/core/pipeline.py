@@ -1,0 +1,185 @@
+"""The pipeline stage of a Work item, derived on read from what collection stored. Nothing here is saved."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from .local import autodeploy_apps, deployed_at
+from .models import Event, Run, WorkItem
+
+STAGES = ("triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
+ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT)
+# A queued item the factory hasn't started this long after it was queued is waiting on the Owner to look.
+NOT_STARTED_AFTER = timedelta(minutes=30)
+# The labels that ask the Owner, and what the Waiting column says for each.
+WAITING_LABELS = {
+    "needs-info": "Needs your answer",
+    "needs-grilling": "Needs grilling",
+    "grill": "Needs grilling",
+    "ready-for-human": "Yours to build",
+    "human": "Yours to build",
+}
+
+
+@dataclass
+class Row:
+    origin: WorkItem
+    pr: WorkItem | None
+    stage: str
+    since: datetime | None  # when the item reached this stage
+    waiting: str = ""  # why it waits on the Owner; empty when it doesn't
+    waiting_since: datetime | None = None
+    job: str = ""  # the Run in flight, or what the item waits on
+    running: bool = False
+    station: str = ""
+
+    @property
+    def item(self) -> WorkItem:
+        return self.pr or self.origin
+
+    @property
+    def kind(self) -> str:
+        return "pr" if self.pr else self.origin.kind
+
+    @property
+    def done(self) -> bool:
+        return self.stage == "deployed"
+
+
+def short(repo: str) -> str:
+    return repo.rsplit("/", 1)[-1]
+
+
+def station_of(repo: str, cfg: dict[str, Any]) -> str:
+    """The app a repo belongs to (apps.json), else the repo's own name."""
+    for app in cfg.get("apps", []):
+        if repo == app["repo"] or repo in app.get("repos", []):
+            return str(app["name"])
+    return short(repo)
+
+
+def station_order(cfg: dict[str, Any]) -> list[str]:
+    return [a["name"] for a in cfg.get("apps", [])]
+
+
+def _since(events: list[Event], label: str) -> datetime | None:
+    stamps = [e.at for e in events if e.kind == "labeled" and e.detail == label]
+    return max(stamps, default=None)
+
+
+def _minutes(since: datetime | None, now: datetime) -> str:
+    return f" · {max(0, int((now - since).total_seconds() // 60))} min" if since else ""
+
+
+def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[Event], deployed: dict[str, str],
+           now: datetime) -> Row | None:
+    """The Row for an origin and its Agent PR, or None when it isn't on the pipeline (parked, closed, nothing to do)."""
+    labels = set(origin.labels)
+    if "later" in labels:
+        return None
+    if pr is not None and pr.state == "closed":
+        pr = None
+    flying = [r for r in runs if r.status in ("queued", "in_progress")]
+    running = {k: next((r for r in sorted(flying, key=lambda r: r.started_at or now, reverse=True) if r.kind == k), None)
+               for k in ("triage", "implement", "steward", "audit", "retro")}
+    row = Row(origin, pr, "", None)
+
+    if pr is not None and pr.state == "merged":
+        row.stage = "merged"
+        row.since = pr.closed_at
+        if pr.repo in deployed:
+            at = deployed_at(pr, deployed)
+            if at is not None:
+                row.stage, row.since = "deployed", at
+            else:
+                row.job = "waiting for autodeploy"
+        return row
+    if pr is not None:  # open
+        if origin.state != "open":
+            return None  # closed by hand while its PR is still open: the PR's own stewardship carries on
+        steward = running["steward"]
+        if steward is not None:
+            rounds = sum(1 for r in runs if r.kind == "steward" and (r.started_at or now) <= (steward.started_at or now))
+            row.stage, row.since, row.running = "steward", steward.started_at, True
+            row.job = f"steward round {rounds}{_minutes(steward.started_at, now)}"
+        elif pr.ci_state == "":
+            row.stage, row.since, row.job = "PR open", pr.created_at, "waiting for CI to report"
+        elif pr.ci_state in ("pending", "red"):
+            row.stage, row.since = "CI", pr.ci_started_at or pr.created_at
+            row.job = "CI running" if pr.ci_state == "pending" else "CI red, waiting for a steward round"
+        else:
+            row.stage, row.since, row.job = "review", pr.ci_completed_at or pr.created_at, "waiting for your review"
+        if pr.conflict:
+            row.waiting, row.waiting_since = "Merge conflict", row.since
+    else:
+        if origin.state != "open":
+            return None
+        implement = running["implement"] or running["audit"] or running["retro"]
+        triage = running["triage"]
+        if implement is not None:
+            row.stage, row.since, row.running = "implementing", implement.started_at, True
+            row.job = f"{implement.kind} run{_minutes(implement.started_at, now)}"
+        elif triage is not None:
+            row.stage, row.since, row.running = "triage", triage.started_at, True
+            row.job = f"triage run{_minutes(triage.started_at, now)}"
+        elif origin.kind in (WorkItem.Kind.INCIDENT, WorkItem.Kind.RETRO) or "agent-working" in labels:
+            row.stage = "implementing"
+            row.since = _since(events, "agent-working") or origin.created_at
+            row.job = "waiting for the implement run"
+        elif origin.kind == WorkItem.Kind.REPORT:
+            return None  # a Report is on the pipeline only while its audit runs
+        elif "needs-triage" in labels:
+            row.stage, row.since, row.job = "triage", _since(events, "needs-triage") or origin.created_at, "waiting for triage"
+        elif "ready-for-agent" in labels:
+            row.stage, row.since, row.job = "queued", _since(events, "ready-for-agent") or origin.created_at, "waiting for the factory"
+            if row.since and now - row.since > NOT_STARTED_AFTER:
+                row.waiting, row.waiting_since = "Not started", row.since + NOT_STARTED_AFTER
+        else:
+            row.stage, row.since = "triage", origin.updated_at or origin.created_at
+    for label, why in WAITING_LABELS.items():
+        if label in labels:
+            row.waiting, row.waiting_since = why, _since(events, label) or origin.updated_at
+            if not row.running:
+                row.job = "waiting on you"
+            break
+    if row.waiting and row.waiting_since is None:
+        row.waiting_since = row.since
+    return row
+
+
+def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
+    """Every Row that is still on the pipeline: the open origins, and merged PRs not yet deployed."""
+    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
+    prs: dict[tuple[str, int], WorkItem] = {}
+    for p in WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR, origin_number__isnull=False).order_by("number"):
+        key = (p.origin_repo, p.origin_number or 0)
+        if p.state != "closed" or key not in prs:
+            prs[key] = p
+    origins = {(o.repo, o.number): o for o in WorkItem.objects.filter(kind__in=ORIGINS)}
+    keys = {k for k, o in origins.items() if o.state == "open"}
+    keys |= {k for k, p in prs.items() if p.state in ("open", "merged") and k in origins and not (p.state == "merged" and p.repo not in deployed)}
+    ids = [i.pk for k in keys for i in (origins[k], prs.get(k)) if i is not None]
+    runs: dict[int, list[Run]] = defaultdict(list)
+    for r in Run.objects.filter(work_item__in=ids):
+        runs[r.work_item_id or 0].append(r)
+    events: dict[int, list[Event]] = defaultdict(list)
+    for e in Event.objects.filter(work_item__in=ids, kind="labeled"):
+        events[e.work_item_id or 0].append(e)
+    rows: list[Row] = []
+    for k in keys:
+        o, pr = origins[k], prs.get(k)
+        merged_run_ids = [i.pk for i in (o, pr) if i is not None]
+        row = derive(o, pr, [r for i in merged_run_ids for r in runs[i]], [e for i in merged_run_ids for e in events[i]], deployed, now)
+        if row is None or row.done:
+            continue
+        row.station = station_of((pr or o).repo, cfg)
+        rows.append(row)
+    order = station_order(cfg)
+    rows.sort(key=lambda r: (order.index(r.station) if r.station in order else len(order), r.station, STAGES.index(r.stage), r.since or now))
+    return rows
+
+
+def waiting_on_you(rows: list[Row], now: datetime) -> list[Row]:
+    """The rows that wait on the Owner, oldest first."""
+    return sorted((r for r in rows if r.waiting), key=lambda r: r.waiting_since or r.since or now)
