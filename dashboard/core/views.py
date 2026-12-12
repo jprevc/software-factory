@@ -9,8 +9,9 @@ from django.shortcuts import render
 from django.utils import timezone
 
 from . import numbers
+from . import report as rep
 from .charts import Lane, Series, StackedChart, stacked_chart
-from .models import Collection
+from .models import Collection, Report
 
 
 @dataclass(frozen=True)
@@ -115,8 +116,55 @@ def metrics(request: HttpRequest) -> HttpResponse:
     return render(request, "core/metrics.html", context)
 
 
+def _census(reports: list[Report], index: int | None, live: dict[str, float]) -> list[tuple[str, str]]:
+    """The one-line summary: factory numbers, then sessions where a Report holds them."""
+    def get(key: str) -> float | None:
+        return live.get(key) if index is None else rep.value_of(reports[index], key)
+
+    items = [("runs", "runs"), ("cost estimate", "cost"), ("Agent PRs merged", "merged"),
+             ("PR-to-merge median", "median_hours_to_merge")]
+    if index is not None:
+        items += [("sessions", "sessions"), ("input tokens", "input_tokens"), ("tool results over 20k", "big_results")]
+    return [(label, rep.fmt(key, get(key))) for label, key in items]
+
+
+def _ledger(reports: list[Report], selected: str | None, shown: int) -> tuple[list[rep.LedgerRow], list[rep.LedgerRow]]:
+    weeks = list(rep.ledger_rows(reports, selected).values())
+    return [r for w in weeks[:shown] for r in w], [r for w in weeks[shown:] for r in w]
+
+
 def report(request: HttpRequest) -> HttpResponse:
-    return _tab(request, "report")
+    reports = list(Report.objects.order_by("week"))
+    param = request.GET.get("week", "")
+    now = param == rep.NOW
+    index = None if now or not reports else next((i for i, r in enumerate(reports) if r.week == param), len(reports) - 1)
+    chosen = reports[index] if index is not None else None
+    start, end = rep.period(chosen) if chosen else ((reports[-1].filed_at if reports else None), timezone.now())
+    evidence = rep.factory_evidence(start, end)
+    factory_rows, session_rows = rep.board(reports, index, evidence.totals, with_sessions=True)
+    chips, earlier, later = rep.picker(reports, index)
+    detail = chosen.detail if chosen and isinstance(chosen.detail, dict) else {}
+    if detail:
+        detail = {**detail, "largest": [[p, h, rep.fmt("input_tokens", n), q, c] for p, h, n, q, c in detail.get("largest", [])]}
+    visible, older = _ledger(reports, chosen.week if chosen else None, rep.LEDGER_WEEKS)
+    unexplained = (chosen.audit.get("unexplained") or []) if chosen and chosen.audit is not None else None
+    context = _context("report") | {
+        "now": now, "empty": not reports and not now, "report": chosen, "chips": chips, "earlier": earlier, "later": later,
+        "week_text": rep.week_label(chosen.week) if chosen else "", "census": _census(reports, index, evidence.totals),
+        "rows": visible, "older_url": f"/report/older?week={chosen.week if chosen else rep.NOW}" if older else "",
+        "unexplained": unexplained, "factory_rows": factory_rows, "session_rows": session_rows,
+        "evidence": evidence, "detail": detail,
+        "board_ref": f"{numbers.short_repo(chosen.work_item.repo)}#{chosen.work_item.number}" if chosen and chosen.work_item else "",
+    }
+    return render(request, "core/report.html", context)
+
+
+def report_older(request: HttpRequest) -> HttpResponse:
+    """The ledger rows past the first eight weeks, for htmx to append."""
+    reports = list(Report.objects.order_by("week"))
+    week = request.GET.get("week", "")
+    _, older = _ledger(reports, week if week != rep.NOW else None, rep.LEDGER_WEEKS)
+    return render(request, "core/report/ledger_rows.html", {"rows": older})
 
 
 def healthz(request: HttpRequest) -> HttpResponse:

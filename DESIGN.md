@@ -60,3 +60,14 @@ Server-rendered SVG, no charting library. Scales, ticks and bins are Python in `
 - **Every chart** has `role="img"` and an `aria-label` that says its headline, and a collapsed **Table** twin with the same numbers. Colour never carries meaning alone: legend, lane names and the Table name every series.
 - **Tooltip**: every column has `tabindex="0"` and a `data-tip` JSON attribute (`{"t": title, "r": [[value, name, colour], …]}`). `chart-tip.js` (about 1 KB) builds the tooltip with `textContent`; focus shows what hover shows.
 - **Filter row**: window (7 d, 30 d default, 90 d, All) and repo chips as links, so filters live in the URL; "Clear filters" appears when a repo is chosen; the range and "collected n min ago" sit on the right. The tab does not poll. Panels sit two per row on a wall.
+
+## Report tab
+
+Layout "Follow-through": the ledger leads, the number board sits under it, evidence below the fold. `core/report.py` derives everything on read from stored Reports, Runs and Work items; `config/report-metrics.json` supplies each metric's label, unit and better direction. The tab does not poll.
+
+- **Week picker** (filter row): `← Earlier`, week chips (six around the shown week), `So far`, `Later →`; the URL carries `?week=YYYY-MM-DD` or `?week=now`. The default is the latest filed Report. `So far` is the factory's numbers since the last Report was filed, with no sessions and no audit.
+- **Census**: one line of bold numbers with their words.
+- **Ledger**: columns Week, Kind (Changed, For you, Nothing, Answer), what the audit did or asked (a PR badge, ref and state for a change), Number and By the next Report. The shown week's rows have a panel fill and a 3px ink bar at the left. Eight weeks show; "Show older weeks" is an htmx append (`/report/older`).
+- **Verdict plates** (`.plate`, uppercase label text, so colour never carries the meaning): **Met** filled `good`; **Moved** ink outline; **Not moved** muted outline; **Worse** filled `bad`; **Judged in the next Report** dashed outline. A plate is followed by `from → to · target`.
+- **Number board**: two columns, Factory and Your sessions; each row is the value, the signed change with the word *better* or *worse*, and a week-bar sparkline (one 8px bar per filed week in `track`, the shown week in `ink`, each with an SVG `<title>`). Bars are hidden with only one filed week and never include the partial week.
+- **Evidence**: plain tables in the same type as the ledger.
