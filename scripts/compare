@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Before/after screenshots of the dashboard: this worktree against origin's default branch,
+# both on synthetic demo data (scripts/demo_data.py) in a throwaway sqlite database.
+# usage: scripts/compare <n> <out-dir> [page...]    pages: now activity metrics report (default: all)
+# Writes <out-dir>/before/ and <out-dir>/after/. docs/agents/screenshots.md says more.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+[ $# -ge 2 ] || { echo "usage: scripts/compare <n> <out-dir> [page...]" >&2; exit 2; }
+n=$1 out=$(mkdir -p "$2" && cd "$2" && pwd); shift 2
+pages=("$@"); [ ${#pages[@]} -gt 0 ] || pages=(now activity metrics report)
+
+base=$(git -C "$here" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+tmp=$(mktemp -d); server=""
+cleanup() {
+  [ -z "$server" ] || kill "$server" 2>/dev/null || true
+  git -C "$here" worktree remove --force "$tmp/base" 2>/dev/null || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+git -C "$here" worktree add --detach "$tmp/base" "$base" >/dev/null
+echo "compare #$n: before = $base, after = this worktree"
+
+# One at a time: the dashboard only answers to bosgame:8600.
+shoot() { # <side> <checkout>
+  local side=$1 dir=$2/dashboard
+  export FACTORY_DASHBOARD_DB="$tmp/$side.sqlite3" FACTORY_DASHBOARD_DEBUG=1
+  rm -rf "${out:?}/$side"
+  (cd "$dir" && uv run --quiet --project . python manage.py migrate --noinput >/dev/null \
+    && uv run --quiet --project . python manage.py shell -c "exec(open('$here/scripts/demo_data.py').read())")
+  (cd "$dir" && exec uv run --quiet --project . python manage.py runserver 8600 --noreload >"$tmp/$side.log" 2>&1) &
+  server=$!
+  for _ in $(seq 60); do curl -sf http://127.0.0.1:8600/healthz >/dev/null && break; sleep 0.5; done
+  "$here/scripts/playwright" "$here/scripts/shoot.py" "$out/$side" "${pages[@]}"
+  kill "$server"; wait "$server" 2>/dev/null || true; server=""
+}
+shoot before "$tmp/base"
+shoot after "$here"
+echo "shots in $out/before and $out/after"

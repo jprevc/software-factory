@@ -17,3 +17,4 @@ Each is a judgement call: report it with the hunk and the reason.
 - **Docs in step:** a change to how a loop behaves updates the README's section on it in the same diff, and a new hard-to-reverse decision gets an ADR.
 - **A skill matches the skill it wraps:** a difference from the mattpocock-skills skill it calls is a finding unless the diff names the headless or security limit that forces it (ADR-0001).
 - **Least privilege per job:** a job asks only for the permissions and secrets it uses, even when the Caller grants more.
+- **Screenshots from the script:** before/after screenshots come from `scripts/compare`, documented in `docs/agents/screenshots.md`. Run it; extend it when a page it doesn't cover changes. Write no one-off screenshot script.
