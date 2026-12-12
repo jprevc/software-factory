@@ -79,3 +79,23 @@ Repos with Python code (a `pyproject.toml` or `*.py` files).
 A test function returns `-> None`; a fixture's parameters and return carry real types. Remove any override that loosens these flags for any module, tests included.
 
 **Source:** https://github.com/jprevc/software-factory/pull/49#discussion_r4892500638
+
+## A docstring or comment opens with what the code returns
+
+**Kind:** standard
+**Rule:** A function's docstring or comment tells the reader, first, what the function returns or does, in plain words, with the result named.
+**How:** in `CODING_STANDARDS.md`:
+
+    **A docstring opens with the result:** its first line says what the function returns (or does) in plain words, such as "Returns the time as "14:05", or "Tue 9 Dec 14:05" for another day." A line that only gestures at the shape (`repo -> app`, `HH:MM today, else ...`) or names an implementation detail instead of the result is a finding. Say what `None` or an empty value means when the function can return one.
+
+**Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897081567
+
+## Function names say what the function does
+
+**Kind:** standard
+**Rule:** A function, private ones included, has a clear descriptive name, not a short one.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Clear function names:** a function is named for what it does or returns, in full words, private functions (`_name`) too: `format_time_of_day`, not `clock`; `build_run_entry`, not `_run`. A short or cryptic name (`when`, `_kind_of`) that the reader must look up is a finding.
+
+**Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897088396
