@@ -11,11 +11,11 @@ from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.utils import timezone
 
-from . import numbers
+from . import linemap, numbers
 from .charts import Lane, Series, StackedChart, stacked_chart
 from .linestatus import line_status, stale_error
 from .models import Collection
-from .pipeline import pipeline, waiting_on_you
+from .pipeline import arrivals, pipeline, waiting_on_you
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,7 @@ def _context(key: str) -> dict[str, Any]:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(waiting_rows=waiting, flight_rows=rows, lines=line_status(cfg), stale=stale_error(now))
+        context.update(linemap=linemap.build(rows, arrivals(cfg, now), now), waiting_rows=waiting, flight_rows=rows, lines=line_status(cfg), stale=stale_error(now))
     return context
 
 

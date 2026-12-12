@@ -1,0 +1,14 @@
+{% load shell %}<g class="more" tabindex="0" role="group" aria-label="{{ chip.count }} more at {{ chip.where }}">
+  <rect class="chip" x="{{ chip.x }}" y="{{ chip.y }}" width="58" height="18" rx="9"/>
+  <text x="{{ chip.x|add:29 }}" y="{{ chip.y|add:13 }}" text-anchor="middle">+{{ chip.count }} more</text>
+  <g class="list"><rect class="bg" x="{{ chip.list_x }}" y="{{ chip.list_y }}" width="560" height="{{ chip.list_h }}" rx="4"/>
+    {% for l in chip.lines %}<g class="train kind-{{ l.row.kind }}">
+      <rect class="kb" x="{{ chip.list_x|add:10 }}" y="{{ l.y|add:-12 }}" width="56" height="16" rx="8"/>
+      <text class="kt" x="{{ chip.list_x|add:38 }}" y="{{ l.y }}" text-anchor="middle">{{ l.row.kind|kind_label }}</text>
+      <text x="{{ chip.list_x|add:76 }}" y="{{ l.y }}"><a href="{{ l.row.item.url }}">{{ l.row.item|ref }}</a></text>
+      <text x="{{ chip.list_x|add:176 }}" y="{{ l.y }}">{{ l.title }}</text>
+      <text class="m" x="{{ chip.list_x|add:420 }}" y="{{ l.y }}">{{ l.job }}</text>
+    </g>{% endfor %}
+    {% if chip.hidden %}<text class="m" x="{{ chip.list_x|add:10 }}" y="{{ chip.list_y|add:chip.list_h|add:-8 }}">and {{ chip.hidden }} more</text>{% endif %}
+  </g>
+</g>

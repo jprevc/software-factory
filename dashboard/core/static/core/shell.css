@@ -85,3 +85,38 @@ main{padding:0 var(--gutter)}
 .tip b{display:block;font-weight:600;margin-bottom:2px}
 .tip div{display:flex;align-items:center;gap:6px}
 .tip i{width:9px;height:9px;border-radius:2px;display:inline-block}
+/* Line map: server-rendered SVG band at the top of Now. */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.linemap{grid-column:1/-1;padding-top:6px}
+.map{width:100%;height:auto;display:block;overflow:visible}
+.map .track{fill:none;stroke:var(--track);stroke-width:5;stroke-linecap:round}
+.map .track.good{stroke:var(--good)}
+.map .branch{fill:none;stroke:var(--bad);stroke-width:4;stroke-linejoin:round}
+.map .terminus circle{fill:var(--ground);stroke:var(--bad);stroke-width:3}
+.map .tick{stroke:var(--track);stroke-width:3}
+.map .ring{fill:var(--ground);stroke:var(--ink);stroke-width:2.5}
+.map .station.you .ring{stroke:var(--you);stroke-width:4}
+.map .cnt{fill:var(--ink);font-size:12px;font-weight:600}
+.map .sname{fill:var(--muted);font:600 12px var(--f-label);text-transform:uppercase;letter-spacing:.07em}
+.map .stem{stroke:var(--track);stroke-width:1}
+.map .dot{fill:var(--kind-bg)}
+.map .you .dot{stroke:var(--you);stroke-width:2.5}
+.map .lbl{fill:var(--ink);font-size:12px}
+.map .lbl.b{font-weight:600}
+.map .lbl a:hover{text-decoration:underline}
+.map .lbl .t{fill:var(--muted)}
+.map .halo{fill:none;stroke:var(--good);stroke-width:2;transform-box:fill-box;transform-origin:center;animation:halo 1.8s ease-out infinite}
+@keyframes halo{0%{transform:scale(1);opacity:.9}100%{transform:scale(2.6);opacity:0}}
+@media (prefers-reduced-motion:reduce){.map .halo{animation:none;opacity:0}}
+.map .arrival{fill:var(--good)}
+.map .chip{fill:var(--panel);stroke:var(--track)}
+.map .more{cursor:default;font-size:12px;fill:var(--ink)}
+.map .more:focus{outline:none}
+.map .more:focus-visible .chip,.map .more:hover .chip{stroke:var(--ink)}
+.map .more .list{display:none}
+.map .more:hover .list,.map .more:focus .list,.map .more:focus-within .list{display:inline}
+.map .list .bg{fill:var(--panel);stroke:var(--track)}
+.map .list .kb{fill:var(--kind-bg)}
+.map .list .kt{fill:var(--kind-fg);font:600 11px var(--f-label);text-transform:uppercase;letter-spacing:.07em}
+.map .list .m{fill:var(--muted)}
+.linemap .foot{margin:2px 0 0}
