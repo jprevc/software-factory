@@ -105,6 +105,12 @@ def result_size(content):
     return len(json.dumps(content)) if content is not None else 0
 
 
+def message_of(entry):
+    """An entry's API message, or {}: system entries carry a plain string there."""
+    msg = entry.get("message") if isinstance(entry, dict) else None
+    return msg if isinstance(msg, dict) else {}
+
+
 class Tally:
     """Tool calls and their results, from either transcript format."""
 
@@ -150,8 +156,9 @@ def execution(args):
     with open(args.file) as fh:
         msgs = json.load(fh)
     t = Tally()
+    msgs = [m for m in msgs if isinstance(m, dict)]
     for m in msgs:
-        content = (m.get("message") or {}).get("content")
+        content = message_of(m).get("content")
         if not isinstance(content, list):
             continue
         for b in content:
@@ -221,12 +228,14 @@ def sessions(args):
                 e = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(e, dict):
+                continue
             ts = parse_time(e.get("timestamp"))
             if not ts or ts < since:
                 continue
             s["start"] = min(filter(None, [s["start"], e["timestamp"]]))
             s["end"] = max(filter(None, [s["end"], e["timestamp"]]))
-            msg = e.get("message") or {}
+            msg = message_of(e)
             if e.get("isCompactSummary"):
                 s["compactions"] += 1
             if e.get("type") == "assistant":

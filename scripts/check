@@ -171,6 +171,22 @@ expect(trend.count("\n| 2026-") == 7 and "| 2026-12-05 | 4 |" in trend and "| 20
 expect(not body.startswith("Dashboard data is"), "stale line on fresh data")
 old, _ = fr.render_weekly({**rep, "collected_at": "2026-12-12T10:00:00+00:00"}, smd, stot, "2026-12-05", at)
 expect(old.startswith("Dashboard data is 2.0 h old"), "no stale line at 2 h")
+# A system entry's message is a plain string (pursegraph #264's implement run crashed on one).
+import argparse, contextlib, io, tempfile
+transcript = [
+    {"type": "system", "subtype": "init", "message": "Claude Code initialized"},
+    "not an entry",
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}},
+    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+    {"type": "result", "num_turns": 2, "result": "FACTORY_RESULT: stuck"},
+]
+with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
+    json.dump(transcript, fh); fh.flush()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fr.execution(argparse.Namespace(file=fh.name, repo="o/a", issue="1", kind="implement", run="r"))
+ex = json.loads(buf.getvalue())
+expect(ex["tools"] == {"Bash": 1} and ex["result"] == "stuck" and ex["turns"] == 2, f"execution read {ex}")
 src = open("host/factory-report").read()
 expect("data.json" not in src and "history.jsonl" not in src, "still mentions data.json or history.jsonl")
 sys.exit(bad and 1)
