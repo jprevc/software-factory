@@ -1,0 +1,16 @@
+{% load shell %}{% for row in rows %}{% with t=row.thread %}{% if row.heading %}<h2 class="dh">{{ row.heading }}</h2>{% endif %}
+<details class="jr{% if t.waiting %} y{% endif %}" data-key="{{ t.key }}"{% if t.key in opened %} open{% endif %}>
+  <summary>
+    <span class="k">{% kind_badge t.kind %}</span>
+    <span class="tt">{% if t.url %}<a class="ref" href="{{ t.url }}">{{ t.ref }}</a>{% else %}<span class="ref">{{ t.ref }}</span>{% endif %}<span class="ti">{{ t.title }}</span>{% if t.pr %}<span class="via">{% kind_badge "pr" %}<a class="ref" href="{{ t.pr.url }}">{{ t.pr_ref }}</a></span>{% endif %}</span>
+    <span class="cmc m">{% if t.comments %}<svg class="cm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v7.5H7L4 13v-2.5H2.5z"/></svg>{{ t.comments }}<span class="sr"> comment{{ t.comments|pluralize }}</span>{% endif %}</span>
+    <span class="m">{% if t.cost %}${{ t.cost|floatformat:2 }}{% endif %}</span>
+    <span class="plat{% if t.waiting %} wait{% elif t.state == "Deployed" or t.state == "Merged" %} good{% endif %}">{{ t.state }}</span>
+    <span class="r m">{{ row.ago }}</span>
+    <span class="ln2"><ol class="jl">{% for s in t.stops %}<li class="s-{{ s.colour }}{% if s.tone %} {{ s.tone }}{% endif %}{% if s.done %} done{% endif %}"><i></i><b>{{ s.label }}</b><span>{{ s.at|time:"H:i" }}{% if s.until %}–{{ s.until|time:"H:i" }}{% endif %}</span></li>{% endfor %}</ol></span>
+  </summary>
+  <table class="evt"><tbody>{% for e in t.entries %}{% if e.typ == "comment" %}
+    <tr class="c"><td class="m">{{ e.at|time:"H:i" }}</td><td></td><td colspan="2"><span class="{% if e.you %}you{% else %}fac{% endif %}">{{ e.label }}</span>{% if e.url %}<a class="q" href="{{ e.url }}">{{ e.detail }}</a>{% else %}<span class="q">{{ e.detail }}</span>{% endif %}</td></tr>{% else %}
+    <tr><td class="m">{{ e.at|time:"H:i" }}</td><td><i class="dt s-{{ e.colour }}{% if e.tone %} {{ e.tone }}{% endif %}"></i></td><td class="lb">{% if e.url %}<a href="{{ e.url }}">{{ e.label }}</a>{% else %}{{ e.label }}{% endif %}</td><td class="m">{{ e.detail }}{% if e.result and e.result != "merged" and e.result != "deployed" %} <span class="res t-{{ e.tone|default:"n" }}">{{ e.result }}</span>{% endif %}</td></tr>{% endif %}{% endfor %}</tbody></table>
+</details>{% endwith %}{% endfor %}
+{% if older %}<button class="more" type="button" hx-get="/activity?{{ base_query }}&amp;part=more&amp;offset={{ next_offset }}" hx-swap="outerHTML">Show {{ more }} more Work items · {{ older }} older</button>{% endif %}

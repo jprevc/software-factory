@@ -23,6 +23,10 @@ Reads `~/.config/factory-relay/apps.json` (or `FACTORY_APPS_JSON`) and fills the
 
 `collect --since <date>` runs the same code path over every issue and PR changed since that date, with their Events and comments, and over the runs and artifacts GitHub still keeps (90 days). `import_local` then imports what GitHub no longer has: the old dashboard's metrics cache (`FACTORY_METRICS_CACHE`, default `~/.local/state/factory-dashboard/metrics`; a file's mtime is the run's finish time), all of `deploys.jsonl`, `history.jsonl` as one Report per week with totals only, and `latest.json` for the latest week's detail. Override the directories with `--metrics-dir`, `--relay-state` and `--report-state`. It prints counts, to compare with the old dashboard at the cutover, and running it twice adds nothing.
 
+## Activity
+
+`/activity` builds its threads on each request (`core/activity.py`). Its Deployed stops need `apps.json` (`FACTORY_APPS_JSON`, as for `collect`) to know which repos autodeploy; without it a merged PR ends at Merged and every Deploy lands in a Host thread.
+
 ## Serve
 
     uv run --locked --project dashboard gunicorn factory_dashboard.wsgi --worker-class gthread --workers 2 --threads 4 --bind 0.0.0.0:8600

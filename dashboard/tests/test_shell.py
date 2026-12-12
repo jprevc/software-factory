@@ -13,14 +13,14 @@ TOKENS = Path(__file__).resolve().parent.parent / "core" / "static" / "core" / "
 
 
 @pytest.mark.parametrize("path", ["/", "/activity", "/metrics", "/report"])
-def test_each_tab_renders_in_the_shell(path):
+def test_each_tab_renders_in_the_shell(path: str) -> None:
     response = Client().get(path, HTTP_HOST=HOST)
     body = response.content.decode()
     assert response.status_code == 200
     for tab in ("Now", "Activity", "Metrics", "Report"):
         assert f"{tab}" in body
     assert 'aria-current="page"' in body
-    assert "Nothing to show yet" in body
+    assert ("No Work item has an Event" if path == "/activity" else "Nothing to show yet") in body
 
 
 def test_title_carries_the_waiting_count():
