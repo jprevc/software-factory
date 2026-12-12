@@ -10,7 +10,7 @@
     </div>
     <div class="frow">
       <span class="fl">Repo</span>
-      <span class="fg">{% for r, on, href in repo_chips %}<a class="fr{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-pressed="true"{% endif %}>{{ r|cut:"jprevc/" }}</a>{% endfor %}</span>
+      <span class="fg">{% for r, on, href in repo_chips %}<a class="fr{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-pressed="true"{% endif %}>{{ r }}</a>{% endfor %}</span>
     </div>
   </div>
   {% if rows %}{% include "core/activity_more.html" %}{% else %}<p class="empty">No Work item has an Event in this window with these filters.</p>{% endif %}

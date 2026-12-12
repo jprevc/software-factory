@@ -56,10 +56,10 @@ def activity(request: HttpRequest) -> HttpResponse:
     part = request.GET.get("part", "")
     try:
         offset = max(0, int(request.GET.get("offset", 0)))
-        shown = max(act.PAGE, int(request.GET.get("shown", 0)))
+        shown = min(500, max(act.PAGE, int(request.GET.get("shown", 0))))
     except ValueError:
         offset, shown = 0, act.PAGE
-    opened = frozenset(request.GET.get("open", "").split(","))
+    opened = frozenset(k for k in request.GET.get("open", "").split(",") if k)
     start, count = (offset, act.PAGE) if part == "more" else (0, shown)
     rows = act.rows_for(threads, start, count, now_)
     end = start + len(rows)
@@ -68,7 +68,7 @@ def activity(request: HttpRequest) -> HttpResponse:
         "next_offset": end, "older": max(0, len(threads) - end), "more": min(act.PAGE, max(0, len(threads) - end)),
         "count": len(threads), "event_count": sum(t.event_count for t in threads),
         "kind_chips": [(k, k in query.kinds, query.link(kinds=act.toggled(query.kinds, k))) for k in act.KINDS],
-        "repo_chips": [(r, r in query.repos, query.link(repos=act.toggled(query.repos, r))) for r in sorted({r for t in every for r in t.repos})],
+        "repo_chips": [(act.short(r), r in query.repos, query.link(repos=act.toggled(query.repos, r))) for r in sorted({r for t in every for r in t.repos})],
         "window_chips": [(w, label, w == query.window, query.link(window=w)) for w, (label, _) in act.WINDOWS.items()],
         "clear": query.link(kinds=frozenset(), repos=frozenset()) if query.kinds or query.repos else "",
         "base_query": query.link()[1:],

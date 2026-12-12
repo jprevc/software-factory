@@ -231,3 +231,29 @@ def test_polled_body_asks_for_what_is_already_shown_and_stays_open() -> None:
     body = page("?part=list&open=web-1")
     assert "<html" not in body and "<details" in body and " open" in body.split("<details", 1)[1].split(">", 1)[0]
     assert "every 60s [document.visibilityState === &#x27;visible&#x27;]" in page()
+
+
+def test_a_retry_pr_after_a_closed_one_leaves_the_thread_open() -> None:
+    issue(5, at(hours=9))
+    agent_pr(6, 5, at(hours=8), state="closed", closed=at(hours=7))
+    agent_pr(7, 5, at(hours=2))
+    assert threads()[0].state == "PR open"
+
+
+def test_each_deploy_goes_to_one_pr() -> None:
+    for n, hours in ((1, 5), (2, 4)):
+        issue(n, at(hours=9))
+        agent_pr(100 + n, n, at(hours=6), state="merged", closed=at(hours=hours))
+    Deploy.objects.create(at=at(hours=3), app="web", sha="a" * 40, result="deployed", subject="x")
+    by_ref = {t.ref: t.state for t in threads()}
+    assert sorted(by_ref.values()) == ["Deployed", "Merged"]
+    assert by_ref["web#1"] == "Deployed"  # the earlier merge
+
+
+def test_a_run_whose_item_arrived_after_the_read_still_renders(monkeypatch: pytest.MonkeyPatch) -> None:
+    item = issue(1, at(hours=5))
+    run(item, "triage", at(hours=4))
+    real = WorkItem.objects.all
+    # The first read, for `items`, misses the item the later queries then find.
+    monkeypatch.setattr(WorkItem.objects, "all", lambda: real().exclude(pk=item.pk))
+    assert [t.ref for t in threads()] == ["web#1"]

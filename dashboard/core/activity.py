@@ -196,7 +196,7 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
     key_of: dict[int, tuple[str, int]] = {}  # WorkItem pk -> its thread
 
     def thread_for(item: WorkItem) -> Thread:
-        origin_key = (item.origin_repo, item.origin_number) if item.kind == WorkItem.Kind.AGENT_PR and item.origin_number else (item.repo, item.number)
+        origin_key = (item.origin_repo, item.origin_number) if item.kind == WorkItem.Kind.AGENT_PR and item.origin_number and item.origin_repo else (item.repo, item.number)
         key_of[item.pk] = origin_key
         found = threads.get(origin_key)
         if found is None:
@@ -214,7 +214,9 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
         thread_for(item)
     claimed: set[int] = set()
     deploys = list(Deploy.objects.order_by("at"))
-    for pr in (i for i in items.values() if i.kind == WorkItem.Kind.AGENT_PR):
+    # Oldest merge first, so each Deploy goes to the earliest PR it could have carried.
+    prs = sorted((i for i in items.values() if i.kind == WorkItem.Kind.AGENT_PR), key=lambda i: i.closed_at or now)
+    for pr in prs:
         thread = threads[key_of[pr.pk]]
         if thread.pr is None or (pr.created_at or now) > (thread.pr.created_at or now):
             thread.pr = pr
@@ -224,7 +226,7 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
         if pr.state == "merged" and pr.closed_at:
             thread.entries.append(Entry(pr.closed_at, "Merged", "pr", "merged", f"open {duration((pr.closed_at - pr.created_at).total_seconds())}" if pr.created_at else "", pr.url, "merged", "good"))
             app = apps.get(pr.repo) if apps is not None else None
-            first = next((d for d in deploys if d.app == app and d.result == "deployed" and d.at > pr.closed_at), None) if app else None
+            first = next((d for d in deploys if d.app == app and d.result == "deployed" and d.at > pr.closed_at and d.pk not in claimed), None) if app else None
             if first:
                 claimed.add(first.pk)
                 thread.entries.append(Entry(first.at, "Deployed", "pr", "deployed", f"{first.app} {first.sha[:7]} · {duration((first.at - pr.closed_at).total_seconds())} after merge", "", "deployed", "good"))
@@ -238,17 +240,21 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
 
     runs = Run.objects.exclude(work_item=None).select_related("work_item").order_by("started_at", "pk")
     rounds: dict[int, int] = {}
+    def thread_of(item: WorkItem) -> Thread:
+        # An item the collector wrote after `items` was read.
+        return threads[key_of[item.pk]] if item.pk in key_of else thread_for(item)
+
     for run in runs:
         assert run.work_item is not None
         if run.is_round:
             rounds[run.work_item.pk] = rounds.get(run.work_item.pk, 0) + 1
         entry = _run_entry(run, rounds.get(run.work_item.pk, 0))
         if entry:
-            threads[key_of[run.work_item.pk]].entries.append(entry)
+            thread_of(run.work_item).entries.append(entry)
     for e in Event.objects.filter(kind="comment").exclude(work_item=None).select_related("work_item"):
         assert e.work_item is not None
         owner = e.work_item.repo.split("/")[0]
-        thread = threads[key_of[e.work_item.pk]]
+        thread = thread_of(e.work_item)
         you = e.actor == owner
         thread.entries.append(Entry(e.at, "You" if you else "Factory", thread.kind, "comment", e.detail, e.url, you=you))
 
@@ -270,6 +276,8 @@ def finish(thread: Thread, now: datetime) -> Thread:
     entries.sort(key=lambda e: e.at)
     thread.last = entries[-1].at
     typs = {e.typ for e in entries}
+    if thread.pr and thread.pr.state == "open":
+        typs.discard("closed")  # an earlier PR was closed unmerged; this one is live
     runs = [e for e in entries if e.typ == "run"]
     ended = bool(typs & {"merged", "closed"})
     thread.waiting = bool(HUMAN_LABELS & set(thread.labels)) or bool(runs and runs[-1].tone == "wait" and not ended)
