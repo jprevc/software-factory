@@ -1,5 +1,8 @@
+import json
+import os
 from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -10,7 +13,9 @@ from django.utils import timezone
 
 from . import numbers
 from .charts import Lane, Series, StackedChart, make_bins, stacked_chart
+from .linestatus import line_status, stale_error
 from .models import Collection, Report, WorkItem
+from .pipeline import pipeline, waiting_on_you
 
 
 @dataclass(frozen=True)
@@ -28,25 +33,44 @@ TABS = [
 ]
 
 
+def load_config() -> dict[str, Any]:
+    """apps.json, as `manage.py collect` reads it; empty when the dashboard can't see it."""
+    path = Path(os.environ.get("FACTORY_APPS_JSON") or Path.home() / ".config" / "factory-relay" / "apps.json")
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
 def _context(key: str) -> dict[str, Any]:
     tab = next((t for t in TABS if t.key == key), None)
     if tab is None:
         raise Http404
-    # The Now tab will supply the waiting count.
-    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": 0, "collected_at": None, "repos": 0, "collected_ago": 0}
+    now, cfg = timezone.now(), load_config()
+    rows = pipeline(cfg, now)  # every tab shows the waiting count
+    waiting = waiting_on_you(rows, now)
+    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": len(waiting), "collected_at": None, "repos": 0, "collected_ago": 0}
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
+    if key == "now":
+        context.update(waiting_rows=waiting, flight_rows=rows, lines=line_status(cfg), stale=stale_error(now))
     return context
 
 
-def _tab(request: HttpRequest, key: str) -> HttpResponse:
-    return render(request, "core/empty.html", _context(key))
+def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> HttpResponse:
+    return render(request, template, _context(key))
 
 
 def now(request: HttpRequest) -> HttpResponse:
-    return _tab(request, "now")
+    return _tab(request, "now", "core/now.html")
+
+
+def now_body(request: HttpRequest) -> HttpResponse:
+    """The Now tab's body alone, which htmx swaps in every 15 s."""
+    return _tab(request, "now", "core/now_body.html")
 
 
 def activity(request: HttpRequest) -> HttpResponse:

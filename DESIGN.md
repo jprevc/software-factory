@@ -49,6 +49,17 @@ Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, hea
 - **Partial polling**: `{% poll url seconds %}` emits htmx attributes with `[document.visibilityState === 'visible']`, so hidden tabs stop polling. htmx is vendored at 2.0.4.
 - **Running pulse**: class `pulse`, off under `prefers-reduced-motion`.
 
+## Now tab (`core/templates/core/now_body.html`)
+
+The landing tab. Its body is one partial, `/now/body`, that htmx polls every 15 s (`{% poll "/now/body" 15 %}`), paused while the browser tab is hidden.
+
+- **Pipeline stage** (`core/pipeline.py`) is derived on read and never stored: triage, queued, implementing, PR open, CI, review, steward, merged, deployed. One row per origin together with its Agent PR. Incidents and Retros start at implementing; a Report is on the pipeline only while its audit Run is in flight; `later` takes an item off it; a repo with no autodeploy ends at merged. Time at a stage comes from the Event that started it (CI from `ci_started_at`, review from `ci_completed_at`).
+- **Waiting on you**: departures table, columns Kind badge, Work item (ref + title, linked to GitHub), Station, Why, Waiting. Oldest first; its count is the shell's "(n)". The flags are `needs-info`, `needs-grilling`, `ready-for-human`, a merge conflict, and "Not started" (queued for over 30 min with no implement Run).
+- **In flight**: the same columns plus Stage, **Job** (a pulsing `.dot` while a Run is in flight, e.g. "implement run · 4 min", "steward round 2 · 3 min", otherwise what the item waits on) and **In station**. Rows are in station order: the order of the apps in `apps.json`, then other repos by name; within a station, by stage.
+- **Station plate** (`.plate`): the app's name in an outlined box. A Board item with no PR sits at the Board.
+- **Line status** (right column, 400px): one `.line` per host unit and per autodeploy app, then Incidents and the last Report. A coloured bar (`good` green, `part` ink, `down` red) never stands alone: the state word is always beside it: Good service, Part suspended, Down, or "n open".
+- **Staleness** (`.stale`): when the last successful collection is over 5 min old, a warning under Line status shows the last error from `Collection.error`.
+
 ## Charts (Metrics tab)
 
 Server-rendered SVG, no charting library. Scales, ticks and bins are Python in `core/charts.py`; the templates in `core/templates/core/chart/` (`grid`, `columns`, `axis`, and `stacked` around them) only draw what it computed.
