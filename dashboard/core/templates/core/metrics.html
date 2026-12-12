@@ -1,0 +1,13 @@
+{% extends "core/base.html" %}
+{% load static %}
+{% block content %}
+<form class="filters" aria-label="Filters">
+  <nav aria-label="Window">{% for w in windows %}<a href="{{ w.url }}"{% if w.current %} aria-current="true"{% endif %}>{{ w.label }}</a>{% endfor %}</nav>
+  <nav aria-label="Repos">{% for r in repo_chips %}<a class="chip" href="{{ r.url }}"{% if r.on %} aria-current="true"{% endif %}>{{ r.name }}</a>{% endfor %}{% if repo_selected %}<a class="clear" href="{{ clear_url }}">Clear filters</a>{% endif %}</nav>
+  <span class="m range">{{ range_text }} · {% if collected_ago_min is None %}no data collected yet{% else %}collected {{ collected_ago_min }} min ago{% endif %}</span>
+</form>
+<div class="wall">
+  {% for chart in charts %}{% include "core/chart/stacked.html" %}{% endfor %}
+</div>
+<script src="{% static 'core/chart-tip.js' %}" defer></script>
+{% endblock %}

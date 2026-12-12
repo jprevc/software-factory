@@ -1,0 +1,14 @@
+<section class="panel">
+  <h2>{{ chart.title }}</h2>
+  <p class="headline">{{ chart.headline }}</p>
+  <p class="legend">{% for name, shape, color in chart.legend %}<span><svg viewBox="0 0 12 12" aria-hidden="true">{% if shape == "ring" %}<circle cx="6" cy="6" r="4" style="fill:none;stroke:{{ color }};stroke-width:1.8"/>{% elif shape == "dot" %}<circle cx="6" cy="6" r="4.5" style="fill:{{ color }}"/>{% else %}<rect width="12" height="12" rx="2" style="fill:{{ color }}"/>{% endif %}</svg>{{ name }}</span>{% endfor %}</p>
+  <svg class="ch" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.aria }}">
+    {% include "core/chart/grid.html" %}
+    {% include "core/chart/columns.html" %}
+    {% include "core/chart/axis.html" %}
+  </svg>
+  <details class="tbl"><summary>Table</summary>
+    <table><thead><tr>{% for h in chart.table_header %}<th scope="col">{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in chart.table_rows %}<tr>{% for cell in row %}{% if forloop.first %}<th scope="row">{{ cell }}</th>{% else %}<td>{{ cell }}</td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody></table>
+  </details>
+</section>

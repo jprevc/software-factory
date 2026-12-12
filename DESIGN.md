@@ -59,3 +59,15 @@ The landing tab. Its body is one partial, `/now/body`, that htmx polls every 15 
 - **Station plate** (`.plate`): the app's name in an outlined box. A Board item with no PR sits at the Board.
 - **Line status** (right column, 400px): one `.line` per host unit and per autodeploy app, then Incidents and the last Report. A coloured bar (`good` green, `part` ink, `down` red) never stands alone: the state word is always beside it: Good service, Part suspended, Down, or "n open".
 - **Staleness** (`.stale`): when the last successful collection is over 5 min old, a warning under Line status shows the last error from `Collection.error`.
+
+## Charts (Metrics tab)
+
+Server-rendered SVG, no charting library. Scales, ticks and bins are Python in `core/charts.py`; the templates in `core/templates/core/chart/` (`grid`, `columns`, `axis`, and `stacked` around them) only draw what it computed.
+
+- **Ticks**: linear axes start at 0 and step 1, 2, 5 or 10 times a power of ten; log axes use 1, 2 and 5 times a power of ten. Days are bins up to 31 days; past that, weeks from Monday.
+- **Stacked columns**: at most 24px wide, 4px rounded top, square baseline, a 2px gap of ground between segments. Gridlines and the baseline are 1px hairlines (`rule` and `track`).
+- **Run kinds** use the teal ramp above (Audit and retro share the darkest step). **Agent PR outcomes**: Merged in `good`, Closed unmerged in `track`.
+- **Lanes** under the axis: Stuck is a `bad` dot, Asked you is a `you` ring; a count is printed beside a mark where the column is at least 30px wide.
+- **Every chart** has `role="img"` and an `aria-label` that says its headline, and a collapsed **Table** twin with the same numbers. Colour never carries meaning alone: legend, lane names and the Table name every series.
+- **Tooltip**: every column has `tabindex="0"` and a `data-tip` JSON attribute (`{"t": title, "r": [[value, name, colour], …]}`). `chart-tip.js` (about 1 KB) builds the tooltip with `textContent`; focus shows what hover shows.
+- **Filter row**: window (7 d, 30 d default, 90 d, All) and repo chips as links, so filters live in the URL; "Clear filters" appears when a repo is chosen; the range and "collected n min ago" sit on the right. The tab does not poll. Panels sit two per row on a wall.
