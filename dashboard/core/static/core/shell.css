@@ -55,6 +55,9 @@ main{padding:0 var(--gutter)}
 .ch .gl{stroke:var(--rule);stroke-width:1}
 .ch .base{stroke:var(--track);stroke-width:1}
 .ch .ax{fill:var(--muted);font-size:11px}
+.ch .ref{stroke:var(--muted);stroke-width:1;stroke-dasharray:5 4}
+.ch .cap{fill:var(--ink);font-size:12px;font-weight:600}
+.ch .dot:focus circle:last-child,.ch .dot:hover circle:last-child{fill-opacity:1;stroke:var(--ink);stroke-width:1.5}
 .ch .bg{fill:transparent}
 .ch .col:hover .bg,.ch .col:focus .bg,.ch .col:focus-visible .bg{fill:var(--rule);opacity:.5}
 .ch .col:focus{outline:none}

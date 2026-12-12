@@ -9,7 +9,20 @@ from django.shortcuts import render
 from django.utils import timezone
 
 from . import numbers
-from .charts import Lane, Series, StackedChart, stacked_chart
+from .charts import (
+    Lane,
+    ScatterChart,
+    ScatterPoint,
+    Series,
+    StackedChart,
+    category_bins,
+    format_duration,
+    lead_time_chart,
+    median,
+    percentile,
+    stacked_chart,
+)
+from .local import configured_apps
 from .models import Collection
 
 
@@ -62,7 +75,7 @@ def _url(window: str, repos: list[str]) -> str:
     return "/metrics" + (f"?{urlencode(params)}" if params else "")
 
 
-def _charts(data: numbers.FactoryNumbers) -> list[StackedChart]:
+def _charts(data: numbers.FactoryNumbers) -> list[StackedChart | ScatterChart]:
     w, runs, prs = data.window, data.runs, data.pr_outcomes
     stuck, asked = sum(runs.stuck), sum(runs.asked_you)
     run_chart = stacked_chart(
@@ -83,14 +96,84 @@ def _charts(data: numbers.FactoryNumbers) -> list[StackedChart]:
         bins=w.bins,
         series=[Series("Merged", "var(--good)", prs.merged), Series("Closed unmerged", "var(--track)", prs.closed)],
     )
-    return [run_chart, pr_chart]
+    return [run_chart, pr_chart, _lead_chart(data), _cost_chart(data), _rounds_chart(data), _deploy_chart(data)]
+
+
+def _lead_chart(data: numbers.FactoryNumbers) -> ScatterChart:
+    w, leads = data.window, data.lead_times
+    seconds = [lt.seconds for lt in leads]
+    if leads:
+        headline = f"median {format_duration(median(seconds))} · 90% within {format_duration(percentile(seconds, 0.9))} · {len(leads)} Agent PRs"
+    else:
+        headline = "No Agent PRs deployed in this window"
+    return lead_time_chart(
+        title="Lead time, filed → deployed",
+        headline=headline,
+        aria=f"Lead time per Agent PR on a log axis: {headline}",
+        first=w.first,
+        last=w.last,
+        grain=w.grain,
+        bins=w.bins,
+        points=[ScatterPoint(lt.end, lt.seconds, lt.name, lt.ends_at) for lt in leads],
+        color="var(--run-implement)",
+    )
+
+
+def _cost_chart(data: numbers.FactoryNumbers) -> StackedChart:
+    w = data.window
+    total = sum(sum(v) for v in data.cost.values())
+    merged = sum(data.pr_outcomes.merged)
+    per_pr = f"${total / merged:.2f} per merged Agent PR" if merged else "no merged Agent PRs"
+    headline = f"${total:.2f} estimated · {per_pr}"
+    return stacked_chart(
+        title="Estimated cost",
+        headline=headline,
+        aria=f"Estimated cost per {w.grain} by Run kind: {headline}",
+        grain=w.grain,
+        bins=w.bins,
+        series=[Series(name, RUN_COLORS[i], data.cost[name]) for i, (name, _) in enumerate(numbers.RUN_KIND_GROUPS)],
+        tick_fmt=lambda v: f"${v:g}",
+        value_fmt=lambda v: f"${v:.2f}",
+    )
+
+
+def _rounds_chart(data: numbers.FactoryNumbers) -> StackedChart:
+    r = data.rounds
+    labels = [str(n) for n in range(numbers.ROUNDS_TOP)] + [f"{numbers.ROUNDS_TOP}+"]
+    headline = f"{r.per_pr:.1f} Rounds per Agent PR · {r.past_limit} past the limit of {numbers.ROUND_LIMIT}"
+    return stacked_chart(
+        title="Rounds per Agent PR",
+        headline=headline,
+        aria=f"Agent PRs by Rounds taken, 0 to {labels[-1]}: {headline}",
+        grain="category",
+        bins=category_bins(labels, [f"{n} {'Round' if n == '1' else 'Rounds'}" for n in labels]),
+        series=[Series("Agent PRs", "var(--run-steward)", r.buckets)],
+        caps=True,
+        divider_after=numbers.ROUND_LIMIT,
+        divider_label=f"steward stops after {numbers.ROUND_LIMIT} (ADR 0011)",
+    )
+
+
+def _deploy_chart(data: numbers.FactoryNumbers) -> StackedChart:
+    w, d = data.window, data.deploys
+    deployed, failed, incidents = sum(d.deployed), sum(d.failed), sum(d.incidents)
+    headline = f"{deployed} deployed · {failed} failed or skipped · {incidents} {'Incident' if incidents == 1 else 'Incidents'}"
+    return stacked_chart(
+        title="Deploys and Incidents",
+        headline=headline,
+        aria=f"Deploys per {w.grain}: {headline}",
+        grain=w.grain,
+        bins=w.bins,
+        series=[Series("Deployed", "var(--good)", d.deployed), Series("Failed or skipped", "var(--bad)", d.failed)],
+        lanes=[Lane("Incidents", "diamond", "var(--bad)", d.incidents)],
+    )
 
 
 def metrics(request: HttpRequest) -> HttpResponse:
     names = numbers.repo_names()
     selected = [r for r in names if r in request.GET.getlist("repo")]
     window = numbers.make_window(request.GET.get("window", ""), timezone.now().date(), numbers.earliest_day())
-    data = numbers.factory_numbers(window, selected)
+    data = numbers.factory_numbers(window, selected, configured_apps())
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     ago = None
     if latest:
