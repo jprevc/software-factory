@@ -48,7 +48,7 @@ class Entry:
     result: str = ""
     tone: str = ""  # "", good, bad or wait
     is_round: bool = False
-    you: bool = False  # a comment by the owner
+    by_owner: bool = False  # True when the owner wrote this comment
     cost: float = 0.0
 
 
@@ -255,8 +255,8 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
         assert e.work_item is not None
         owner = e.work_item.repo.split("/")[0]
         thread = thread_of(e.work_item)
-        you = e.actor == owner
-        thread.entries.append(Entry(e.at, "You" if you else "Factory", thread.kind, "comment", e.detail, e.url, you=you))
+        by_owner = e.actor == owner
+        thread.entries.append(Entry(e.at, "You" if by_owner else "Factory", thread.kind, "comment", e.detail, e.url, by_owner=by_owner))
 
     host: dict[str, Thread] = {}
     for d in deploys:
