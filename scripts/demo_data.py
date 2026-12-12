@@ -1,0 +1,52 @@
+"""Synthetic demo data for the dashboard's screenshots. Invented repos and numbers, never real data.
+
+Run by scripts/compare inside `manage.py shell`, against a throwaway sqlite database. It uses only the
+models' long-stable fields, so it also runs against the default branch before a model change merges.
+Add a row here when a page needs data it doesn't show yet.
+"""
+import random
+from datetime import timedelta
+
+from django.utils import timezone
+
+from core.models import Collection, Deploy, Event, HostState, Report, Run, WorkItem
+
+rng = random.Random(7)
+now = timezone.now()
+REPOS = ["demo/shop", "demo/blog", "demo/software-factory"]
+KINDS = ["triage", "implement", "implement", "steward", "audit"]
+RESULTS = ["ready", "pr", "pr", "stuck", "needs-info", "none (no result line)"]
+
+n = 0
+for repo in REPOS:
+    for i in range(1, 9):
+        n += 1
+        merged = i % 3 != 0
+        opened = now - timedelta(days=rng.randint(1, 80))
+        item = WorkItem.objects.create(
+            kind="agent_pr" if i % 2 else "issue", repo=repo, number=i, title=f"Demo work item {i}",
+            url=f"https://example.invalid/{repo}/{i}", state=("merged" if merged else "open") if i % 2 else "open",
+            labels=["agent-working"] if i == 8 else [], created_at=opened, updated_at=opened + timedelta(days=1),
+            closed_at=opened + timedelta(days=1) if i % 2 and merged else None,
+            ci_state=rng.choice(["green", "pending", "red"]) if i == 7 else "",
+        )
+        Event.objects.create(work_item=item, source_id=f"event:{n}", kind="labeled", at=opened, actor="demo-bot", detail="ready-for-agent")
+
+for run_id in range(1, 160):
+    started = now - timedelta(days=rng.random() * 85, hours=rng.random() * 24)
+    kind = rng.choice(KINDS)
+    Run.objects.create(
+        repo=rng.choice(REPOS), run_id=run_id, job=f"{kind} ({run_id})", kind=kind, status="completed",
+        conclusion="success", started_at=started, finished_at=started + timedelta(minutes=rng.randint(2, 30)),
+        result=rng.choice(RESULTS), duration_s=rng.randint(120, 1800), turns=rng.randint(5, 80), cost_usd=round(rng.random() * 4, 2),
+    )
+
+Deploy.objects.create(at=now - timedelta(hours=3), app="demo/shop", sha="a" * 40, result="deployed", subject="Demo deploy")
+Collection.objects.create(started_at=now - timedelta(minutes=5), duration_s=12, api_calls=40, repos=len(REPOS))
+HostState.objects.create(key="relay", value={"ok": True}, updated_at=now)
+Report.objects.create(
+    week=(now - timedelta(days=7)).strftime("%Y-%m-%d"), filed_at=now - timedelta(days=1),
+    factory={"runs": 159, "cost_usd": 210.5}, sessions={"count": 159},
+    audit_markdown="Demo audit: nothing real here.",
+)
+print(f"demo data: {WorkItem.objects.count()} work items, {Run.objects.count()} runs")

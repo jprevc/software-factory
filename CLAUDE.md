@@ -12,6 +12,10 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Screenshots
+
+Before/after shots of the dashboard come from `scripts/compare`. See `docs/agents/screenshots.md`.
+
 ## Checks
 
 `scripts/check` runs every check in seconds, so it is both the fast check and the full one. CI (`.github/workflows/check.yml`) runs it plus `actionlint`.
