@@ -1,0 +1,8 @@
+{% load shell %}{% for row in rows %}<tr class="{% if row.selected %}sel {% endif %}{% if row.first_of_week %}wk{% endif %}">
+  <th scope="row">{% if row.first_of_week %}{{ row.week_label }}{% endif %}</th>
+  <td><span class="k k-{{ row.kind|slugify }}">{{ row.kind }}</span></td>
+  <td>{{ row.text }}{% if row.pr_url %} {% kind_badge "pr" %} <a href="{{ row.pr_url }}">{{ row.pr_ref }}</a>{% if row.pr_state %} <span class="m">{{ row.pr_state }}</span>{% endif %}{% endif %}{% if row.link %} <a class="m" href="{{ row.link }}">Open the answer</a>{% endif %}{% if row.detail %}<div class="m">{{ row.detail }}</div>{% endif %}</td>
+  <td>{{ row.number }}</td>
+  <td>{% if row.verdict %}<span class="plate plate-{{ row.verdict.kind }}">{{ row.verdict.word }}</span>
+    <span class="m">{% if row.verdict.kind == "pending" %}from {{ row.start_text }} · target {{ row.target_text }}{% else %}{{ row.start_text }} → {{ row.actual_text }} · target {{ row.target_text }}{% endif %}</span>{% else %}—{% endif %}</td>
+</tr>{% endfor %}

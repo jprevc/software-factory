@@ -126,7 +126,7 @@ Start a PR comment (conversation, review or inline) with `factory:` to say how w
 
   `factory-report weekly --dry-run` prints it without filing.
 - The board's `audit` job runs `skills/factory-audit` on it, on a checkout of this repo. Where a factory-run number has a cause in a skill or workflow line, it changes at most two things and opens a PR here (`agent/report-<n>`). With thin data it changes nothing. It always answers on the report: what it changed or why not, the leads it couldn't explain, and suggestions for your own sessions, which stay on the private board because this repo is public. An answered report is closed; a report the audit couldn't answer stays open.
-- The dashboard's **Weekly report** section is where you read it: the headline numbers with their change from last week, the audit's answer, the waste suspects in your sessions and the trend. `factory-report weekly` saves the numbers for it in `latest.json`; the issue is the record.
+- The dashboard's **Report** tab is where you read it: a follow-through ledger (each change and suggestion the audit made, judged against the next Report), the numbers against the week before, and the evidence behind them: runs, merged PRs and the waste suspects in your sessions. `factory-report weekly` saves the numbers for it in `latest.json`; the issue is the record.
 
 ### How an app repo calls the factory
 

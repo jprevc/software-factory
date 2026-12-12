@@ -20,7 +20,7 @@ def test_each_tab_renders_in_the_shell(path: str):
     for tab in ("Now", "Activity", "Metrics", "Report"):
         assert f"{tab}" in body
     assert 'aria-current="page"' in body
-    empty = {"/activity": "No Work item has an Event", "/": None, "/metrics": None}.get(path, "Nothing to show yet")
+    empty = {"/activity": "No Work item has an Event", "/": None, "/metrics": None, "/report": None}.get(path, "Nothing to show yet")
     if empty:
         assert empty in body
     else:
