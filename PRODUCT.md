@@ -2,7 +2,7 @@
 
 <!-- impeccable:product-schema 1 -->
 
-Scope: the factory dashboard (today `host/factory-dashboard`, to be rebuilt as the Django app in `dashboard/`). The rest of the software factory is workflows and skills with no UI.
+Scope: the factory dashboard (the Django app in `dashboard/`). The rest of the software factory is workflows and skills with no UI.
 
 ## Platform
 
@@ -26,7 +26,7 @@ It is the only view across every App repo, the Board, the host (relay, autodeplo
 - Work item kinds: App repo issue, Agent PR, Incident, Report. Each has its own icon, colour and badge everywhere.
 - In-flight work is a pipeline: triage → queued → implementing → PR open → CI → review → steward → merged → deployed.
 - Live updates by htmx partial polling. "Open in VS Code worktree" works only on the desktop.
-- Data: `data.json` from `host/factory-dashboard collect` today (repos, issues, PRs, running runs, metrics, host health, report).
+- Data: Django models filled by `manage.py collect` (repos, issues, PRs, running runs, metrics, host health, report).
 
 ## Capabilities and Constraints
 
@@ -36,7 +36,7 @@ It is the only view across every App repo, the Board, the host (relay, autodeplo
 
 ## Evidence on Hand
 
-Live data at `http://bosgame:8600/data.json`. Use real titles, repos and numbers. Never invent counts or costs.
+Live data at `http://bosgame:8600/`. Use real titles, repos and numbers. Never invent counts or costs.
 
 ## Product Principles
 
