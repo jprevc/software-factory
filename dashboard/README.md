@@ -63,3 +63,7 @@ The factory installs nothing here; the Owner does, during the cutover.
 5. Add the `factory-dashboard` entry from `host/apps.example.json` to `~/.config/factory-relay/apps.json`, so `factory-autodeploy` runs `deploy-factory-dashboard` after each merge.
 
 `deploy-factory-dashboard` fast-forwards the checkout. If nothing under `dashboard/` changed it stops. Otherwise it syncs the venv, stops the collect timer, backs up the database with SQLite's online backup, migrates, runs `collectstatic`, restarts the service and checks `/healthz` for 90 s. On failure it restores the previous commit, its venv and the database backup, and exits non-zero. The timer always restarts.
+
+## Opening an Agent PR in a VS Code worktree
+
+Each browser opts in with the footer switch ("This browser opens worktrees"), which sets a long-lived cookie. With it, open Agent PRs get an icon button on Now's tables and on their Activity thread header, linking to `wt:<encoded PR URL>`. Without it, nothing shows. The desktop must handle the `wt:` scheme: the setup line is in the Owner's `~/git/home/docs/workstation.md`, in another repo.

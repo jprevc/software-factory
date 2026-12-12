@@ -4,4 +4,5 @@
   <td><span class="plate">{{ r.station }}</span></td>
   {% if flight %}<td class="stage">{{ r.stage }}</td><td class="job">{% if r.running %}<span class="dot pulse"></span>{% endif %}{{ r.job }}{% if r.waiting %} <span class="flag">{{ r.waiting }}</span>{% endif %}</td>
   <td class="age">{{ r.since|age }}</td>{% else %}<td class="why">{{ r.waiting }}</td><td class="age">{{ r.waiting_since|age }}</td>{% endif %}
+{% if worktrees %}<td class="wtc">{% if r.pr and r.pr.state == "open" %}{% worktree_link r.pr %}{% endif %}</td>{% endif %}
 </tr>{% endfor %}

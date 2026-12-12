@@ -7,9 +7,17 @@ from typing import Any
 from urllib.parse import urlencode
 
 from django.db import connection
-from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseNotAllowed,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.shortcuts import render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
 from . import numbers
@@ -58,6 +66,29 @@ def load_config() -> dict[str, Any]:
     return cfg if isinstance(cfg, dict) else {}
 
 
+WORKTREE_COOKIE = "worktrees"
+
+
+def _worktrees(request: HttpRequest) -> bool:
+    """Whether this browser opted in to the open-in-worktree action."""
+    return request.COOKIES.get(WORKTREE_COOKIE) == "1"
+
+
+def worktrees(request: HttpRequest) -> HttpResponse:
+    """The footer switch: POST `on=1` sets the long-lived cookie, anything else clears it."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    target = request.POST.get("next", "/")
+    if not url_has_allowed_host_and_scheme(target, allowed_hosts=None) or target.startswith("//"):
+        target = "/"
+    response = HttpResponseRedirect(target)
+    if request.POST.get("on") == "1":
+        response.set_cookie(WORKTREE_COOKIE, "1", max_age=10 * 365 * 86400, samesite="Lax", httponly=True)
+    else:
+        response.delete_cookie(WORKTREE_COOKIE, samesite="Lax")
+    return response
+
+
 def _context(key: str) -> dict[str, Any]:
     tab = next((t for t in TABS if t.key == key), None)
     if tab is None:
@@ -76,7 +107,7 @@ def _context(key: str) -> dict[str, Any]:
 
 
 def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> HttpResponse:
-    return render(request, template, _context(key))
+    return render(request, template, _context(key) | {"worktrees": _worktrees(request)})
 
 
 def now(request: HttpRequest) -> HttpResponse:
@@ -112,7 +143,7 @@ def activity(request: HttpRequest) -> HttpResponse:
         "repo_chips": [(act.short(r), r in query.repos, query.link(repos=act.toggled(query.repos, r))) for r in sorted({r for t in every for r in t.repos})],
         "window_chips": [(w, label, w == query.window, query.link(window=w)) for w, (label, _) in act.WINDOWS.items()],
         "clear": query.link(kinds=frozenset(), repos=frozenset()) if query.kinds or query.repos else "",
-        "base_query": query.link()[1:],
+        "base_query": query.link()[1:], "worktrees": _worktrees(request),
     }
     if part == "more":
         return render(request, "core/activity_more.html", context)
@@ -235,7 +266,7 @@ def metrics(request: HttpRequest) -> HttpResponse:
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         ago = max(0, int((timezone.now() - done).total_seconds() // 60))
-    context = _context("metrics")
+    context = _context("metrics") | {"worktrees": _worktrees(request)}
     context |= {
         "windows": [
             {"label": label, "url": _url(key, selected), "current": key == window.key}
