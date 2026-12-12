@@ -4,6 +4,8 @@ from django import template
 from django.utils import timezone
 from django.utils.html import format_html
 
+from core.models import WorkItem
+
 register = template.Library()
 
 KIND_LABELS = {
@@ -48,3 +50,14 @@ def age(since: datetime | None) -> str:
     if minutes < 60 * 48:
         return f"{minutes // 60} h"
     return f"{minutes // 1440} d"
+
+
+@register.filter
+def ref(item: "WorkItem") -> str:
+    """repo#n with the owner left off."""
+    return f"{item.repo.rsplit('/', 1)[-1]}#{item.number}"
+
+
+@register.filter
+def kind_label(kind: str) -> str:
+    return KIND_LABELS[kind]

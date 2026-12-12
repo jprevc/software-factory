@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.utils import timezone
+
 from .local import autodeploy_apps, deployed_at
 from .models import Event, Run, WorkItem
 
@@ -183,3 +185,19 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
 def waiting_on_you(rows: list[Row], now: datetime) -> list[Row]:
     """The rows that wait on the Owner, oldest first."""
     return sorted((r for r in rows if r.waiting), key=lambda r: r.waiting_since or r.since or now)
+
+
+def arrivals(cfg: dict[str, Any], now: datetime) -> dict[str, list[WorkItem]]:
+    """The Agent PRs that reached merged (a repo with no autodeploy) or deployed today, oldest first."""
+    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
+    start = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    prs = WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR, state="merged", closed_at__gte=start - timedelta(days=7)).order_by("closed_at")
+    out: dict[str, list[WorkItem]] = {"merged": [], "deployed": []}
+    for pr in prs:
+        if pr.repo in deployed:
+            at = deployed_at(pr, deployed)
+            if at is not None and at >= start:
+                out["deployed"].append(pr)
+        elif pr.closed_at is not None and pr.closed_at >= start:
+            out["merged"].append(pr)
+    return out

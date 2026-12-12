@@ -1,0 +1,31 @@
+{% load shell %}{% with m=linemap %}<section class="linemap" aria-labelledby="h-map">
+  <h2 id="h-map" class="sr">The line</h2>
+  <svg class="map" viewBox="0 0 {{ m.width }} {{ m.height }}" role="group" aria-label="The pipeline as a line: {{ m.stations|length }} stations from triage to deployed">
+    <path class="branch" d="M34 {{ 36 }} H214 L{{ m.branch.join_x }} {{ m.line_y }}"/>
+    <path class="track" d="M{{ m.stations.0.x }} {{ m.line_y }} H{{ m.merged_x }}"/>
+    <path class="track good" d="M{{ m.merged_x }} {{ m.line_y }} H{{ m.deployed_x }}"/>
+    <g class="terminus"><circle cx="34" cy="36" r="6"/><text x="34" y="60" text-anchor="start" class="sname">Board</text></g>
+    {% for t in m.branch.trains %}<g class="train kind-{{ t.row.kind }}{% if t.row.waiting %} you{% endif %}" data-item="{{ t.row.item.number }}">
+      <title>{{ t.row.item.title }} · {{ t.row.job }}</title>
+      <circle class="dot" cx="{{ t.x }}" cy="{{ t.y }}" r="5"/>
+      <text class="lbl{% if t.row.waiting %} b{% endif %}" x="{{ t.x }}" y="{{ t.label_y }}" text-anchor="middle"><a href="{{ t.row.item.url }}">#{{ t.row.item.number }}</a><tspan class="t"> · {{ t.row.since|age }}</tspan>{% if t.row.waiting %}<tspan> · you</tspan>{% endif %}</text>
+    </g>{% endfor %}
+    {% if m.branch.chip %}{% include "core/linemap_chip.html" with chip=m.branch.chip %}{% endif %}
+    {% for s in m.stations %}<g class="station{% if s.you %} you{% endif %}{% if s.count %} held{% endif %}" data-stage="{{ s.name }}">
+      {% if s.count %}<circle class="ring" cx="{{ s.x }}" cy="{{ m.line_y }}" r="{% if s.you %}12{% else %}10{% endif %}"/><text class="cnt" x="{{ s.x }}" y="{{ m.line_y|add:4 }}" text-anchor="middle">{{ s.count }}</text>
+      {% else %}<path class="tick" d="M{{ s.x }} {{ m.line_y|add:-7 }} V{{ m.line_y|add:7 }}"/>{% endif %}
+      <text class="sname" x="{{ s.x }}" y="{{ m.line_y|add:28 }}" text-anchor="middle">{{ s.name }}</text>
+      {% for t in s.trains %}<g class="train kind-{{ t.row.kind }}{% if t.row.waiting %} you{% endif %}{% if t.row.running %} running{% endif %}" data-item="{{ t.row.item.number }}">
+        <title>{{ t.row.item.title }} · {{ t.row.job }}</title>
+        <path class="stem" d="M{{ t.x }} {{ m.line_y }} V{{ t.y }}"/>
+        {% if t.row.running %}<circle class="halo" cx="{{ t.x }}" cy="{{ t.y }}" r="6"/>{% endif %}
+        <circle class="dot" cx="{{ t.x }}" cy="{{ t.y }}" r="6"/>
+        <text class="lbl{% if t.row.waiting %} b{% endif %}" x="{{ t.x|add:12 }}" y="{{ t.label_y|add:4 }}"><a href="{{ t.row.item.url }}">{{ t.row.item|ref }}</a><tspan class="t"> {{ t.row.since|age }}</tspan>{% if t.row.waiting %}<tspan> · you</tspan>{% endif %}</text>
+      </g>{% endfor %}
+      {% if s.chip %}{% include "core/linemap_chip.html" with chip=s.chip %}{% endif %}
+      {% for x, y, it in s.arrivals %}<a href="{{ it.url }}"><circle class="arrival" cx="{{ x }}" cy="{{ y }}" r="4"><title>{{ it|ref }} {{ it.title }}</title></circle></a>{% endfor %}
+      {% if s.more_arrivals %}<text class="m" x="{{ s.more_arrivals_xy.0 }}" y="{{ s.more_arrivals_xy.1 }}">+{{ s.more_arrivals }}</text>{% endif %}
+    </g>{% endfor %}
+  </svg>
+  <p class="m foot">{{ m.running }} running · {{ m.arrived }} arrived today</p>
+</section>{% endwith %}
