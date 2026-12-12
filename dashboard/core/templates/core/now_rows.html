@@ -1,0 +1,7 @@
+{% load shell %}{% for r in rows %}<tr data-stage="{{ r.stage }}">
+  <td>{% kind_badge r.kind %}</td>
+  <td class="item"><a href="{{ r.item.url }}">{{ r.item.repo }}#{{ r.item.number }}</a> <span class="title">{{ r.item.title }}</span></td>
+  <td><span class="plate">{{ r.station }}</span></td>
+  {% if flight %}<td class="stage">{{ r.stage }}</td><td class="job">{% if r.running %}<span class="dot pulse"></span>{% endif %}{{ r.job }}{% if r.waiting %} <span class="flag">{{ r.waiting }}</span>{% endif %}</td>
+  <td class="age">{{ r.since|age }}</td>{% else %}<td class="why">{{ r.waiting }}</td><td class="age">{{ r.waiting_since|age }}</td>{% endif %}
+</tr>{% endfor %}
