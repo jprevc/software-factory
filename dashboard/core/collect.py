@@ -109,13 +109,13 @@ class RunData:
 
 
 class Collector:
-    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: set[tuple[str, int]], run_pages: int = RUN_PAGES):
+    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: dict[tuple[str, int], str], run_pages: int = RUN_PAGES):
         self.client = client
         self.board = board
         self.repos = repos
         self.now = now
         self.since = since
-        self.known = known  # (repo, number) of tracked items from earlier collections
+        self.known = known  # (repo, number) -> kind of tracked items from earlier collections
         self.items: list[ItemData] = []
         self.runs: list[RunData] = []
         self.run_pages = run_pages
@@ -177,7 +177,8 @@ class Collector:
                 continue
             labels = [lb["name"] for lb in i["labels"]]
             if is_board:
-                kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), None)
+                # A tracked one stripped of its kind label keeps its kind, so it still updates (closed, relabelled).
+                kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), self.known.get((repo, i["number"])))
                 if kind is None:
                     continue
             else:
@@ -340,7 +341,7 @@ def run_collection(client: Client, board: str, repos: list[str], backfill_since:
     client.cache = {c.url: (c.etag, c.body) for c in EtagCache.objects.all()}
     # A low-rate-limit collection skipped the history, so the next one must not start from it.
     last = Collection.objects.filter(ok=True, low_rate_limit=False).order_by("-started_at").first()
-    known = {(w.repo, w.number) for w in WorkItem.objects.all()}
+    known = {(w.repo, w.number): w.kind for w in WorkItem.objects.all()}
     since = backfill_since or (last.started_at if last else None)
     collector = Collector(client, board, repos, started, since, known, BACKFILL_RUN_PAGES if backfill_since else RUN_PAGES)
     collector.collect()
