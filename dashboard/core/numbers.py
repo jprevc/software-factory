@@ -4,9 +4,12 @@ One function per window and repo filter. It works out the Runs by kind (with Stu
 outcomes; cost, Rounds, lead time and Deploys add to :class:`FactoryNumbers` alongside them.
 """
 
+import statistics
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Any
 
 from .charts import Bin, make_bins
 from .models import Run, WorkItem
@@ -112,6 +115,16 @@ def _wanted(repo: str, repos: Collection[str]) -> bool:
     return not repos or short_repo(repo) in repos
 
 
+def runs_in(window: Window, repos: Collection[str] = ()) -> list[tuple[Run, int]]:
+    """The Runs counted in ``window`` with their bin: a Run counts on the day it finished, or started if it has not."""
+    found = []
+    for run in Run.objects.select_related("work_item"):
+        i = window.index(run.finished_at or run.started_at)
+        if i is not None and _wanted(run.repo, repos):
+            found.append((run, i))
+    return found
+
+
 def factory_numbers(window: Window, repos: Collection[str] = ()) -> FactoryNumbers:
     """Work out the numbers for ``window``, limited to the short repo names in ``repos`` (none: all repos).
 
@@ -121,10 +134,7 @@ def factory_numbers(window: Window, repos: Collection[str] = ()) -> FactoryNumbe
     by_kind = {name: [0] * count for name, _ in RUN_KIND_GROUPS}
     group_of = {kind: name for name, kinds in RUN_KIND_GROUPS for kind in kinds}
     stuck, asked = [0] * count, [0] * count
-    for run in Run.objects.select_related("work_item"):
-        i = window.index(run.finished_at or run.started_at)
-        if i is None or not _wanted(run.repo, repos):
-            continue
+    for run, i in runs_in(window, repos):
         by_kind[group_of[run.kind]][i] += 1
         stuck[i] += run.is_stuck
         asked[i] += run.asked_you
@@ -136,7 +146,73 @@ def factory_numbers(window: Window, repos: Collection[str] = ()) -> FactoryNumbe
         if pr.state == "open":
             still_open += 1
             continue
-        i = window.index(pr.closed_at)
-        if i is not None:
-            (merged if pr.state == "merged" else closed)[i] += 1
+        j = window.index(pr.closed_at)
+        if j is not None:
+            (merged if pr.state == "merged" else closed)[j] += 1
     return FactoryNumbers(window, frozenset(repos), RunNumbers(by_kind, stuck, asked), PrOutcomes(merged, closed, still_open))
+
+
+# What the Owner is asked for: these labels on an open issue or Incident, or any open Agent PR (waiting to be merged).
+WAITING_LABELS = frozenset({"needs-info", "ready-for-human", "grill", "human", "large", "close"})
+KIND_ORDER = ("implement", "triage", "steward", "audit", "retro")
+
+
+def _hours(a: datetime, b: datetime) -> float:
+    return (b - a).total_seconds() / 3600
+
+
+def report_numbers(window: Window) -> dict[str, Any]:
+    """The factory numbers ``/api/report`` serves for ``window``: plain JSON values, no sessions."""
+    runs = [r for r, _ in runs_in(window)]
+    data = factory_numbers(window)
+    cost = sum(r.cost_usd or 0 for r in runs)
+    by_kind = []
+    for kind in KIND_ORDER:
+        k = [r for r in runs if r.kind == kind]
+        if k:
+            by_kind.append({
+                "kind": kind, "runs": len(k), "results": dict(Counter(r.result or "none" for r in k).most_common()),
+                "cost": round(sum(r.cost_usd or 0 for r in k), 2),
+                "median_minutes": round(statistics.median((r.duration_s or 0) / 60 for r in k), 1),
+                "median_turns": statistics.median(r.turns or 0 for r in k),
+            })
+    agent_prs = list(WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR))
+    merged = [p for p in agent_prs if p.state == "merged" and window.index(p.closed_at) is not None]
+    rounds = Counter(r.work_item_id for r in Run.objects.filter(kind=Run.Kind.STEWARD, work_item__kind=WorkItem.Kind.AGENT_PR))
+    merged_out = [
+        {"repo": p.repo, "number": p.number, "title": p.title, "url": p.url,
+         "hours_to_merge": round(_hours(p.created_at, p.closed_at), 1) if p.created_at and p.closed_at else None,
+         "rounds": rounds[p.pk]}
+        for p in sorted(merged, key=lambda p: (p.closed_at is None, p.closed_at))
+    ]
+    hours: list[float] = [m["hours_to_merge"] for m in merged_out if isinstance(m["hours_to_merge"], float)]
+    waiting = [
+        {"repo": w.repo, "number": w.number, "title": w.title, "url": w.url, "kind": w.kind, "labels": w.labels}
+        for w in WorkItem.objects.filter(state="open", kind__in=[WorkItem.Kind.ISSUE, WorkItem.Kind.AGENT_PR, WorkItem.Kind.INCIDENT])
+        .order_by("repo", "number")
+        if w.kind == WorkItem.Kind.AGENT_PR or WAITING_LABELS & set(w.labels)
+    ]
+    top = sorted(runs, key=lambda r: -(r.cost_usd or 0))[:3]
+    skills = Counter(s for r in runs for s in r.skills)
+    impl = [r for r in runs if r.kind == Run.Kind.IMPLEMENT]
+    return {
+        "totals": {
+            "runs": data.runs.total, "cost": round(cost, 2), "stuck": sum(data.runs.stuck),
+            "asked_you": sum(data.runs.asked_you), "merged": len(merged_out),
+            "opened": sum(1 for p in agent_prs if window.index(p.created_at) is not None),
+            "median_hours_to_merge": round(statistics.median(hours), 1) if hours else None,
+            "impl_no_result": sum(1 for r in impl if r.result.startswith("none")),
+        },
+        "outcomes": by_kind,
+        "merged": merged_out,
+        "waiting": waiting,
+        "top_runs": [
+            {"repo": r.repo, "issue": r.work_item.number if r.work_item else None, "kind": r.kind, "result": r.result,
+             "url": r.url, "cost": round(r.cost_usd or 0, 2), "turns": r.turns,
+             "tools": dict(sorted(r.tools.items(), key=lambda x: -x[1])[:5])}
+            for r in top
+        ],
+        "skills": dict(skills.most_common()),
+        "tdd_implement_runs": sum("tdd" in r.skills for r in impl),
+        "implement_runs": len(impl),
+    }

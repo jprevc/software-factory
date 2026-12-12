@@ -1,7 +1,7 @@
 import json
 import os
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -13,6 +13,7 @@ from django.http import (
     HttpResponse,
     HttpResponseNotAllowed,
     HttpResponseRedirect,
+    JsonResponse,
 )
 from django.shortcuts import render
 from django.utils import timezone
@@ -20,9 +21,9 @@ from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
 from . import numbers
-from .charts import Lane, Series, StackedChart, stacked_chart
+from .charts import Lane, Series, StackedChart, make_bins, stacked_chart
 from .linestatus import line_status, stale_error
-from .models import Collection
+from .models import Collection, Report, WorkItem
 from .pipeline import pipeline, waiting_on_you
 
 
@@ -212,3 +213,30 @@ def healthz(request: HttpRequest) -> HttpResponse:
     except Exception:
         return HttpResponse("database unavailable", status=503, content_type="text/plain")
     return HttpResponse("ok", content_type="text/plain")
+
+
+def api_report(request: HttpRequest) -> HttpResponse:
+    """The weekly Report's factory numbers as JSON, for ``factory-report weekly``. ``since`` and ``until`` are days."""
+    try:
+        first, last = (date.fromisoformat(request.GET[k]) for k in ("since", "until"))
+    except (KeyError, ValueError):
+        return JsonResponse({"error": "since and until are required, as YYYY-MM-DD"}, status=400)
+    if first > last:
+        return JsonResponse({"error": "since is after until"}, status=400)
+    if (last - first).days > 366:
+        return JsonResponse({"error": "the window is longer than a year"}, status=400)
+    grain, bins = make_bins(first, last)
+    window = numbers.Window("custom", first, last, grain, bins)
+    latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
+    board = (
+        WorkItem.objects.filter(kind__in=[WorkItem.Kind.REPORT, WorkItem.Kind.RETRO, WorkItem.Kind.INCIDENT])
+        .order_by("-kind", "-pk").values_list("repo", flat=True).first()
+    )
+    reports = list(Report.objects.order_by("-week")[:6])[::-1]
+    return JsonResponse({
+        "since": first.isoformat(), "until": last.isoformat(),
+        "factory": numbers.report_numbers(window),
+        "reports": [{"week": r.week, "factory": r.factory, "sessions": r.sessions} for r in reports],
+        "board": board,
+        "collected_at": (latest.started_at + timedelta(seconds=latest.duration_s)).isoformat() if latest else None,
+    })
