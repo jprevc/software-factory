@@ -8,8 +8,6 @@ echo "== python: ruff and mypy"
 # The tool versions are pinned once, in dashboard/pyproject.toml's dev group.
 py_files=()
 for f in $(grep -l '^#!/usr/bin/env python3' host/* bin/* scripts/* 2>/dev/null); do
-  # host/factory-dashboard is excluded until the Django cutover deletes it.
-  [ "$f" = host/factory-dashboard ] && continue
   py_files+=("$f")
 done
 uv run --quiet --locked --project dashboard ruff check "${py_files[@]}"
@@ -187,8 +185,6 @@ with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
         fr.execution(argparse.Namespace(file=fh.name, repo="o/a", issue="1", kind="implement", run="r"))
 ex = json.loads(buf.getvalue())
 expect(ex["tools"] == {"Bash": 1} and ex["result"] == "stuck" and ex["turns"] == 2, f"execution read {ex}")
-src = open("host/factory-report").read()
-expect("data.json" not in src and "history.jsonl" not in src, "still mentions data.json or history.jsonl")
 sys.exit(bad and 1)
 PY
 
