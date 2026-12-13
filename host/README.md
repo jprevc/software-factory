@@ -28,6 +28,18 @@ The Owner does these steps; an agent can't:
    The URL is `https://bosgame.<tailnet>.ts.net:8443/github`.
 4. On the factory's GitHub App (Settings, Developer settings, GitHub Apps): set the webhook URL to that URL, the webhook secret to the contents of the secret file, and subscribe to the events `issues`, `issue_comment`, `pull_request`, `pull_request_review` and `workflow_run`. Mark the webhook active.
 
+## factory-dashboard-collect-item: the targeted collection
+
+A systemd `.path` unit starts `manage.py collect --pings ~/.local/state/factory-ping/queue` whenever the spool is not empty. It fetches only the Work item or Run each file names, writes it, moves the change stamp, and leaves the 60 s `collect` timer untouched. Below the rate-limit threshold it deletes the files and fetches nothing: the timer covers them. The journal has one line per item: `journalctl --user -u factory-dashboard-collect-item`.
+
+Install it on bosgame (the service has the same working directory and environment as `factory-dashboard-collect.service`):
+
+```
+ln -sf ~/Documents/git/software-factory/host/systemd/factory-dashboard-collect-item.{path,service} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now factory-dashboard-collect-item.path
+```
+
 ### Costs (ADR 0013)
 
 - The tailnet policy grants the `funnel` attribute to the Owner's user; it can't target one host.

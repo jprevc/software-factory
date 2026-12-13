@@ -10,6 +10,7 @@ from django.utils import timezone
 from core.collect import bump_stamp, run_collection
 from core.github import Client, mint_token, urllib_transport
 from core.local import Paths, collect_local
+from core.pings import drain
 
 
 def configured_repos(cfg: dict[str, Any]) -> list[str]:
@@ -26,6 +27,7 @@ class Command(BaseCommand):
     help = "Collect the factory's state from GitHub into the database."
 
     def add_arguments(self, parser: Any) -> None:
+        parser.add_argument("--pings", metavar="DIR", help="drain this Ping spool: fetch only the items its files name")
         parser.add_argument("--since", help="backfill: read every issue, PR and run since this date (YYYY-MM-DD)")
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -42,6 +44,9 @@ class Command(BaseCommand):
             except ValueError as e:
                 raise CommandError(f"--since wants a date like 2026-01-31: {e}") from e
         client = Client(urllib_transport, token)
+        if options["pings"]:
+            drain(client, cfg["board"], configured_repos(cfg), Path(options["pings"]).expanduser(), self.stdout.write)
+            return
         collection = run_collection(client, cfg["board"], configured_repos(cfg), since)
         local = collect_local(client, cfg, Paths.default(path.parent), timezone.now())
         bump_stamp()  # last: Now's open tabs redraw once everything above is in
