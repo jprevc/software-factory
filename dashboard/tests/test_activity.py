@@ -257,3 +257,21 @@ def test_a_run_whose_item_arrived_after_the_read_still_renders(monkeypatch: pyte
     # The first read, for `items`, misses the item the later queries then find.
     monkeypatch.setattr(WorkItem.objects, "all", lambda: real().exclude(pk=item.pk))
     assert [t.ref for t in threads()] == ["web#1"]
+
+
+def chips(html: str) -> list[tuple[str, str]]:
+    return re.findall(r'<li class="([^"]*)">(.*?)</li>', "".join(re.findall(r'<ol class="jl">(.*?)</ol>', html, re.S)), re.S)
+
+
+def test_step_chips_show_done_failed_you_and_a_plain_kind_square() -> None:
+    item = issue(1, at(hours=10))
+    run(item, "triage", at(hours=9), result="fix")  # done
+    run(item, "implement", at(hours=8), result="stuck")  # failed
+    other = issue(2, at(hours=10))
+    run(other, "triage", at(hours=9), result="needs-info")  # waiting on you
+    html = page()
+    assert any("good" in cls.split() and 'M3 7.5 6 10.5 11 4' in body for cls, body in chips(html))
+    assert any("bad" in cls.split() and 'M3.5 3.5l7 7' in body for cls, body in chips(html))
+    assert any("wait" in cls.split() and "<circle" in body for cls, body in chips(html))
+    filed = [(cls, body) for cls, body in chips(html) if "<b>Filed</b>" in body]
+    assert filed and all('class="sq"' in body and "s-issue" in cls and "<svg" not in body for cls, body in filed)

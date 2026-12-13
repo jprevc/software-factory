@@ -7,7 +7,7 @@
     <span class="m">{% if t.cost %}${{ t.cost|floatformat:2 }}{% endif %}</span>
     <span class="plat{% if t.waiting %} wait{% elif t.state == "Deployed" or t.state == "Merged" %} good{% endif %}">{{ t.state }}</span>
     <span class="r m">{{ row.ago }}</span>
-    <span class="ln2"><ol class="jl">{% for s in t.stops %}<li class="s-{{ s.colour }}{% if s.tone %} {{ s.tone }}{% endif %}{% if s.done %} done{% endif %}"><i></i><b>{{ s.label }}</b><span>{{ s.at|time:"H:i" }}{% if s.until %}–{{ s.until|time:"H:i" }}{% endif %}</span></li>{% endfor %}</ol></span>
+    <span class="ln2"><ol class="jl">{% for s in t.stops %}<li class="s-{{ s.colour }}{% if s.tone %} {{ s.tone }}{% endif %}{% if s.done %} done{% endif %}">{% if s.tone == "good" %}<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.5 6 10.5 11 4"/></svg>{% elif s.tone == "bad" %}<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg>{% elif s.tone == "wait" %}<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="4.2" r="2.4"/><path d="M2.5 12.5c.6-2.6 2.3-4 4.5-4s3.9 1.4 4.5 4"/></svg>{% else %}<i class="sq"></i>{% endif %}<b>{{ s.label }}</b><span>{{ s.at|time:"H:i" }}{% if s.until %}–{{ s.until|time:"H:i" }}{% endif %}</span></li>{% endfor %}</ol></span>
   </summary>
   <table class="evt"><tbody>{% for e in t.entries %}{% if e.typ == "comment" %}
     <tr class="c"><td class="m">{{ e.at|time:"H:i" }}</td><td></td><td colspan="2"><span class="{% if e.by_owner %}you{% else %}fac{% endif %}">{{ e.label }}</span>{% if e.url %}<a class="q" href="{{ e.url }}">{{ e.detail }}</a>{% else %}<span class="q">{{ e.detail }}</span>{% endif %}</td></tr>{% else %}
