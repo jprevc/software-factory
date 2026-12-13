@@ -1,4 +1,4 @@
-"""Status: one row per host unit and per app, plus Incidents and the last Report."""
+"""Status: one row per host unit, the Push receiver and per app, plus Incidents and the last Report."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -29,6 +29,13 @@ def _unit(key: str, value: dict[str, Any], paused: set[str]) -> Line:
     return Line(name, "timer active", GOOD, "good")
 
 
+def _push(row: HostState | None) -> Line:
+    """The factory-ping receiver; silence between Pings is normal, so only the unit's state counts."""
+    if row is not None and row.value.get("active") == "active":
+        return Line("Push", "receiver up", GOOD, "good")
+    return Line("Push", "Cards update every 60 s", DOWN, "down")
+
+
 def _app(name: str, paused: set[str]) -> Line:
     last = Deploy.objects.filter(app=name).order_by("-at").first()
     note = f"{last.sha[:7]} {last.result}" if last else "no deploys yet"
@@ -43,6 +50,7 @@ def line_status(cfg: dict[str, Any]) -> list[Line]:
     host = {h.key: h for h in HostState.objects.all()}
     paused = {k.removeprefix("paused:") for k in host if k.startswith("paused:")}
     lines = [_unit(k, h.value, paused) for k, h in sorted(host.items()) if k.startswith("unit:")]
+    lines.append(_push(host.get("push")))
     lines += [_app(a["name"], paused) for a in cfg.get("apps", []) if a.get("deploy")]
     incidents = WorkItem.objects.filter(kind=WorkItem.Kind.INCIDENT, state="open").count()
     lines.append(Line("Incidents", "on the Board", f"{incidents} open" if incidents else GOOD, "down" if incidents else "good"))

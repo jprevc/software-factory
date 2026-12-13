@@ -167,7 +167,17 @@ def test_line_status_has_a_row_for_units_apps_incidents_and_the_report() -> None
     found = re.findall(r'class="line line-(\w+)">.*?class="name">([^<]+).*?class="state">([^<]+)<', html, re.S)
     rows = {name.strip(): f"{level}:{state}" for level, name, state in found}
     assert rows == {"factory-relay": "good:Healthy", "factory-autodeploy": "down:Down", "app": "part:Impaired",
-                    "Incidents": "down:1 open", "Report": "good:Healthy"}
+                    "Push": "down:Down", "Incidents": "down:1 open", "Report": "good:Healthy"}
+
+
+@pytest.mark.parametrize("active,state,note", [
+    ("active", "Healthy", "receiver up"), ("inactive", "Down", "Cards update every 60 s"),
+    ("failed", "Down", "Cards update every 60 s"), ("unknown (OSError)", "Down", "Cards update every 60 s")])
+def test_push_row_follows_the_ping_unit(active: str, state: str, note: str) -> None:
+    HostState.objects.create(key="push", value={"active": active}, updated_at=NOW)
+    html = body().split('id="h-lines"', 1)[1]
+    row = re.search(r'class="name">Push <span class="m">([^<]+)</span></span><span class="state">([^<]+)<', html, re.S)
+    assert row and (row[2], row[1]) == (state, note)
 
 
 def test_the_body_partial_is_the_polled_fragment() -> None:
