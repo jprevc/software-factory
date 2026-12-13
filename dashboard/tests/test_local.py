@@ -118,6 +118,7 @@ def test_read_host(tmp_path: Path) -> None:
 
     got = read_host(tmp_path, tmp_path, systemctl)
     assert got["unit:factory-relay"] == {"result": "success", "exit": "0", "last": "", "timer": "active"}
+    assert got["push"] == {"active": "active"}
     assert got["paused:autodeploy-paused-web"] == {} and got["relay"] == {"filed_count": 3}
 
 

@@ -117,7 +117,7 @@ def _systemctl(args: list[str]) -> str:
 
 
 def read_host(config: Path, relay: Path, run: Runner = _systemctl) -> dict[str, Any]:
-    """The rows to store: unit:<name>, paused:<flag> and relay."""
+    """The rows to store: unit:<name>, push, paused:<flag> and relay."""
     rows: dict[str, Any] = {}
     for unit in UNITS:
         try:
@@ -126,6 +126,10 @@ def read_host(config: Path, relay: Path, run: Runner = _systemctl) -> dict[str, 
                                     "last": props.get("ExecMainExitTimestamp", ""), "timer": run(["is-active", f"{unit}.timer"]).strip()}
         except (OSError, subprocess.SubprocessError) as e:
             rows[f"unit:{unit}"] = {"result": f"unknown ({type(e).__name__})"}
+    try:  # a long-running service, not a timer's oneshot: is-active says whether the receiver is up
+        rows["push"] = {"active": run(["is-active", "factory-ping.service"]).strip() or "unknown"}
+    except (OSError, subprocess.SubprocessError) as e:
+        rows["push"] = {"active": f"unknown ({type(e).__name__})"}
     for flag in sorted(config.glob("autodeploy-paused*")):
         rows[f"paused:{flag.name}"] = {}
     relay_state = _json(relay / "relay.json")
