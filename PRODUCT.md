@@ -22,7 +22,7 @@ It is the only view across every App repo, the Board, the host (relay, autodeplo
 
 ## Operating Context
 
-- Tabs: Now (landing: waiting on you, in flight, health), Activity, Metrics, Report.
+- Tabs: Now (landing: the Kanban, with what needs you marked on its Cards, and Status), Activity, Metrics, Report.
 - Work item kinds: App repo issue, Agent PR, Incident, Report. Each has its own icon, colour and badge everywhere.
 - In-flight work is a pipeline: triage → queued → implementing → PR open → CI → review → steward → merged → deployed.
 - Live updates by the stamp poll: `collect` ends by moving a change stamp, and an open Now tab asks for it every second and redraws only when it moved (the push half is `collect --pings`). "Open in VS Code worktree" works only on the desktop.

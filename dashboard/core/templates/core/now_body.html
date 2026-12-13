@@ -1,22 +1,17 @@
 {% load shell %}<div id="now-body" class="now" {% stamp_poll "/now/body" stamp 1 %}>
-  {% include "core/linemap.html" %}
-  <div class="now-tables">
-    <section aria-labelledby="h-waiting">
-      <h2 id="h-waiting">Waiting on you ({{ waiting_rows|length }})</h2>
-      {% if waiting_rows %}<table class="board" id="waiting"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Why</th><th>Waiting</th>{% if worktrees %}<th></th>{% endif %}</tr></thead>
-      <tbody>{% include "core/now_rows.html" with rows=waiting_rows flight=False worktrees=worktrees %}</tbody></table>
-      {% else %}<p class="empty">Nothing waits on you.</p>{% endif %}
-    </section>
-    <section aria-labelledby="h-flight">
-      <h2 id="h-flight">In flight ({{ flight_rows|length }})</h2>
-      {% if flight_rows %}<table class="board" id="flight"><thead><tr><th>Kind</th><th>Work item</th><th>Station</th><th>Stage</th><th>Job</th><th>In station</th>{% if worktrees %}<th></th>{% endif %}</tr></thead>
-      <tbody>{% include "core/now_rows.html" with rows=flight_rows flight=True worktrees=worktrees %}</tbody></table>
-      {% else %}<p class="empty">Nothing is in flight.</p>{% endif %}
-    </section>
-  </div>
-  <aside class="line-status" aria-labelledby="h-lines">
+  <section class="grid" aria-label="Kanban">
+    <div class="corner"></div>{% for name, stages in columns %}<h2 class="chd">{{ name }}<span class="sub">{{ stages|join:" · " }}</span></h2>{% endfor %}
+    {% for krow in kanban %}
+      <h3 class="rh">{{ krow.app }}{% if krow.needs_you %}<span class="youn">{{ krow.needs_you }} need{{ krow.needs_you|pluralize:"s," }} you</span>{% endif %}</h3>
+      {% for cell in krow.cells %}<div class="cell" role="group" aria-label="{{ krow.app }}, {% for name, stages in columns %}{% if forloop.counter == forloop.parentloop.counter %}{{ name }}{% endif %}{% endfor %}">
+        {% for r in cell %}{% include "core/now_card.html" %}{% endfor %}
+      </div>{% endfor %}
+    {% empty %}<p class="all-empty">Nothing in flight.</p>
+    {% endfor %}
+  </section>
+  <section class="band line-status" aria-labelledby="h-lines">
     <h2 id="h-lines">Line status</h2>
     <ul>{% for l in lines %}<li class="line line-{{ l.level }}"><span class="bar"></span><span class="name">{{ l.name }} <span class="m">{{ l.note }}</span></span><span class="state">{{ l.state }}</span></li>{% endfor %}</ul>
     {% if stale %}<p class="stale" role="status">⚠ Collection is behind: {{ stale }}</p>{% endif %}
-  </aside>
+  </section>
 </div>
