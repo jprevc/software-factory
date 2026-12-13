@@ -3,7 +3,7 @@
     <div class="corner"></div>{% for name, stages in columns %}<h2 class="chd">{{ name }}<span class="sub">{{ stages|join:" · " }}</span></h2>{% endfor %}
     {% for krow in kanban %}
       <h3 class="rh">{{ krow.app }}{% if krow.needs_you %}<span class="youn">{{ krow.needs_you }} need{{ krow.needs_you|pluralize:"s," }} you</span>{% endif %}</h3>
-      {% for cell in krow.cells %}<div class="cell" role="group" aria-label="{{ krow.app }}, {{ forloop.counter }}">
+      {% for cell in krow.cells %}<div class="cell" role="group" aria-label="{{ krow.app }}, {% for name, stages in columns %}{% if forloop.counter == forloop.parentloop.counter %}{{ name }}{% endif %}{% endfor %}">
         {% for r in cell %}{% include "core/now_card.html" %}{% endfor %}
       </div>{% endfor %}
     {% empty %}<p class="all-empty">Nothing in flight.</p>
