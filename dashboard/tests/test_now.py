@@ -182,10 +182,16 @@ def test_the_staleness_line_ignores_errors_older_than_the_last_success() -> None
     assert "Collection is behind" in html and "old failure" not in html
 
 
-def test_an_open_pr_whose_issue_was_closed_by_hand_leaves_the_pipeline() -> None:
+def test_an_open_pr_whose_issue_was_closed_by_hand_stays_on_the_kanban() -> None:
     item(1, [], state="closed")
     item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=1)
-    assert "<article" not in body()
+    assert "<article" in body()
+
+
+def test_an_origin_closed_today_is_named_under_left_today() -> None:
+    item(1, [], state="closed", closed_at=timezone.now())
+    html = body()
+    assert "Left today" in html and "<article" not in html
 
 
 def test_other_tabs_carry_the_waiting_count_without_the_kanban() -> None:
