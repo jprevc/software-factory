@@ -124,5 +124,5 @@ One pipeline stage on the Kanban; a Card sits in exactly one.
 _Avoid_: lane, station
 
 **Ping**:
-A signal that a Work item changed on GitHub. It only starts a collection for that Work item; its content is never stored.
+A signal that a Work item, or one of its Runs, changed on GitHub. It only starts a collection for that Work item or Run; its content is never stored.
 _Avoid_: webhook (that is one way a Ping arrives), notification
