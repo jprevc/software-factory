@@ -3,7 +3,7 @@
   <p class="hd">{% kind_badge r.origin.kind %}<a class="ref" href="{{ r.origin.url }}">{{ r.origin|ref }}</a>{% if r.pr %}<span class="via">{% kind_badge "pr" %}<a class="ref" href="{{ r.pr.url }}">#{{ r.pr.number }}</a></span>{% endif %}</p>
   <p class="ti">{{ r.item.title }}</p>
   <p class="ft">
-    <span class="job">{% if r.running %}<svg class="spin" viewBox="0 0 14 14" aria-hidden="true"><circle class="trk" cx="7" cy="7" r="5"/><path d="M7 2a5 5 0 0 1 5 5"/></svg>{{ r.job }}{% else %}{{ r.job|default:"waiting" }} · {% if r.waiting %}{{ r.waiting_since|age }}{% else %}{{ r.since|age }}{% endif %}{% endif %}</span>
+    <span class="job">{% if r.running %}<svg class="spin" viewBox="0 0 14 14" aria-hidden="true"><circle class="trk" cx="7" cy="7" r="5"/><path d="M7 2a5 5 0 0 1 5 5"/></svg>{{ r.job }}{% elif r.leaves %}{{ r.stage|capfirst }} {{ r.since|age }} ago · {{ r.job }}{% else %}{{ r.job|default:"waiting" }} · {% if r.waiting %}{{ r.waiting_since|age }}{% else %}{{ r.since|age }}{% endif %}{% endif %}</span>
     {% if r.pr and r.pr.ci_state == "green" %}<span class="ci ci-passed"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.5 6 10.5 11 4"/></svg>CI passed</span>
     {% elif r.pr and r.pr.ci_state == "red" %}<span class="ci ci-failed"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg>CI failed</span>
     {% elif r.pr and r.pr.ci_state == "pending" %}<span class="ci ci-running"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke-dasharray="3 2"/></svg>CI running</span>{% endif %}

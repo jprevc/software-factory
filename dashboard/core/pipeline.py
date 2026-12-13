@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.utils import timezone
+
 from .local import autodeploy_apps, deployed_at
 from .models import Event, Run, WorkItem
 
@@ -18,6 +20,8 @@ COLUMNS = (
     ("Shipped", ("merged", "deployed")),
 )
 BOARD_ROW = "Board"
+# A Card stays in Shipped this long after its end stage.
+SHIPPED_FOR = timedelta(hours=24)
 # A queued item the factory hasn't started this long after it was queued is waiting on the Owner to look.
 NOT_STARTED_AFTER = timedelta(minutes=30)
 # The labels that ask the Owner, and what the Waiting column says for each.
@@ -41,6 +45,7 @@ class Row:
     job: str = ""  # the Run in flight, or what the item waits on
     running: bool = False
     app: str = ""
+    leaves: datetime | None = None  # when a shipped Card leaves the Kanban; None while it is still on its way
 
     @property
     def item(self) -> WorkItem:
@@ -52,7 +57,8 @@ class Row:
 
     @property
     def done(self) -> bool:
-        return self.stage == "deployed"
+        """At its end stage: shipped, and on its 24 h clock."""
+        return self.leaves is not None
 
 
 def short(repo: str) -> str:
@@ -107,10 +113,12 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
                 row.stage, row.since = "deployed", at
             else:
                 row.job = "waiting for autodeploy"
+        if row.job == "" and row.since is not None:
+            row.leaves = row.since + SHIPPED_FOR
+            hours = max(0, -int(-(row.leaves - now).total_seconds() // 3600))
+            row.job = f"leaves in {hours} h"
         return row
     if pr is not None:  # open
-        if origin.state != "open":
-            return None  # closed by hand while its PR is still open: the PR's own stewardship carries on
         steward = running["steward"]
         if steward is not None:
             rounds = sum(1 for r in runs if r.kind == "steward" and (r.started_at or now) <= (steward.started_at or now))
@@ -161,17 +169,31 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
     return row
 
 
-def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
-    """Every Row that is still on the pipeline: the open origins, and merged PRs not yet deployed."""
-    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
+def _agent_prs() -> dict[tuple[str, int], WorkItem]:
+    """The Agent PR of each origin: its open or merged one in preference to a closed one."""
     prs: dict[tuple[str, int], WorkItem] = {}
     for p in WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR, origin_number__isnull=False).order_by("number"):
         key = (p.origin_repo, p.origin_number or 0)
         if p.state != "closed" or key not in prs:
             prs[key] = p
+    return prs
+
+
+def left_today(now: datetime) -> list[WorkItem]:
+    """Origins closed since local midnight with no merged Agent PR and no open one: they left without shipping."""
+    midnight = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    prs = _agent_prs()
+    closed = WorkItem.objects.filter(kind__in=ORIGINS, state="closed", closed_at__gte=midnight).order_by("closed_at")
+    return [o for o in closed if (p := prs.get((o.repo, o.number))) is None or p.state == "closed"]
+
+
+def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
+    """Every Row still on the Kanban: the open origins, open Agent PRs, and merged ones for 24 h after their end stage."""
+    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
+    prs = _agent_prs()
     origins = {(o.repo, o.number): o for o in WorkItem.objects.filter(kind__in=ORIGINS)}
     keys = {k for k, o in origins.items() if o.state == "open"}
-    keys |= {k for k, p in prs.items() if p.state in ("open", "merged") and k in origins and not (p.state == "merged" and p.repo not in deployed)}
+    keys |= {k for k, p in prs.items() if p.state in ("open", "merged") and k in origins}
     ids = [i.pk for k in keys for i in (origins[k], prs.get(k)) if i is not None]
     runs: dict[int, list[Run]] = defaultdict(list)
     for r in Run.objects.filter(work_item__in=ids):
@@ -184,7 +206,7 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
         o, pr = origins[k], prs.get(k)
         merged_run_ids = [i.pk for i in (o, pr) if i is not None]
         row = derive(o, pr, [r for i in merged_run_ids for r in runs[i]], [e for i in merged_run_ids for e in events[i]], deployed, now)
-        if row is None or row.done:
+        if row is None or (row.leaves is not None and row.leaves <= now):
             continue
         row.app = app_of((pr or o).repo, cfg)
         rows.append(row)

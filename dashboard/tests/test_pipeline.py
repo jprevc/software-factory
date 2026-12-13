@@ -5,7 +5,16 @@ import pytest
 from django.utils import timezone
 
 from core.models import Deploy, Event, Run, WorkItem
-from core.pipeline import COLUMNS, STAGES, Row, column_of, derive, kanban, pipeline
+from core.pipeline import (
+    COLUMNS,
+    STAGES,
+    Row,
+    column_of,
+    derive,
+    kanban,
+    left_today,
+    pipeline,
+)
 
 pytestmark = pytest.mark.django_db
 REPO = "o/app"
@@ -15,8 +24,9 @@ CFG: dict[str, Any] = {"board": BOARD, "apps": [{"name": "app", "repo": REPO, "d
 DEPLOYED = {REPO: "app"}
 
 
-def origin(number: int = 1, labels: list[str] | None = None, kind: str = "issue", repo: str = REPO, state: str = "open") -> WorkItem:
-    return WorkItem.objects.create(kind=kind, repo=repo, number=number, title=f"t{number}", url=f"https://x/{number}",
+def origin(number: int = 1, labels: list[str] | None = None, kind: str = "issue", repo: str = REPO, state: str = "open",
+           closed_at: datetime | None = None) -> WorkItem:
+    return WorkItem.objects.create(closed_at=closed_at, kind=kind, repo=repo, number=number, title=f"t{number}", url=f"https://x/{number}",
                                    labels=labels or [], state=state, created_at=NOW - timedelta(hours=5), updated_at=NOW - timedelta(hours=4))
 
 
@@ -170,7 +180,7 @@ def test_pipeline_lists_open_origins_with_their_pr_and_leaves_out_parked_and_don
     merged = origin(5, repo="o/plain", state="closed")
     WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=6, state="merged", origin_repo="o/plain", origin_number=merged.number)
     rows = pipeline(CFG, NOW)
-    assert [(r.origin.number, r.stage, r.app) for r in rows] == [(1, "review", "app"), (3, "merged", "app"), (4, "queued", "plain")]
+    assert [(r.origin.number, r.stage, r.app) for r in rows] == [(1, "review", "app"), (3, "merged", "app"), (4, "queued", "plain"), (5, "merged", "plain")]
 
 
 def test_every_stage_maps_to_one_column() -> None:
@@ -194,3 +204,54 @@ def test_in_flight_runs_come_from_the_origin_and_its_pr() -> None:
     row = pipeline(CFG, NOW)[0]
     assert row.stage == "steward"
     assert isinstance(row.since, datetime)
+
+
+def plain_merge(number: int, hours: float) -> WorkItem:
+    o = origin(number, repo="o/plain", state="closed")
+    WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=number + 100, state="merged", origin_repo="o/plain", origin_number=number,
+                            closed_at=NOW - timedelta(hours=hours))
+    return o
+
+
+def test_a_merged_card_with_no_autodeploy_is_shown_at_23_h_and_gone_at_25_h() -> None:
+    plain_merge(1, 23)
+    plain_merge(2, 25)
+    assert [(r.origin.number, r.stage) for r in pipeline(CFG, NOW)] == [(1, "merged")]
+
+
+def test_a_deployed_card_is_shown_at_23_h_and_gone_at_25_h() -> None:
+    for number, hours in ((1, 23), (2, 25)):
+        o = origin(number, state="closed")
+        agent_pr(o, number=100 + number, state="merged", closed_at=NOW - timedelta(hours=hours + 1))
+        Deploy.objects.create(at=NOW - timedelta(hours=hours), app="app", sha=f"s{number}", result="deployed")
+    rows = pipeline(CFG, NOW)
+    assert [(r.origin.number, r.stage) for r in rows] == [(1, "deployed")]
+    assert "leaves in" in rows[0].job
+
+
+def test_a_merge_waiting_for_autodeploy_stays_after_48_h() -> None:
+    o = origin(state="closed")
+    agent_pr(o, state="merged", closed_at=NOW - timedelta(hours=60))
+    (row,) = pipeline(CFG, NOW)
+    assert (row.stage, row.job, row.done) == ("merged", "waiting for autodeploy", False)
+
+
+def test_left_today_names_origins_closed_since_midnight_with_no_merged_pr() -> None:
+    midnight = timezone.localtime(NOW).replace(hour=0, minute=0, second=0, microsecond=0)
+    bare = origin(1, state="closed", closed_at=midnight + timedelta(seconds=1))
+    unmerged = origin(2, state="closed", closed_at=midnight + timedelta(seconds=1))
+    agent_pr(unmerged, number=102, state="closed")
+    origin(3, state="closed", closed_at=midnight - timedelta(seconds=1))
+    merged = origin(4, state="closed", closed_at=midnight + timedelta(seconds=1))
+    agent_pr(merged, number=104, state="merged", closed_at=midnight + timedelta(seconds=1))
+    held = origin(5, state="closed", closed_at=midnight + timedelta(seconds=1))
+    agent_pr(held, number=105)
+    origin(6, closed_at=None)
+    assert sorted(i.number for i in left_today(NOW)) == [bare.number, unmerged.number]
+
+
+def test_an_origin_closed_by_hand_with_an_open_pr_is_still_a_card() -> None:
+    o = origin(state="closed")
+    agent_pr(o, ci_state="green")
+    (row,) = pipeline(CFG, NOW)
+    assert (row.origin.number, row.stage) == (1, "review")
