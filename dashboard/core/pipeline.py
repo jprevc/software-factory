@@ -24,6 +24,8 @@ BOARD_ROW = "Board"
 SHIPPED_FOR = timedelta(hours=24)
 # A queued item the factory hasn't started this long after it was queued is waiting on the Owner to look.
 NOT_STARTED_AFTER = timedelta(minutes=30)
+# A Card that moved on leaves a ghost in the Column it left for this long.
+GHOST_FOR = timedelta(minutes=5)
 # The labels that ask the Owner, and what the Waiting column says for each.
 WAITING_LABELS = {
     "needs-info": "Needs your answer",
@@ -46,6 +48,7 @@ class Row:
     running: bool = False
     app: str = ""
     leaves: datetime | None = None  # when a shipped Card leaves the Kanban; None while it is still on its way
+    entered: datetime | None = None  # when it entered its Column, if that was a forward move from the Column before; else None
 
     @property
     def item(self) -> WorkItem:
@@ -97,8 +100,9 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
     labels = set(origin.labels)
     if "later" in labels:
         return None
+    retried = False  # an earlier Agent PR was closed unmerged: the Card went back, so a move forward is no news
     if pr is not None and pr.state == "closed":
-        pr = None
+        pr, retried = None, True
     flying = [r for r in runs if r.status in ("queued", "in_progress")]
     running = {k: next((r for r in sorted(flying, key=lambda r: r.started_at or now, reverse=True) if r.kind == k), None)
                for k in ("triage", "implement", "steward", "audit", "retro")}
@@ -106,7 +110,7 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
 
     if pr is not None and pr.state == "merged":
         row.stage = "merged"
-        row.since = pr.closed_at
+        row.since = row.entered = pr.closed_at
         if pr.repo in deployed:
             at = deployed_at(pr, deployed)
             if at is not None:
@@ -131,6 +135,7 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.job = "CI running" if pr.ci_state == "pending" else "CI red, waiting for a steward round"
         else:
             row.stage, row.since, row.job = "review", pr.ci_completed_at or pr.created_at, "waiting for your review"
+        row.entered = pr.created_at
         if pr.conflict:
             row.waiting, row.waiting_since = "Merge conflict", row.since
     else:
@@ -158,6 +163,8 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
                 row.waiting, row.waiting_since = "Not started", row.since + NOT_STARTED_AFTER
         else:
             row.stage, row.since = "triage", origin.updated_at or origin.created_at
+        if row.stage == "implementing" and origin.kind == WorkItem.Kind.ISSUE and not retried:
+            row.entered = implement.started_at if implement is not None else _since(events, "agent-working")
     for label, why in WAITING_LABELS.items():
         if label in labels:
             row.waiting, row.waiting_since = why, _since(events, label) or origin.updated_at
@@ -216,9 +223,19 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
 
 
 @dataclass
+class Ghost:
+    """A Card that moved on from this Column under GHOST_FOR ago."""
+
+    row: Row
+    to: str  # the Column it moved to
+    at: datetime
+
+
+@dataclass
 class KanbanRow:
     app: str
     cells: list[list[Row]]  # one list of Cards per Column
+    ghosts: list[list[Ghost]]  # one list per Column, below its Cards
     needs_you: int
 
 
@@ -241,5 +258,10 @@ def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRo
         cells: list[list[Row]] = [[] for _ in COLUMNS]
         for r in sorted(mine, key=lambda r: (not r.waiting, -STAGES.index(r.stage), r.since or now)):
             cells[column_of(r.stage)].append(r)
-        out.append(KanbanRow(name, cells, sum(1 for r in mine if r.waiting)))
+        ghosts: list[list[Ghost]] = [[] for _ in COLUMNS]
+        for r in mine:
+            col = column_of(r.stage)
+            if col > 0 and r.entered is not None and timedelta(0) <= now - r.entered < GHOST_FOR:
+                ghosts[col - 1].append(Ghost(r, COLUMNS[col][0], r.entered))
+        out.append(KanbanRow(name, cells, ghosts, sum(1 for r in mine if r.waiting)))
     return out

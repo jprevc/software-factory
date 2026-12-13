@@ -32,7 +32,7 @@ def origin(number: int = 1, labels: list[str] | None = None, kind: str = "issue"
 
 def agent_pr(of: WorkItem, number: int = 100, **fields: Any) -> WorkItem:
     return WorkItem.objects.create(kind="agent_pr", repo=REPO, number=number, title="pr", url="https://x/pr", origin_repo=of.repo,
-                                   origin_number=of.number, created_at=NOW - timedelta(hours=2), **{"state": "open", **fields})
+                                   origin_number=of.number, **{"state": "open", "created_at": NOW - timedelta(hours=2), **fields})
 
 
 def run(item: WorkItem, kind: str, status: str = "in_progress", minutes: int = 4, job: str = "") -> Run:
@@ -255,3 +255,71 @@ def test_an_origin_closed_by_hand_with_an_open_pr_is_still_a_card() -> None:
     agent_pr(o, ci_state="green")
     (row,) = pipeline(CFG, NOW)
     assert (row.origin.number, row.stage) == (1, "review")
+
+
+def ghosts_of(cell: int) -> list[str]:
+    return [g.row.origin.title for k in kanban(pipeline(CFG, NOW), CFG, NOW) for g in k.ghosts[cell]]
+
+
+def into_building(minutes: int) -> None:
+    run(origin(1, ["agent-working"]), "implement", minutes=minutes)
+
+
+def into_pr(minutes: int) -> None:
+    agent_pr(origin(1, ["agent-working"]), ci_state="green", created_at=NOW - timedelta(minutes=minutes))
+
+
+def into_shipped(minutes: int) -> None:
+    o = origin(1, repo="o/plain", state="closed")
+    WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=101, state="merged", origin_repo=o.repo, origin_number=1,
+                            closed_at=NOW - timedelta(minutes=minutes))
+
+
+@pytest.mark.parametrize(("move", "cell"), [(into_building, 0), (into_pr, 1), (into_shipped, 2)])
+def test_a_forward_move_leaves_a_ghost_for_5_min(move: Any, cell: int) -> None:
+    move(4)
+    assert ghosts_of(cell) == ["t1"]
+
+
+@pytest.mark.parametrize(("move", "cell"), [(into_building, 0), (into_pr, 1), (into_shipped, 2)])
+def test_the_ghost_is_gone_at_6_min(move: Any, cell: int) -> None:
+    move(6)
+    assert ghosts_of(cell) == []
+
+
+def test_a_card_that_asked_the_owner_leaves_no_ghost() -> None:
+    o = origin(1, ["needs-info"])
+    run(o, "implement", status="completed", minutes=2)
+    assert [g for k in kanban(pipeline(CFG, NOW), CFG, NOW) for c in k.ghosts for g in c] == []
+
+
+def test_a_pr_closed_unmerged_leaves_no_ghost_in_the_column_it_returns_to() -> None:
+    o = origin(1, ["agent-working"])
+    agent_pr(o, state="closed", closed_at=NOW - timedelta(minutes=3))
+    run(o, "implement", minutes=1)
+    assert [g for k in kanban(pipeline(CFG, NOW), CFG, NOW) for c in k.ghosts for g in c] == []
+
+
+def test_an_incident_that_starts_in_building_leaves_no_ghost() -> None:
+    run(origin(1, ["agent-working"], kind="incident"), "implement", minutes=1)
+    assert ghosts_of(0) == []
+
+
+def test_a_stage_change_within_on_the_pr_leaves_no_ghost() -> None:
+    o = origin(1, ["agent-working"])
+    pr = agent_pr(o, ci_state="green", created_at=NOW - timedelta(hours=1))
+    run(pr, "steward", minutes=1)
+    assert [g for k in kanban(pipeline(CFG, NOW), CFG, NOW) for c in k.ghosts for g in c] == []
+
+
+def test_a_move_whose_moment_is_unknown_leaves_no_ghost() -> None:
+    o = origin(1, ["agent-working"])
+    agent_pr(o, ci_state="green", created_at=None)
+    assert ghosts_of(1) == []
+
+
+def test_a_two_column_jump_leaves_one_ghost_in_the_previous_column() -> None:
+    o = origin(1, state="closed")
+    agent_pr(o, state="merged", closed_at=NOW - timedelta(minutes=2), created_at=NOW - timedelta(minutes=3))
+    run(o, "implement", status="completed", minutes=3)
+    assert [ghosts_of(c) for c in range(3)] == [[], [], ["t1"]]

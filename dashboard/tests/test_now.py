@@ -25,7 +25,7 @@ def apps_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def item(number: int, labels: list[str], kind: str = "issue", repo: str = REPO, **fields: object) -> WorkItem:
     return WorkItem.objects.create(kind=kind, repo=repo, number=number, title=f"title {number}", url=f"https://gh/{number}", labels=labels,
-                                   created_at=NOW - timedelta(days=1), **fields)
+                                   **{"created_at": NOW - timedelta(days=1), **fields})
 
 
 def asked(work_item: WorkItem, label: str, hours: int) -> None:
@@ -210,3 +210,13 @@ def test_an_unchanged_stamp_gets_204_and_a_moved_stamp_gets_the_body_with_the_ne
     moved = Client().get(f"/now/body?stamp={stamp}", HTTP_HOST=HOST)
     assert moved.status_code == 200 and f'"stamp": {stamp + 1}' in moved.content.decode()
     assert f'"stamp": {stamp + 1}' in body("/")  # the full page carries the current stamp too
+
+
+def test_a_ghost_sits_below_the_live_cards_and_is_not_a_card_or_a_need() -> None:
+    o = item(3, ["agent-working"])
+    item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=o.number,
+         created_at=timezone.now() - timedelta(minutes=4))
+    item(4, ["agent-working"])
+    html = body()
+    assert re.search(r'class="ghost">.*app#3 moved on to On the PR · 4 min ago', html, re.S)
+    assert len(cards(html)) == 2 and "need" not in kanban(html)

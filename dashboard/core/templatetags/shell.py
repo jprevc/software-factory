@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from django import template
 from django.utils import timezone
@@ -46,6 +47,11 @@ def stamp_poll(url: str, stamp: int, seconds: int = 1) -> str:
     The server answers 204 (htmx swaps nothing) while it hasn't, and the new body once it has.
     """
     return format_html('hx-get="{}" hx-vals=\'{{"stamp": {}}}\' hx-trigger="every {}s [{}]" hx-swap="outerHTML"', url, int(stamp), int(seconds), VISIBLE)
+
+
+@register.filter
+def nth(items: list[Any], i: int) -> Any:
+    return items[i]
 
 
 @register.filter
