@@ -32,6 +32,12 @@ for repo in REPOS:
         )
         Event.objects.create(work_item=item, source_id=f"event:{n}", kind="labeled", at=opened, actor="demo-bot", detail="ready-for-agent")
 
+# A Card that moved into On the PR 3 min ago: the Kanban shows a ghost for it in Building.
+fresh = WorkItem.objects.create(kind="issue", repo="demo/blog", number=20, title="Demo fresh PR", url="https://example.invalid/demo/blog/20",
+                                labels=["agent-working"], created_at=now - timedelta(hours=2), updated_at=now - timedelta(hours=1))
+WorkItem.objects.create(kind="agent_pr", repo="demo/blog", number=21, title="Demo fresh PR", url="https://example.invalid/demo/blog/21",
+                        state="open", origin_repo=fresh.repo, origin_number=fresh.number, ci_state="pending", created_at=now - timedelta(minutes=3))
+
 for run_id in range(1, 160):
     started = now - timedelta(days=rng.random() * 85, hours=rng.random() * 24)
     kind = rng.choice(KINDS)

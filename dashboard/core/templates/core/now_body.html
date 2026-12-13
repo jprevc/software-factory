@@ -5,6 +5,7 @@
       <h3 class="rh">{{ krow.app }}{% if krow.needs_you %}<span class="youn">{{ krow.needs_you }} need{{ krow.needs_you|pluralize:"s," }} you</span>{% endif %}</h3>
       {% for cell in krow.cells %}<div class="cell" role="group" aria-label="{{ krow.app }}, {% for name, stages in columns %}{% if forloop.counter == forloop.parentloop.counter %}{{ name }}{% endif %}{% endfor %}">
         {% for r in cell %}{% include "core/now_card.html" %}{% endfor %}
+        {% for g in krow.ghosts|nth:forloop.counter0 %}<p class="ghost"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h9M8 4l3 3-3 3"/></svg>{{ g.row.origin|ref }} moved on to {{ g.to }} · {{ g.at|age }} ago</p>{% endfor %}
       </div>{% endfor %}
     {% empty %}<p class="all-empty">Nothing in flight.</p>
     {% endfor %}
