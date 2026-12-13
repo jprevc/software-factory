@@ -39,6 +39,15 @@ def poll(url: str, seconds: int = 60) -> str:
     return format_html('hx-get="{}" hx-trigger="every {}s [{}]" hx-swap="outerHTML"', url, int(seconds), VISIBLE)
 
 
+@register.simple_tag
+def stamp_poll(url: str, stamp: int, seconds: int = 1) -> str:
+    """The htmx attributes for a partial that asks every `seconds`, in a visible tab, whether the stamp it was drawn from moved.
+
+    The server answers 204 (htmx swaps nothing) while it hasn't, and the new body once it has.
+    """
+    return format_html('hx-get="{}" hx-vals=\'{{"stamp": {}}}\' hx-trigger="every {}s [{}]" hx-swap="outerHTML"', url, int(stamp), int(seconds), VISIBLE)
+
+
 @register.filter
 def age(since: datetime | None) -> str:
     """How long ago, as the tables show it: 4 min, 3 h, 2 d."""

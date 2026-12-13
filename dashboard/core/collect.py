@@ -11,10 +11,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from .github import Client, GitHubError
-from .models import Collection, EtagCache, Event, Run, WorkItem
+from .models import ChangeStamp, Collection, EtagCache, Event, Run, WorkItem
 
 MARGIN = timedelta(minutes=5)
 KEEP_COLLECTIONS = timedelta(days=7)
@@ -310,6 +311,20 @@ def _run_fields(d: RunData, existing: Run | None) -> dict[str, Any]:
             f["duration_s"] = (d.fields["finished_at"] - d.fields["started_at"]).total_seconds()
     return f
 
+
+def bump_stamp() -> None:
+    """Move the change stamp, so open Now tabs fetch a fresh body.
+
+    Call it last, inside the caller's transaction when it has one: the stamp must not move before the rows it announces are visible.
+    """
+    ChangeStamp.objects.get_or_create(id=1)
+    ChangeStamp.objects.filter(id=1).update(value=F("value") + 1)
+
+
+def current_stamp() -> int:
+
+
+    return ChangeStamp.objects.values_list("value", flat=True).filter(id=1).first() or 0
 
 def store(model: type[WorkItem] | type[Run], lookup: dict[str, Any], defaults: dict[str, Any], fetched_at: datetime) -> Any:
     """Write a row unless it already holds data fetched later than this: a slower, older collection never wins.

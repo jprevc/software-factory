@@ -1,4 +1,4 @@
-{% load shell %}<div id="now-body" class="now" {% poll "/now/body" 15 %}>
+{% load shell %}<div id="now-body" class="now" {% stamp_poll "/now/body" stamp 1 %}>
   {% include "core/linemap.html" %}
   <div class="now-tables">
     <section aria-labelledby="h-waiting">

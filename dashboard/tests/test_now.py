@@ -7,6 +7,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
+from core.collect import bump_stamp, current_stamp
 from core.models import Collection, Deploy, Event, HostState, Report, Run, WorkItem
 
 pytestmark = pytest.mark.django_db
@@ -113,7 +114,7 @@ def test_line_status_has_a_row_for_units_apps_incidents_and_the_report() -> None
 def test_the_body_partial_is_the_polled_fragment() -> None:
     html = body("/now/body")
     assert "<html" not in html
-    assert 'hx-get="/now/body"' in html and "every 15s" in html and "visibilityState" in html
+    assert 'hx-get="/now/body"' in html and "every 1s" in html and "visibilityState" in html
 
 
 def test_the_staleness_line_ignores_errors_older_than_the_last_success() -> None:
@@ -133,3 +134,14 @@ def test_other_tabs_carry_the_waiting_count_without_the_now_tables() -> None:
     asked(item(1, ["needs-info"]), "needs-info", 3)
     html = body("/metrics")
     assert re.search(r"<title>[^<]*\(1\)[^<]*</title>", html) and 'id="waiting"' not in html
+
+
+def test_an_unchanged_stamp_gets_204_and_a_moved_stamp_gets_the_body_with_the_new_stamp() -> None:
+    bump_stamp()
+    stamp = current_stamp()
+    same = Client().get(f"/now/body?stamp={stamp}", HTTP_HOST=HOST)
+    assert same.status_code == 204 and same.content == b""
+    bump_stamp()
+    moved = Client().get(f"/now/body?stamp={stamp}", HTTP_HOST=HOST)
+    assert moved.status_code == 200 and f'"stamp": {stamp + 1}' in moved.content.decode()
+    assert f'"stamp": {stamp + 1}' in body("/")  # the full page carries the current stamp too

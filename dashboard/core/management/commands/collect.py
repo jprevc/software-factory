@@ -7,7 +7,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-from core.collect import run_collection
+from core.collect import bump_stamp, run_collection
 from core.github import Client, mint_token, urllib_transport
 from core.local import Paths, collect_local
 
@@ -44,6 +44,7 @@ class Command(BaseCommand):
         client = Client(urllib_transport, token)
         collection = run_collection(client, cfg["board"], configured_repos(cfg), since)
         local = collect_local(client, cfg, Paths.default(path.parent), timezone.now())
+        bump_stamp()  # last: Now's open tabs redraw once everything above is in
         note = " (rate limit low: collected only what Now needs)" if collection.low_rate_limit else ""
         self.stdout.write(
             f"collected in {collection.duration_s:.1f}s: {collection.api_calls} calls, "
