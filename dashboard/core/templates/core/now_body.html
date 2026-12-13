@@ -10,8 +10,8 @@
     {% endfor %}
   </section>
   <section class="band line-status" aria-labelledby="h-lines">
-    <h2 id="h-lines">Line status</h2>
-    <ul>{% for l in lines %}<li class="line line-{{ l.level }}"><span class="bar"></span><span class="name">{{ l.name }} <span class="m">{{ l.note }}</span></span><span class="state">{{ l.state }}</span></li>{% endfor %}</ul>
+    <h2 id="h-lines">Status</h2>
+    <ul>{% for l in lines %}<li class="line line-{{ l.level }}"><span class="dot"></span><span class="name">{{ l.name }} <span class="m">{{ l.note }}</span></span><span class="state">{{ l.state }}</span></li>{% endfor %}</ul>
     <p class="left-today">Left today: {% for o in left %}<a class="ref" href="{{ o.url }}" title="{{ o.title }}">{{ o|ref }}</a>{% if not forloop.last %}, {% endif %}{% empty %}nothing{% endfor %}</p>
     {% if stale %}<p class="stale" role="status">⚠ Collection is behind: {{ stale }}</p>{% endif %}
   </section>

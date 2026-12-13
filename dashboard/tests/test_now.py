@@ -163,10 +163,11 @@ def test_line_status_has_a_row_for_units_apps_incidents_and_the_report() -> None
     item(7, [], kind="incident", repo="o/board", state="open")
     Report.objects.create(week="2026-12-07")
     html = body().split('id="h-lines"', 1)[1]
+    assert html.startswith(">Status</h2>") and "Line status" not in body()
     found = re.findall(r'class="line line-(\w+)">.*?class="name">([^<]+).*?class="state">([^<]+)<', html, re.S)
     rows = {name.strip(): f"{level}:{state}" for level, name, state in found}
-    assert rows == {"factory-relay": "good:Good service", "factory-autodeploy": "down:Down", "app": "part:Part suspended",
-                    "Incidents": "down:1 open", "Report": "good:Good service"}
+    assert rows == {"factory-relay": "good:Healthy", "factory-autodeploy": "down:Down", "app": "part:Impaired",
+                    "Incidents": "down:1 open", "Report": "good:Healthy"}
 
 
 def test_the_body_partial_is_the_polled_fragment() -> None:

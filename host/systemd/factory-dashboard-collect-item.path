@@ -1,0 +1,9 @@
+[Unit]
+Description=Factory dashboard: start a targeted collection when the Ping spool is not empty
+
+[Path]
+DirectoryNotEmpty=%h/.local/state/factory-ping/queue
+Unit=factory-dashboard-collect-item.service
+
+[Install]
+WantedBy=default.target
