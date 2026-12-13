@@ -25,7 +25,7 @@ It is the only view across every App repo, the Board, the host (relay, autodeplo
 - Tabs: Now (landing: the Kanban, with what needs you marked on its Cards, and Status), Activity, Metrics, Report.
 - Work item kinds: App repo issue, Agent PR, Incident, Report. Each has its own icon, colour and badge everywhere.
 - In-flight work is a pipeline: triage → queued → implementing → PR open → CI → review → steward → merged → deployed.
-- Live updates by htmx partial polling. "Open in VS Code worktree" works only on the desktop.
+- Live updates by the stamp poll: `collect` ends by moving a change stamp, and an open Now tab asks for it every second and redraws only when it moved (the push half is `collect --pings`). "Open in VS Code worktree" works only on the desktop.
 - Data: Django models filled by `manage.py collect` (repos, issues, PRs, running runs, metrics, host health, report).
 
 ## Capabilities and Constraints

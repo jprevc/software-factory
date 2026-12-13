@@ -1,4 +1,4 @@
-{% load shell %}<div id="now-body" class="now" {% poll "/now/body" 15 %}>
+{% load shell %}<div id="now-body" class="now" {% stamp_poll "/now/body" stamp 1 %}>
   <section class="grid" aria-label="Kanban">
     <div class="corner"></div>{% for name, stages in columns %}<h2 class="chd">{{ name }}<span class="sub">{{ stages|join:" · " }}</span></h2>{% endfor %}
     {% for krow in kanban %}

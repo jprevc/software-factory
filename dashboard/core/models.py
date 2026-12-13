@@ -31,6 +31,8 @@ class WorkItem(models.Model):
     ci_started_at = models.DateTimeField(null=True)
     ci_completed_at = models.DateTimeField(null=True)  # the last check run's, once CI is green or red
     conflict = models.BooleanField(default=False)
+    # When the collector fetched this row's data; a write from an earlier fetch never replaces it. Null: always written.
+    fetched_at = models.DateTimeField(null=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["repo", "number"], name="workitem_repo_number")]
@@ -79,6 +81,7 @@ class Run(models.Model):
     cost_usd = models.FloatField(null=True)
     tools = models.JSONField(default=dict)
     skills = models.JSONField(default=list)
+    fetched_at = models.DateTimeField(null=True)  # as on WorkItem
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["run_id", "job"], name="run_id_job")]
@@ -168,3 +171,13 @@ class EtagCache(models.Model):
 
     def __str__(self) -> str:
         return self.url
+
+
+class ChangeStamp(models.Model):
+    """The one row both gunicorn workers read to tell whether anything changed; `core.collect.bump_stamp` moves it."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    value = models.PositiveBigIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"stamp {self.value}"

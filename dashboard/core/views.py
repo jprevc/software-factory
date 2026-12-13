@@ -36,6 +36,7 @@ from .charts import (
     percentile,
     stacked_chart,
 )
+from .collect import current_stamp
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import Collection, Report, WorkItem
@@ -112,12 +113,15 @@ def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> H
 
 
 def now(request: HttpRequest) -> HttpResponse:
-    return _tab(request, "now", "core/now.html")
+    return render(request, "core/now.html", _context("now") | {"worktrees": _worktrees(request), "stamp": current_stamp()})
 
 
 def now_body(request: HttpRequest) -> HttpResponse:
-    """The Now tab's body alone, which htmx swaps in every 15 s."""
-    return _tab(request, "now", "core/now_body.html")
+    """The Now tab's body alone. The tab asks every second with the stamp it was drawn from: 204 while it hasn't moved."""
+    stamp = current_stamp()
+    if request.GET.get("stamp") == str(stamp):
+        return HttpResponse(status=204)
+    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp})
 
 
 def activity(request: HttpRequest) -> HttpResponse:

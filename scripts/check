@@ -188,6 +188,77 @@ expect(ex["tools"] == {"Bash": 1} and ex["result"] == "stuck" and ex["turns"] ==
 sys.exit(bad and 1)
 PY
 
+echo "== factory-ping: a running receiver, signed and unsigned deliveries"
+python3 -I - <<'PY'
+import hashlib, hmac, json, os, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
+bad = 0
+def expect(cond, what):
+    global bad
+    if not cond:
+        print(f"factory-ping: {what}"); bad += 1
+with tempfile.TemporaryDirectory() as tmp:
+    secret = b"s3cret"
+    open(f"{tmp}/secret", "wb").write(secret)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+    queue = f"{tmp}/state/queue"
+    env = {**os.environ, "FACTORY_PING_SECRET_FILE": f"{tmp}/secret", "FACTORY_PING_PORT": str(port), "FACTORY_PING_QUEUE": queue}
+    proc = subprocess.Popen(["python3", "-I", "host/factory-ping"], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.1).close(); break
+            except OSError:
+                time.sleep(0.05)
+        n = [0]
+        def post(event, payload, sign=True, delivery=None, path="/github"):
+            body = json.dumps(payload).encode()
+            n[0] += 1
+            h = {"X-GitHub-Event": event, "X-GitHub-Delivery": delivery or f"d{n[0]}"}
+            if sign == "bad":
+                h["X-Hub-Signature-256"] = "sha256=" + "0" * 64
+            elif sign:
+                h["X-Hub-Signature-256"] = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, h)
+            try:
+                return urllib.request.urlopen(req).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        def files():
+            return sorted(os.listdir(queue)) if os.path.isdir(queue) else []
+        repo = {"full_name": "o/app"}
+        expect(post("issues", {"repository": repo, "issue": {"number": 7}, "title": "SECRETBODY"}) == 204, "good signature not 204")
+        expect(files() == ["o__app__issue__7"], f"issue file: {files()}")
+        expect(post("pull_request", {"repository": repo, "pull_request": {"number": 8}}) == 204 and "o__app__issue__8" in files(), "PR gives an issue file")
+        expect(post("workflow_run", {"repository": repo, "workflow_run": {"id": 99, "number": 3}}) == 204 and "o__app__run__99" in files(), "workflow_run gives a run file by id")
+        before = files()
+        expect(post("issues", {"repository": repo, "issue": {"number": 50}}, sign="bad") == 403, "bad signature not 403")
+        expect(post("issues", {"repository": repo, "issue": {"number": 51}}, sign=False) == 403, "missing signature not 403")
+        expect(files() == before, "a bad signature left a file")
+        expect(post("issues", {"repository": repo, "issue": {"number": 60}}, delivery="dup") == 204, "first delivery")
+        os.remove(f"{queue}/o__app__issue__60")
+        expect(post("issues", {"repository": repo, "issue": {"number": 60}}, delivery="dup") == 204 and "o__app__issue__60" not in files(), "repeated delivery id not dropped")
+        before = files()
+        expect(post("ping", {"zen": "x", "repository": repo}) == 204, "ping not 204")
+        expect(post("push", {"repository": repo}) == 204, "unhandled event not 204")
+        for bad_repo in ("../etc", "a/b/c", "o/..", "o/a b", "o"):
+            post("issues", {"repository": {"full_name": bad_repo}, "issue": {"number": 1}})
+        for bad_n in (0, -3, "5", 1.5, True, None):
+            post("issues", {"repository": repo, "issue": {"number": bad_n}})
+        expect(files() == before, f"bad input left files: {sorted(set(files()) - set(before))}")
+        expect(post("issues", {"repository": repo, "issue": {"number": 1}}, path="/other") == 404, "other path not 404")
+        try:
+            code = urllib.request.urlopen(f"http://127.0.0.1:{port}/github").status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        expect(code == 404, f"GET not 404 ({code})")
+    finally:
+        proc.terminate()
+        log = proc.communicate()[1]
+    expect("SECRETBODY" not in log and "s3cret" not in log and "sha256=" not in log, "request data appears in the log")
+sys.exit(bad and 1)
+PY
+
 echo "== permissions: no called job asks for more than its caller grants"
 # GitHub refuses such a run at startup, for every event, with no comment anywhere (pursegraph #262).
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'

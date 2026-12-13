@@ -11,10 +11,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from .github import Client, GitHubError
-from .models import Collection, EtagCache, Event, Run, WorkItem
+from .models import ChangeStamp, Collection, EtagCache, Event, Run, WorkItem
 
 MARGIN = timedelta(minutes=5)
 KEEP_COLLECTIONS = timedelta(days=7)
@@ -95,6 +96,7 @@ class ItemData:
     fields: dict[str, Any]
     changed: bool
     events: list[dict[str, Any]] = field(default_factory=list)
+    fetched_at: datetime = field(default_factory=timezone.now)
 
 
 @dataclass
@@ -106,6 +108,7 @@ class RunData:
     number: int
     fields: dict[str, Any]
     metrics: dict[str, Any] | None = None  # None: no artifact (yet)
+    fetched_at: datetime = field(default_factory=timezone.now)
 
 
 class Collector:
@@ -309,19 +312,45 @@ def _run_fields(d: RunData, existing: Run | None) -> dict[str, Any]:
     return f
 
 
+def bump_stamp() -> None:
+    """Move the change stamp, so open Now tabs fetch a fresh body.
+
+    Call it last, inside the caller's transaction when it has one: the stamp must not move before the rows it announces are visible.
+    """
+    ChangeStamp.objects.get_or_create(id=1)
+    ChangeStamp.objects.filter(id=1).update(value=F("value") + 1)
+
+
+def current_stamp() -> int:
+
+
+    return ChangeStamp.objects.values_list("value", flat=True).filter(id=1).first() or 0
+
+def store(model: type[WorkItem] | type[Run], lookup: dict[str, Any], defaults: dict[str, Any], fetched_at: datetime) -> Any:
+    """Write a row unless it already holds data fetched later than this: a slower, older collection never wins.
+
+    A row with no `fetched_at` is always written. Whatever the outcome, the row is returned.
+    """
+    row = model.objects.filter(**lookup).first()
+    if row is not None and row.fetched_at is not None and row.fetched_at > fetched_at:
+        return row
+    row, _ = model.objects.update_or_create(**lookup, defaults={**defaults, "fetched_at": fetched_at})
+    return row
+
+
 def write(collector: Collector, started: datetime, duration: float) -> Collection:
     client = collector.client
     with transaction.atomic():
         items: dict[tuple[str, int], WorkItem] = {}
         for d in collector.items:
-            item, _ = WorkItem.objects.update_or_create(repo=d.repo, number=d.number, defaults={"kind": d.kind, **d.fields})
+            item = store(WorkItem, {"repo": d.repo, "number": d.number}, {"kind": d.kind, **d.fields}, d.fetched_at)
             items[(d.repo, d.number)] = item
             Event.objects.bulk_create([Event(work_item=item, **e) for e in d.events], ignore_conflicts=True)
         for r in collector.runs:
             linked = items.get((r.repo, r.number)) or WorkItem.objects.filter(repo=r.repo, number=r.number).first()
             existing = Run.objects.filter(run_id=r.run_id, job=r.job).first()
-            Run.objects.update_or_create(run_id=r.run_id, job=r.job, defaults={
-                "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)})
+            store(Run, {"run_id": r.run_id, "job": r.job}, {
+                "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)}, r.fetched_at)
         collection = Collection.objects.create(
             started_at=started, duration_s=duration, api_calls=client.api_calls, not_modified=client.not_modified,
             errors=client.errors, error=client.last_error[:300], repos=len(collector.repos) - 1, low_rate_limit=collector.low, ok=client.errors == 0)
