@@ -1,4 +1,4 @@
-"""Line status: one row per host unit and per app, plus Incidents and the last Report."""
+"""Status: one row per host unit and per app, plus Incidents and the last Report."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -6,7 +6,7 @@ from typing import Any
 
 from .models import Collection, Deploy, HostState, Report, WorkItem
 
-GOOD, PART, DOWN = "Good service", "Part suspended", "Down"
+GOOD, PART, DOWN = "Healthy", "Impaired", "Down"
 STALE_AFTER = timedelta(minutes=5)
 
 
@@ -14,8 +14,8 @@ STALE_AFTER = timedelta(minutes=5)
 class Line:
     name: str
     note: str
-    state: str  # Good service, Part suspended, Down, or "n open"
-    level: str  # good, part or down: the colour of the line bar
+    state: str  # Healthy, Impaired, Down, or "n open"
+    level: str  # good, part or down: the colour of the dot
 
 
 def _unit(key: str, value: dict[str, Any], paused: set[str]) -> Line:

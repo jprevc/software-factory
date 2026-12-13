@@ -11,7 +11,10 @@ main{padding:0 var(--gutter)}
 
 .tabs{display:flex;align-items:center;gap:28px;height:54px;padding:0 var(--gutter);border-bottom:1px solid var(--rule)}
 .mark{display:flex;align-items:center;gap:10px;font-size:19px;margin-right:14px}
-.mark svg{width:22px;height:22px;fill:none;stroke:var(--ink);stroke-width:2.5}
+.mark svg{width:22px;height:22px;overflow:visible;fill:var(--ink);stroke:none}
+.mark svg .hd{fill:none;stroke:var(--ink);stroke-width:2}
+.mark svg rect{fill:var(--track)}
+.mark svg .you{fill:var(--you)}
 .tabs a{font-size:16px;color:var(--muted);height:54px;display:flex;align-items:center;border-bottom:3px solid transparent}
 .tabs a:hover{color:var(--ink);text-decoration:none}
 .tabs a[aria-current=page]{color:var(--ink);border-color:var(--ink)}
@@ -77,11 +80,11 @@ main{padding:0 var(--gutter)}
 .res.t-good{color:var(--good);border-color:var(--good)}.res.t-bad{color:var(--bad);border-color:var(--bad)}.res.t-wait{background:var(--you);color:var(--ground);border-color:var(--you)}
 .evt .you,.evt .fac{font-weight:600;margin-right:10px}.evt .you{color:var(--ink)}
 .more{margin:16px 0 28px}
-/* Line status: a full-width band under the Kanban. */
+/* Status: a full-width band under the Kanban. */
 .line-status ul{list-style:none;margin:0;padding:0}
-.line{display:grid;grid-template-columns:6px 1fr auto;gap:12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--rule)}
-.line .bar{align-self:stretch;border-radius:3px;background:var(--good)}
-.line-part .bar{background:var(--ink)}.line-down .bar{background:var(--bad)}
+.line{display:grid;grid-template-columns:8px 1fr auto;gap:12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--rule)}
+.line .dot{width:8px;height:8px;border-radius:50%;background:var(--good)}
+.line-part .dot{background:var(--ink)}.line-down .dot{background:var(--bad)}
 .line .state{font:600 14px/1 var(--f-label);text-transform:uppercase;letter-spacing:.07em}
 .stale{margin:10px 0;color:var(--ink);border-left:3px solid var(--bad);padding-left:10px;font-size:13px}
 /* Metrics: filter row, chart wall, chart kit. */
