@@ -44,7 +44,7 @@ Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, hea
 
 ## Components
 
-- **Tab bar** (`base.html`): wordmark (a line with a ring), tabs Now (n), Activity, Metrics, Report; the active tab is underlined in ink (`aria-current="page"`). Now's count is a white (`--you`) pill, repeated as "(n)" in `<title>`. Right side: the data stamp.
+- **Tab bar** (`base.html`): wordmark (a 22 px glyph of four Columns of small `--track` Cards under a 2 px heading rule, the last Card `--you` white, then FACTORY), tabs Now (n), Activity, Metrics, Report; the active tab is underlined in ink (`aria-current="page"`). Now's count is a white (`--you`) pill, repeated as "(n)" in `<title>`. Right side: the data stamp.
 - **Kind badge**: `{% kind_badge "issue" %}` from `core/templatetags/shell.py`; one template, `core/badge.html`.
 - **Partial polling**: `{% poll url seconds %}` emits htmx attributes with `[document.visibilityState === 'visible']`, so hidden tabs stop polling. htmx is vendored at 2.0.4.
 - **Running arc**: class `spin`, a 12 px arc of `--good` turning on a `--track` ring (1.1 s linear), in front of the job line; a still arc under `prefers-reduced-motion`. The only looping motion on the dashboard.
@@ -62,8 +62,8 @@ The landing tab. Its body is one partial, `/now/body`, that htmx polls every 1 s
   - **Needs you**: the Card keeps its Column. It has a `--you` border and a `--you` tab above its badge: a person icon, then **You** · the reason ("You · Merge conflict"). The flags are `needs-info`, `needs-grilling`, `ready-for-human`, a merge conflict, and "Not started" (queued for over 30 min with no implement Run). The count is also the shell's "(n)".
   - **Order within a cell**: needs-you first, then the later stage, then the oldest.
   - **Empty**: the Column headings stay, with "Nothing in flight." under them.
-- **Line status** (a full-width band of three columns under the Kanban): one `.line` per host unit and per autodeploy app, then Incidents and the last Report. A coloured bar (`good` green, `part` ink, `down` red) never stands alone: the state word is always beside it: Good service, Part suspended, Down, or "n open".
-- **Staleness** (`.stale`): when the last successful collection is over 5 min old, a warning under Line status shows the last error from `Collection.error`.
+- **Status** (a full-width band of three columns under the Kanban): one `.line` per host unit and per autodeploy app, then Incidents and the last Report. An 8 px coloured dot (`good` green, `part` ink, `down` red) never stands alone: the state word is always beside it: Healthy, Impaired, Down, or "n open".
+- **Staleness** (`.stale`): when the last successful collection is over 5 min old, a warning under Status shows the last error from `Collection.error`.
 
 ## Charts (Metrics tab)
 
