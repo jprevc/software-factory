@@ -1,21 +1,28 @@
 {% extends "core/base.html" %}{% load static %}
-{% block content %}{# PROTOTYPE (#74): three Kanban layouts on Now, `?variant=A|B|C`, `&data=live|empty`. Never merge. #}
+{% block mark %}{# PROTOTYPE (#81): the wordmark per theme. #}<span class="mark mark-{{ theme }}">{% if theme == "A" %}<svg viewBox="0 0 22 22" aria-hidden="true"><path class="hd" d="M1 2.5h20"/><rect x="1" y="5.5" width="4" height="4.5" rx=".8"/><rect x="6.67" y="5.5" width="4" height="4.5" rx=".8"/><rect x="6.67" y="11.5" width="4" height="4.5" rx=".8"/><rect x="12.33" y="5.5" width="4" height="4.5" rx=".8"/><rect class="you" x="18" y="5.5" width="3" height="4.5" rx=".8"/></svg>{% elif theme == "C" %}<svg viewBox="0 0 22 22" aria-hidden="true"><path class="tab" d="M2 3.5a1.5 1.5 0 0 1 1.5-1.5H10v5H2z"/><rect class="body" x="2" y="7" width="18" height="13" rx="1.5"/><path class="body" d="M5.5 11.5h11M5.5 15.5h7"/></svg>{% endif %}Factory</span>{% endblock %}
+{% block content %}{# PROTOTYPE (#81): what replaces the metro theme, `?variant=C&t=A|B|C`. Never merge. #}
 <link rel="stylesheet" href="{% static 'core/prototype-kanban.css' %}">
-<p class="proto-note">Prototype · real Work items from bosgame:8600, {% if data == "live" %}as Now held them at the snapshot{% elif data == "empty" %}with nothing in flight{% else %}each at a stage it really passed through, times staged{% endif %}</p>
-{% if variant == "B" %}{% include "core/prototype_kanban/b.html" %}{% elif variant == "C" %}{% include "core/prototype_kanban/c.html" %}{% else %}{% include "core/prototype_kanban/a.html" %}{% endif %}
-<nav class="proto-bar" aria-label="Prototype variants">
-  <a class="pv" data-k="prev" href="#" aria-label="Previous variant">←</a>
-  {% for k, name in variants %}<a href="?variant={{ k }}&amp;data={{ data }}"{% if k == variant %} aria-current="true"{% endif %}>{{ k }} · {{ name }}</a>{% endfor %}
-  <a class="pv" data-k="next" href="#" aria-label="Next variant">→</a>
+<link rel="stylesheet" href="{% static 'core/prototype-theme.css' %}">
+<div class="th-{{ theme }}">
+<p class="proto-note plan">{% if theme == "A" %}<b>A · Columns.</b> Everything borrows the Kanban's grammar. Wordmark: four Columns with Cards, a white Card in the last. Running: a static dot, and a thin stripe sweeps along the Card's bottom edge (still under reduced motion). Health is headed "Host": Up · Degraded · Down. Journeys: the strip becomes the four Columns, each step listed under the Column it belongs to.{% elif theme == "B" %}<b>B · Plain.</b> Type does the work and nothing moves. Wordmark: the word alone. Running: a solid dot and the word "running", no animation. Health is headed "Health": OK · Partial · Down. Journeys: one line of steps with times, joined by chevrons, each led by a small square in its kind's colour.{% else %}<b>C · Steps.</b> A Card-shaped mark and chips. Wordmark: a Card with the You tab. Running: a small spinning arc (a still arc under reduced motion). Health is headed "Status": Healthy · Impaired · Down. Journeys: each step is a chip with a drawn icon (done, failed, waiting on you), joined by a hairline.{% endif %}</p>
+{% include "core/prototype_kanban/c.html" %}
+<section class="jy" aria-labelledby="h-jy">
+  <h2 id="h-jy">Activity · Journeys <span class="m">(how these rows would read on the Activity tab)</span></h2>
+  {% for j in journeys %}{% include "core/prototype_kanban/journey.html" %}{% endfor %}
+</section>
+</div>
+<nav class="proto-bar" aria-label="Prototype themes">
+  <a class="pv" data-k="prev" href="#" aria-label="Previous theme">←</a>
+  {% for k, name in themes %}<a href="?variant=C&amp;t={{ k }}&amp;data={{ data }}"{% if k == theme %} aria-current="true"{% endif %}>{{ k }} · {{ name }}</a>{% endfor %}
+  <a class="pv" data-k="next" href="#" aria-label="Next theme">→</a>
   <span class="sep"></span>
-  <a href="?variant={{ variant }}&amp;data=staged"{% if data == "staged" %} aria-current="true"{% endif %}>Staged</a>
-  <a href="?variant={{ variant }}&amp;data=live"{% if data == "live" %} aria-current="true"{% endif %}>Live</a>
-  <a href="?variant={{ variant }}&amp;data=empty"{% if data == "empty" %} aria-current="true"{% endif %}>Empty</a>
+  <a href="?variant=C&amp;t={{ theme }}&amp;data=staged"{% if data == "staged" %} aria-current="true"{% endif %}>Staged</a>
+  <a href="?variant=C&amp;t={{ theme }}&amp;data=empty"{% if data == "empty" %} aria-current="true"{% endif %}>Empty</a>
 </nav>
 <script>
 (() => {
-  const keys = [{% for k, n in variants %}"{{ k }}",{% endfor %}], cur = keys.indexOf("{{ variant }}");
-  const go = d => { const u = new URL(location); u.searchParams.set("variant", keys[(cur + d + keys.length) % keys.length]); location = u; };
+  const keys = [{% for k, n in themes %}"{{ k }}",{% endfor %}], cur = keys.indexOf("{{ theme }}");
+  const go = d => { const u = new URL(location); u.searchParams.set("variant", "C"); u.searchParams.set("t", keys[(cur + d + keys.length) % keys.length]); location = u; };
   document.querySelectorAll(".proto-bar .pv").forEach(a => a.addEventListener("click", e => { e.preventDefault(); go(a.dataset.k === "next" ? 1 : -1); }));
   addEventListener("keydown", e => {
     if (e.target.closest("input,textarea,[contenteditable]")) return;

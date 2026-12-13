@@ -1,4 +1,4 @@
-<p class="proto-note plan">Variant C: a row per app, four Columns across (Not started · Building · On the PR · Shipped); Line status as a band below. Needs-you: the row header counts it, and the Card carries a "You" tab above its badge in white. Moved: a dashed ghost stays in the Column the Card left for 5 min, naming where it went.</p>
+<p class="proto-note plan" hidden>Variant C: a row per app, four Columns across (Not started · Building · On the PR · Shipped); Line status as a band below. Needs-you: the row header counts it, and the Card carries a "You" tab above its badge in white. Moved: a dashed ghost stays in the Column the Card left for 5 min, naming where it went.</p>
 <div class="kbC">
   <section class="grid" aria-label="Kanban" style="--n:{{ four|length }}">
     <div class="corner"></div>{% for name, stages in four %}<h2 class="chd">{{ name }}<span class="sub">{{ stages|join:" · " }}</span></h2>{% endfor %}
@@ -12,7 +12,7 @@
     {% endfor %}
   </section>
   <section class="band" aria-labelledby="h-lines">
-    <h2 id="h-lines">Line status</h2>
+    <h2 id="h-lines">{{ status_head }}</h2>
     <ul>{% for level, name, note, state in lines %}<li class="line line-{{ level }}"><span class="bar"></span><span class="name">{{ name }} <span class="m">{{ note }}</span></span><span class="state">{{ state }}</span></li>{% endfor %}</ul>
     {% if left %}<p class="left">Left today: {% for k, ref, t, why in left %}{{ ref }} {{ why }}{% endfor %}</p>{% endif %}
   </section>

@@ -10,7 +10,7 @@
 </head>
 <body>
   <nav class="tabs" aria-label="Tabs">
-    <span class="mark"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M1 11h6M15 11h6"/><circle cx="11" cy="11" r="4"/></svg>Factory</span>
+    {% block mark %}<span class="mark"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M1 11h6M15 11h6"/><circle cx="11" cy="11" r="4"/></svg>Factory</span>{% endblock %}
     {% for t in tabs %}<a href="{{ t.url }}"{% if t.key == tab.key %} aria-current="page"{% endif %}>{{ t.label }}{% if t.key == "now" %}<span class="n">{{ waiting }}</span>{% endif %}</a>{% endfor %}
     <span class="stamp">{% if collected_at %}data from {{ collected_at|date:"H:i" }} · {{ repos }} repo{{ repos|pluralize }} + board · collected {{ collected_ago }} s ago{% else %}no data collected yet{% endif %}</span>
   </nav>

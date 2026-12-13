@@ -180,3 +180,63 @@ def context(variant: str, data: str) -> dict[str, object]:
         "running": sum(c.running for c in cards),
         "lines": LINES,
     }
+
+
+# ---- PROTOTYPE (#81): what replaces the metro theme. `&t=A|B|C` on variant C. --------------------------------------
+
+THEMES = [("A", "Columns"), ("B", "Plain"), ("C", "Steps")]
+# The Line status heading and its three words, per theme: (heading, good, part, down).
+STATUS_WORDS = {
+    "A": ("Host", "Up", "Degraded", "Down"),
+    "B": ("Health", "OK", "Partial", "Down"),
+    "C": ("Status", "Healthy", "Impaired", "Down"),
+}
+COLUMN_OF = {"Filed": 0, "Incident opened": 0, "Triage": 0, "Closed": 0, "Implement": 1, "PR opened": 2, "Rounds": 2,
+             "Merged": 3, "Deployed": 3, "Deploy failed": 3}
+
+
+@dataclass
+class Stop:
+    label: str
+    at: str
+    colour: str  # issue, pr, incident, run, host: as on the Activity tab today
+    tone: str = ""  # good, bad, wait
+
+
+# Real Journeys read off bosgame:8600/activity on 2026-12-13.
+JOURNEYS = [
+    ("issue", "software-factory#33", "Now tab: the line map with trains", "software-factory#62", "Merged", "1 d ago",
+     [Stop("Filed", "16:26", "issue"), Stop("Implement", "05:24", "run", "good"), Stop("PR opened", "05:29", "pr"),
+      Stop("Rounds ×4", "05:38–06:25", "run", "good"), Stop("Merged", "06:26", "pr", "good")]),
+    ("issue", "pursegraph#264", "Type hints are required in test code, enforced by mypy", "pursegraph#267", "Deployed", "1 d ago",
+     [Stop("Filed", "19:11", "issue"), Stop("Triage", "19:11", "run", "good"), Stop("Triage", "07:44", "run", "wait"),
+      Stop("Implement", "07:56", "run", "bad"), Stop("PR opened", "12:32", "pr"), Stop("Merged", "12:50", "pr", "good"),
+      Stop("Deployed", "12:55", "pr", "good")]),
+    ("incident", "factory-board#10", "A Query became Failing: Spider feed, latest error ConnectTimeout", "", "Waiting on you", "23 h ago",
+     [Stop("Incident opened", "14:04", "incident"), Stop("Triage", "14:04", "run", "wait")]),
+    ("issue", "software-factory#40", "Cut over to the Django dashboard on bosgame", "", "Closed", "1 d ago",
+     [Stop("Filed", "16:27", "issue"), Stop("Closed", "09:11", "issue")]),
+    ("host", "Host 2026-12-12", "Deploys not tied to a Work item", "", "2 deployed · 1 not", "20 h ago",
+     [Stop("Deploy failed", "14:41", "host", "bad"), Stop("Deployed", "14:46", "host", "good"), Stop("Deployed", "17:16", "host", "good")]),
+]
+
+
+def journeys() -> list[dict[str, object]]:
+    """Each Journey with its stops, and (theme A) the stops grouped under the four Columns."""
+    out = []
+    for kind, ref, title, pr, state, ago, stops in JOURNEYS:
+        cols: list[list[Stop]] = [[], [], [], []]
+        for s in stops:
+            cols[COLUMN_OF[s.label.split(" ×")[0]]].append(s)
+        reached = max((i for i, c in enumerate(cols) if c), default=-1)
+        out.append({"kind": kind, "ref": ref, "title": title, "pr": pr, "state": state, "ago": ago, "stops": stops,
+                    "cols": [(FOUR[i][0], c, i <= reached) for i, c in enumerate(cols)], "host": kind == "host"})
+    return out
+
+
+def theme_context(theme: str) -> dict[str, object]:
+    theme = theme if theme in STATUS_WORDS else "A"
+    head, good, part, down = STATUS_WORDS[theme]
+    word = {"Good service": good, "Part suspended": part, "Down": down}
+    lines = [(lvl, name, note, word.get(state, state)) for lvl, name, note, state in LINES]
+    return {"theme": theme, "themes": THEMES, "status_head": head, "lines": lines, "journeys": journeys()}

@@ -1,0 +1,61 @@
+/* PROTOTYPE (#81): what replaces the metro theme. Never merge. */
+
+/* Wordmarks. */
+.mark svg{overflow:visible}
+.mark-A svg{fill:var(--ink);stroke:none}
+.mark-A svg .hd{fill:none;stroke:var(--ink);stroke-width:2}
+.mark-A svg rect{fill:var(--track)}
+.mark-A svg .you{fill:var(--you)}
+.mark-B{gap:0;font-size:20px;letter-spacing:.14em}
+.mark-C svg{stroke:var(--ink);stroke-width:1.8;fill:none}
+.mark-C svg .tab{fill:var(--you);stroke:none}
+
+/* Running marks. A dot never animates in any theme; only A's stripe and C's arc move. */
+.th-A .card.running{position:relative;overflow:hidden}
+.th-A .card.running::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:34%;background:var(--run-implement);animation:sweep 2.4s cubic-bezier(.16,1,.3,1) infinite}
+@keyframes sweep{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+@media (prefers-reduced-motion:reduce){.th-A .card.running::after{animation:none;width:100%;opacity:.55}}
+.th-B .runw{font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--good)}
+.spin{width:12px;height:12px;fill:none;stroke-width:2;stroke-linecap:round;margin-right:6px;vertical-align:-1px;animation:spin 1.1s linear infinite}
+.spin .trk{stroke:var(--track)}.spin path{stroke:var(--good)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* Health band, per theme. */
+.th-C .line .bar{width:8px;height:8px;border-radius:50%;align-self:center}
+.th-B .line{grid-template-columns:0 1fr auto;column-gap:0}
+.th-B .line .bar{visibility:hidden}
+.th-B .line-good .state{color:var(--good)}.th-B .line-down .state{color:var(--bad)}
+
+/* Journeys, shared header. */
+.jy{margin-top:30px}
+.jrow{border-bottom:1px solid var(--rule);padding:10px 0 12px}
+.jrow p{margin:0}
+.jh{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.jh .ref{color:var(--muted)}
+.jh .plat{margin-left:auto}
+.jrow.y .ti{font-weight:600}
+.sq{display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--c);margin-right:6px;vertical-align:0}
+.t-good .i{color:var(--good)}.t-bad .i{color:var(--bad)}.t-wait .i{color:var(--you)}
+
+/* A: the four Columns. */
+.jA{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;list-style:none;margin:10px 0 0 0;padding:0 0 0 104px}
+.jA li{border-top:3px solid var(--rule);padding-top:6px;display:flex;flex-direction:column;gap:3px;font-size:13px}
+.jA li.on{border-color:var(--muted)}.jA li:not(.on) b{color:var(--track)}.jA li.good{border-color:var(--good)}
+.jA b{font:600 11px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.jA .t-wait{font-weight:600}
+
+/* B: one line of steps. */
+.jB{margin:8px 0 0 104px!important;font-size:13px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.chev{width:7px;height:10px;fill:none;stroke:var(--track);stroke-width:1.6}
+.jB .w{font:600 11px var(--f-label);letter-spacing:.07em;text-transform:uppercase}
+.jB .t-bad .w{color:var(--bad)}.jB .t-wait .w{background:var(--you);color:var(--ground);padding:0 4px;border-radius:2px}
+
+/* C: chips joined by a hairline. */
+.jC{display:flex;flex-wrap:wrap;align-items:center;list-style:none;margin:9px 0 0 104px;padding:0;row-gap:6px}
+.jC li{display:inline-flex;align-items:center;gap:5px;font-size:13px;border:1px solid var(--rule);border-radius:12px;padding:2px 10px 2px 7px;position:relative;margin-right:14px}
+.jC li+li::before{content:"";position:absolute;left:-15px;top:50%;width:14px;border-top:1px solid var(--track)}
+.jC b{font-weight:600}
+.jC .t-good{border-color:color-mix(in srgb,var(--good) 45%,var(--rule))}
+.jC .t-bad{border-color:var(--bad)}
+.jC .t-wait{border-color:var(--you);background:var(--you);color:var(--ground)}.jC .t-wait .m,.jC .t-wait .i{color:var(--ground)}

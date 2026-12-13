@@ -117,6 +117,7 @@ def now(request: HttpRequest) -> HttpResponse:
         from . import prototype_kanban
 
         ctx = _context("now") | prototype_kanban.context(request.GET["variant"], request.GET.get("data", "staged"))
+        ctx |= prototype_kanban.theme_context(request.GET.get("t", "A"))  # PROTOTYPE (#81)
         return render(request, "core/prototype_kanban/page.html", ctx | {"waiting": ctx["you"]})
     return _tab(request, "now", "core/now.html")
 
