@@ -120,7 +120,7 @@ One origin Work item on the Kanban (an App repo issue, Incident, Retro or Report
 _Avoid_: ticket, train, tile
 
 **Column**:
-One pipeline stage on the Kanban; a Card sits in exactly one.
+One step of the Kanban (Not started, Building, On the PR or Shipped) that groups one or more pipeline stages; a Card sits in exactly one.
 _Avoid_: lane, station
 
 **Ping**:
