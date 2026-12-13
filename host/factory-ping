@@ -83,9 +83,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not hmac.compare_digest(want.encode(), got.encode()):
             return self.reply(403)
         delivery = self.headers.get("X-GitHub-Delivery", "")
-        if delivery:
-            if delivery in self.seen:
-                return self.reply(204)
+        if delivery and delivery in self.seen:
+            return self.reply(204)
         event = self.headers.get("X-GitHub-Event", "")
         try:
             payload = json.loads(body)
