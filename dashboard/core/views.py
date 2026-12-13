@@ -20,7 +20,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
-from . import linemap, numbers
+from . import numbers
 from . import report as rep
 from .charts import (
     Lane,
@@ -39,7 +39,7 @@ from .charts import (
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import Collection, Report, WorkItem
-from .pipeline import arrivals, pipeline, waiting_on_you
+from .pipeline import COLUMNS, kanban, pipeline
 
 
 @dataclass(frozen=True)
@@ -96,14 +96,14 @@ def _context(key: str) -> dict[str, Any]:
         raise Http404
     now, cfg = timezone.now(), load_config()
     rows = pipeline(cfg, now)  # every tab shows the waiting count
-    waiting = waiting_on_you(rows, now)
-    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": len(waiting), "collected_at": None, "repos": 0, "collected_ago": 0}
+    waiting = sum(1 for r in rows if r.waiting)
+    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": waiting, "collected_at": None, "repos": 0, "collected_ago": 0}
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(linemap=linemap.build(rows, arrivals(cfg, now), now), waiting_rows=waiting, flight_rows=rows, lines=line_status(cfg), stale=stale_error(now))
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), lines=line_status(cfg), stale=stale_error(now))
     return context
 
 

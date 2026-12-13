@@ -40,14 +40,14 @@ Run-kind teal ramp (Triage, Implement, Steward, Audit & retro): dark `#b5ecf3 #5
 
 ## Type
 
-Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, headings and station names, uppercase with +0.07em tracking. Numbers use tabular figures. Both are self-hosted in `static/core/fonts/`.
+Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, headings, Column and row headings, uppercase with +0.07em tracking. Numbers use tabular figures. Both are self-hosted in `static/core/fonts/`.
 
 ## Components
 
 - **Tab bar** (`base.html`): wordmark (a line with a ring), tabs Now (n), Activity, Metrics, Report; the active tab is underlined in ink (`aria-current="page"`). Now's count is a white (`--you`) pill, repeated as "(n)" in `<title>`. Right side: the data stamp.
 - **Kind badge**: `{% kind_badge "issue" %}` from `core/templatetags/shell.py`; one template, `core/badge.html`.
 - **Partial polling**: `{% poll url seconds %}` emits htmx attributes with `[document.visibilityState === 'visible']`, so hidden tabs stop polling. htmx is vendored at 2.0.4.
-- **Running pulse**: class `pulse`, off under `prefers-reduced-motion`.
+- **Running arc**: class `spin`, a 12 px arc of `--good` turning on a `--track` ring (1.1 s linear), in front of the job line; a still arc under `prefers-reduced-motion`. The only looping motion on the dashboard.
 - **Activity: Journeys** (`activity_more.html`, `core/activity.py`): one `<details>` row per thread, a thread being an origin with its Agent PR (or one Host thread per day), under day headings from the thread's latest Event. The header reads kind badge, ref and title, the PR's badge and ref, comment count, Run cost, a state plate and the age of the latest Event. The **station strip** below runs Filed → Triage → Implement → PR opened → Round n → Merged → Deployed with the time under each stop; consecutive Rounds fold into "Rounds ×n". Stop colours: Filed, PR opened, Merged and Deployed use their kind's colour; Run stops use the neutral `--muted` ring (`.s-run`), never a kind colour, because `--bad` red means failure only. A good stop is filled, a failed one is red, a stop waiting on you is the larger `--you` ring. The track turns `--good` green from Merged on. The strip scrolls sideways when long.
 - **Filter bar** (`.fbar`): kind chips, window segment (24 h · 7 d default · 14 d · 30 d), repo chips, "Clear filters" and the count. The chips are plain links, so the filters live in the URL (`?kind=pr,issue&repo=o/web&window=14d`; the default window is left out). Paging appends 15 threads through htmx; polling re-fetches the shown rows every 60 s and keeps the open rows open.
 
@@ -56,17 +56,13 @@ Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, hea
 The landing tab. Its body is one partial, `/now/body`, that htmx polls every 15 s (`{% poll "/now/body" 15 %}`), paused while the browser tab is hidden.
 
 - **Pipeline stage** (`core/pipeline.py`) is derived on read and never stored: triage, queued, implementing, PR open, CI, review, steward, merged, deployed. One row per origin together with its Agent PR. Incidents and Retros start at implementing; a Report is on the pipeline only while its audit Run is in flight; `later` takes an item off it; a repo with no autodeploy ends at merged. Time at a stage comes from the Event that started it (CI from `ci_started_at`, review from `ci_completed_at`).
-- **Line map** (`core/linemap.py`, `core/templates/core/linemap.html`): a band across the top of the partial, server-rendered SVG (`.map`). Python lays out every position; the template only draws, and labels sit in fixed slots so a poll never shifts them.
-  - Nine stations, triage to deployed, 120 units apart. A station holding items has a ring and a count; an empty one a tick. An item waiting on you turns its station into the `you` interchange ring. The track from merged to deployed is `good`.
-  - **Trains**: a dot in its kind's colour on its station's side of the line (labels above at even stations, below at odd ones). Label `repo#n` (linked) then a muted time: the running job's age, otherwise time at the station. A waiting train's label is bold, ends in "· you", and its dot has a `you` outline. The full title and job are in the SVG `<title>`. Order: waiting first, then oldest.
-  - **Running** trains have a `.halo` that expands and fades, off under `prefers-reduced-motion`.
-  - **Overflow**: 3 trains per station, then a `+n more` chip (`tabindex="0"`). Hover or focus opens a list over the map: kind badge, ref, title, job.
-  - **Arrivals**: Merged and Deployed show today's arrivals as small `good` dots below the line, 6 per row, 2 rows, then "+n". Footer: "n running · n arrived today". There is no "delayed" mark.
-  - **Board branch**: a `bad` line from a Board terminus above the main line, joining just before Implementing. An Incident or Retro with no PR and no run yet sits on it, labelled `#n · time`: 2 labelled, then `+n more`.
-- **Waiting on you**: departures table, columns Kind badge, Work item (ref + title, linked to GitHub), Station, Why, Waiting. Oldest first; its count is the shell's "(n)". The flags are `needs-info`, `needs-grilling`, `ready-for-human`, a merge conflict, and "Not started" (queued for over 30 min with no implement Run).
-- **In flight**: the same columns plus Stage, **Job** (a pulsing `.dot` while a Run is in flight, e.g. "implement run · 4 min", "steward round 2 · 3 min", otherwise what the item waits on) and **In station**. Rows are in station order: the order of the apps in `apps.json`, then other repos by name; within a station, by stage.
-- **Station plate** (`.plate`): the app's name in an outlined box. A Board item with no PR sits at the Board.
-- **Line status** (right column, 400px): one `.line` per host unit and per autodeploy app, then Incidents and the last Report. A coloured bar (`good` green, `part` ink, `down` red) never stands alone: the state word is always beside it: Good service, Part suspended, Down, or "n open".
+- **Kanban** (`core/pipeline.py` `kanban`, `now_body.html`, `now_card.html`): a row per app across four **Columns** of **Cards**. Each Column heading names the stages it folds in: Not started (triage, queued), Building (implementing), On the PR (PR open, CI, review, steward), Shipped (merged, deployed).
+  - **Rows**: one per app in `apps.json` order (a repo belongs to the app that lists it), then any other repo, then the Board (Incidents, Retros, Reports). An app with no Card has no row. The row heading counts the Cards that need you ("2 need you").
+  - **Card**: the kind badge and the origin's `repo#n` (linked); the Agent PR's badge and `#n`; the title, clamped to two lines; the job line ("implement run · 4 min" behind the running arc, or "waiting on you · 26 min"); CI passed, failed or running, each with a drawn icon; the worktree link when worktrees are on and the Agent PR is open. Cost and Rounds stay off it.
+  - **Needs you**: the Card keeps its Column. It has a `--you` border and a `--you` tab above its badge: a person icon, then **You** · the reason ("You · Merge conflict"). The flags are `needs-info`, `needs-grilling`, `ready-for-human`, a merge conflict, and "Not started" (queued for over 30 min with no implement Run). The count is also the shell's "(n)".
+  - **Order within a cell**: needs-you first, then the later stage, then the oldest.
+  - **Empty**: the Column headings stay, with "Nothing in flight." under them.
+- **Line status** (a full-width band of three columns under the Kanban): one `.line` per host unit and per autodeploy app, then Incidents and the last Report. A coloured bar (`good` green, `part` ink, `down` red) never stands alone: the state word is always beside it: Good service, Part suspended, Down, or "n open".
 - **Staleness** (`.stale`): when the last successful collection is over 5 min old, a warning under Line status shows the last error from `Collection.error`.
 
 ## Charts (Metrics tab)

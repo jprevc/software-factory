@@ -5,7 +5,7 @@ import pytest
 from django.utils import timezone
 
 from core.models import Deploy, Event, Run, WorkItem
-from core.pipeline import Row, derive, pipeline, waiting_on_you
+from core.pipeline import COLUMNS, STAGES, Row, column_of, derive, kanban, pipeline
 
 pytestmark = pytest.mark.django_db
 REPO = "o/app"
@@ -170,14 +170,21 @@ def test_pipeline_lists_open_origins_with_their_pr_and_leaves_out_parked_and_don
     merged = origin(5, repo="o/plain", state="closed")
     WorkItem.objects.create(kind="agent_pr", repo="o/plain", number=6, state="merged", origin_repo="o/plain", origin_number=merged.number)
     rows = pipeline(CFG, NOW)
-    assert [(r.origin.number, r.stage, r.station) for r in rows] == [(1, "review", "app"), (3, "merged", "app"), (4, "queued", "plain")]
+    assert [(r.origin.number, r.stage, r.app) for r in rows] == [(1, "review", "app"), (3, "merged", "app"), (4, "queued", "plain")]
 
 
-def test_waiting_on_you_is_oldest_first() -> None:
-    for number, hours in ((1, 1), (2, 9), (3, 4)):
+def test_every_stage_maps_to_one_column() -> None:
+    assert [column_of(st) for st in STAGES] == [0, 0, 1, 2, 2, 2, 2, 3, 3]
+    assert [name for name, _ in COLUMNS] == ["Not started", "Building", "On the PR", "Shipped"]
+
+
+def test_kanban_counts_the_cards_that_need_you_per_app() -> None:
+    for number, hours in ((1, 1), (2, 9)):
         o = origin(number, ["needs-info"])
         Event.objects.create(work_item=o, source_id=f"e{number}", kind="labeled", detail="needs-info", at=NOW - timedelta(hours=hours))
-    assert [r.origin.number for r in waiting_on_you(pipeline(CFG, NOW), NOW)] == [2, 3, 1]
+    origin(3, ["agent-working"])
+    (k,) = kanban(pipeline(CFG, NOW), CFG, NOW)
+    assert k.app == "app" and k.needs_you == 2 and [len(c) for c in k.cells] == [2, 1, 0, 0]
 
 
 def test_in_flight_runs_come_from_the_origin_and_its_pr() -> None:

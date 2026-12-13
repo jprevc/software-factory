@@ -5,13 +5,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from django.utils import timezone
-
 from .local import autodeploy_apps, deployed_at
 from .models import Event, Run, WorkItem
 
 STAGES = ("triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
 ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT)
+# The Kanban's four Columns, each folding in the pipeline stages it names.
+COLUMNS = (
+    ("Not started", ("triage", "queued")),
+    ("Building", ("implementing",)),
+    ("On the PR", ("PR open", "CI", "review", "steward")),
+    ("Shipped", ("merged", "deployed")),
+)
+BOARD_ROW = "Board"
 # A queued item the factory hasn't started this long after it was queued is waiting on the Owner to look.
 NOT_STARTED_AFTER = timedelta(minutes=30)
 # The labels that ask the Owner, and what the Waiting column says for each.
@@ -34,7 +40,7 @@ class Row:
     waiting_since: datetime | None = None
     job: str = ""  # the Run in flight, or what the item waits on
     running: bool = False
-    station: str = ""
+    app: str = ""
 
     @property
     def item(self) -> WorkItem:
@@ -53,7 +59,7 @@ def short(repo: str) -> str:
     return repo.rsplit("/", 1)[-1]
 
 
-def station_of(repo: str, cfg: dict[str, Any]) -> str:
+def app_of(repo: str, cfg: dict[str, Any]) -> str:
     """The app a repo belongs to (apps.json), else the repo's own name."""
     for app in cfg.get("apps", []):
         if repo == app["repo"] or repo in app.get("repos", []):
@@ -61,8 +67,13 @@ def station_of(repo: str, cfg: dict[str, Any]) -> str:
     return short(repo)
 
 
-def station_order(cfg: dict[str, Any]) -> list[str]:
+def app_order(cfg: dict[str, Any]) -> list[str]:
     return [a["name"] for a in cfg.get("apps", [])]
+
+
+def column_of(stage: str) -> int:
+    """The index in COLUMNS of the Column a pipeline stage is folded into."""
+    return next(i for i, (_, stages) in enumerate(COLUMNS) if stage in stages)
 
 
 def _since(events: list[Event], label: str) -> datetime | None:
@@ -175,29 +186,38 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
         row = derive(o, pr, [r for i in merged_run_ids for r in runs[i]], [e for i in merged_run_ids for e in events[i]], deployed, now)
         if row is None or row.done:
             continue
-        row.station = station_of((pr or o).repo, cfg)
+        row.app = app_of((pr or o).repo, cfg)
         rows.append(row)
-    order = station_order(cfg)
-    rows.sort(key=lambda r: (order.index(r.station) if r.station in order else len(order), r.station, STAGES.index(r.stage), r.since or now))
+    order = app_order(cfg)
+    rows.sort(key=lambda r: (order.index(r.app) if r.app in order else len(order), r.app, STAGES.index(r.stage), r.since or now))
     return rows
 
 
-def waiting_on_you(rows: list[Row], now: datetime) -> list[Row]:
-    """The rows that wait on the Owner, oldest first."""
-    return sorted((r for r in rows if r.waiting), key=lambda r: r.waiting_since or r.since or now)
+@dataclass
+class KanbanRow:
+    app: str
+    cells: list[list[Row]]  # one list of Cards per Column
+    needs_you: int
 
 
-def arrivals(cfg: dict[str, Any], now: datetime) -> dict[str, list[WorkItem]]:
-    """The Agent PRs that reached merged (a repo with no autodeploy) or deployed today, oldest first."""
-    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
-    start = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
-    prs = WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR, state="merged", closed_at__gte=start - timedelta(days=7)).order_by("closed_at")
-    out: dict[str, list[WorkItem]] = {"merged": [], "deployed": []}
-    for pr in prs:
-        if pr.repo in deployed:
-            at = deployed_at(pr, deployed)
-            if at is not None and at >= start:
-                out["deployed"].append(pr)
-        elif pr.closed_at is not None and pr.closed_at >= start:
-            out["merged"].append(pr)
+def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRow]:
+    """A row per app in apps.json order, then any other repo, then the Board; an app with no Card gets none.
+
+    Within a cell the Cards that need the Owner come first, then the later stage, then the oldest.
+    """
+    names = app_order(cfg)
+
+    def where(r: Row) -> str:
+        return BOARD_ROW if r.app not in names and r.item.repo == cfg.get("board") else r.app
+
+    present = {where(r) for r in rows}
+    others = sorted(present - set(names) - {BOARD_ROW})
+    order = [n for n in names if n in present] + others + ([BOARD_ROW] if BOARD_ROW in present else [])
+    out = []
+    for name in order:
+        mine = [r for r in rows if where(r) == name]
+        cells: list[list[Row]] = [[] for _ in COLUMNS]
+        for r in sorted(mine, key=lambda r: (not r.waiting, -STAGES.index(r.stage), r.since or now)):
+            cells[column_of(r.stage)].append(r)
+        out.append(KanbanRow(name, cells, sum(1 for r in mine if r.waiting)))
     return out

@@ -48,14 +48,13 @@ def test_without_the_cookie_nothing_renders(path: str) -> None:
     assert "wt:" not in html and 'class="wtc"' not in html and "<th></th>" not in html
 
 
-def test_now_rows_carry_a_link_only_for_open_agent_prs() -> None:
+def test_now_cards_carry_a_link_only_for_open_agent_prs() -> None:
     seed()
     html = get("/", cookie=True)
-    flight = html.split('id="flight"', 1)[1].split("</table>", 1)[0]
-    links = [unquote(h) for h in flight.split('href="wt:')[1:]]
+    kanban = html.split('aria-label="Kanban"', 1)[1].split("</section>", 1)[0]
+    links = [unquote(h) for h in kanban.split('href="wt:')[1:]]
     assert len(links) == 1 and links[0].startswith(PR_URL)
-    assert flight.count('class="wtc"') == flight.count("<tr data-stage") and flight.count('class="wtc"></td>') == flight.count("<tr data-stage") - 1
-    assert "<th></th>" in flight
+    assert kanban.count("<article") > 1 and kanban.count('class="wtc"') == 1
 
 
 def test_activity_threads_link_open_agent_prs_only() -> None:
