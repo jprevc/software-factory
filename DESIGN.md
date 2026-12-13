@@ -53,7 +53,7 @@ Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, hea
 
 ## Now tab (`core/templates/core/now_body.html`)
 
-The landing tab. Its body is one partial, `/now/body`, that htmx polls every 15 s (`{% poll "/now/body" 15 %}`), paused while the browser tab is hidden.
+The landing tab. Its body is one partial, `/now/body`, that htmx polls every 1 s with the change stamp it was drawn from (`{% stamp_poll "/now/body" stamp 1 %}`), paused while the browser tab is hidden. The server answers 204 (never a 304: htmx would swap the cached 200 again) while the stamp is unchanged, and the new body, carrying the new stamp, once `collect` has moved it.
 
 - **Pipeline stage** (`core/pipeline.py`) is derived on read and never stored: triage, queued, implementing, PR open, CI, review, steward, merged, deployed. One row per origin together with its Agent PR. Incidents and Retros start at implementing; a Report is on the pipeline only while its audit Run is in flight; `later` takes an item off it; a repo with no autodeploy ends at merged. Time at a stage comes from the Event that started it (CI from `ci_started_at`, review from `ci_completed_at`).
 - **Line map** (`core/linemap.py`, `core/templates/core/linemap.html`): a band across the top of the partial, server-rendered SVG (`.map`). Python lays out every position; the template only draws, and labels sit in fixed slots so a poll never shifts them.

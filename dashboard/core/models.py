@@ -168,3 +168,13 @@ class EtagCache(models.Model):
 
     def __str__(self) -> str:
         return self.url
+
+
+class ChangeStamp(models.Model):
+    """The one row both gunicorn workers read to tell whether anything changed; `core.collect.bump_stamp` moves it."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    value = models.PositiveBigIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"stamp {self.value}"

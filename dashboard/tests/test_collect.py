@@ -1,5 +1,7 @@
+import json
 import re
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from django.test import Client as WebClient
@@ -340,3 +342,25 @@ def test_a_backfill_anchors_on_the_given_date_whatever_the_last_collection(fake:
     run_collection(Client(fake), BOARD, [APP_REPO, BOARD], backfill_since=timezone.now() - timedelta(days=3650))
     assert Collection.objects.count() == 2
     assert WorkItem.objects.filter(repo=APP_REPO).count() == 3
+
+
+def test_the_full_collect_moves_the_stamp_last_after_host_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from django.core.management import call_command
+
+    from core.collect import current_stamp
+    from core.management.commands import collect as cmd
+
+    seen: list[int] = []
+    monkeypatch.setenv("FACTORY_APPS_JSON", str(tmp_path / "apps.json"))
+    monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "t")
+    (tmp_path / "apps.json").write_text(json.dumps({"board": "o/board", "apps": [{"repo": "o/app"}]}))
+    monkeypatch.setattr(cmd, "run_collection", lambda *a, **k: Collection.objects.create(started_at=timezone.now()))
+
+    def local(*a: object, **k: object) -> dict[str, int]:
+        seen.append(current_stamp())
+        return {}
+
+    monkeypatch.setattr(cmd, "collect_local", local)
+    before = current_stamp()
+    call_command("collect")
+    assert seen == [before] and current_stamp() == before + 1
