@@ -13,6 +13,7 @@ class CanonicalHostMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        if request.path in EXEMPT_PATHS or request.get_host() == settings.CANONICAL_HOST:
+        # PROTOTYPE (#74): a local dev server answers on any host, so the variants open on 127.0.0.1.
+        if settings.DEBUG or request.path in EXEMPT_PATHS or request.get_host() == settings.CANONICAL_HOST:
             return self.get_response(request)
         return HttpResponsePermanentRedirect(f"http://{settings.CANONICAL_HOST}{request.get_full_path()}")
