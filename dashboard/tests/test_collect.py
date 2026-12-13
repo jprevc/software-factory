@@ -364,3 +364,36 @@ def test_the_full_collect_moves_the_stamp_last_after_host_state(monkeypatch: pyt
     before = current_stamp()
     call_command("collect")
     assert seen == [before] and current_stamp() == before + 1
+
+
+
+# -- fetched_at guard
+
+def test_a_full_collection_fills_fetched_at_on_every_row(fake: FakeGitHub) -> None:
+    collect(fake)
+    assert WorkItem.objects.exists() and Run.objects.exists()
+    assert not WorkItem.objects.filter(fetched_at=None).exists()
+    assert not Run.objects.filter(fetched_at=None).exists()
+
+
+def test_an_earlier_fetch_never_replaces_a_later_one_but_a_later_fetch_does(fake: FakeGitHub) -> None:
+    from core.collect import store
+    now = timezone.now()
+    lookup = {"repo": APP_REPO, "number": 900}
+    store(WorkItem, lookup, {"kind": "issue", "title": "new"}, now)
+    store(WorkItem, lookup, {"kind": "issue", "title": "stale"}, now - timedelta(seconds=5))
+    assert WorkItem.objects.get(**lookup).title == "new"
+    store(WorkItem, lookup, {"kind": "issue", "title": "newer"}, now + timedelta(seconds=5))
+    assert WorkItem.objects.get(**lookup).title == "newer"
+
+
+def test_a_row_without_fetched_at_is_always_written_and_a_run_is_guarded_too(fake: FakeGitHub) -> None:
+    from core.collect import store
+    now = timezone.now()
+    WorkItem.objects.create(kind="issue", repo=APP_REPO, number=901, title="old")
+    store(WorkItem, {"repo": APP_REPO, "number": 901}, {"kind": "issue", "title": "filled"}, now - timedelta(days=1))
+    assert WorkItem.objects.get(repo=APP_REPO, number=901).title == "filled"
+    lookup = {"run_id": 1, "job": "implement (1)"}
+    store(Run, lookup, {"repo": APP_REPO, "kind": "implement", "status": "completed"}, now)
+    store(Run, lookup, {"repo": APP_REPO, "kind": "implement", "status": "in_progress"}, now - timedelta(seconds=1))
+    assert Run.objects.get(**lookup).status == "completed"
