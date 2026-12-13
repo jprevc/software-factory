@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.db import connection
 from django.http import (
     Http404,
@@ -112,6 +113,11 @@ def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> H
 
 
 def now(request: HttpRequest) -> HttpResponse:
+    if settings.DEBUG and "variant" in request.GET:  # PROTOTYPE (#74): Kanban layouts; never merge.
+        from . import prototype_kanban
+
+        ctx = _context("now") | prototype_kanban.context(request.GET["variant"], request.GET.get("data", "staged"))
+        return render(request, "core/prototype_kanban/page.html", ctx | {"waiting": ctx["you"]})
     return _tab(request, "now", "core/now.html")
 
 

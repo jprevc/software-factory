@@ -1,0 +1,19 @@
+<p class="proto-note plan">Variant C: a row per app, four Columns across (Not started · Building · On the PR · Shipped); Line status as a band below. Needs-you: the row header counts it, and the Card carries a "You" tab above its badge in white. Moved: a dashed ghost stays in the Column the Card left for 5 min, naming where it went.</p>
+<div class="kbC">
+  <section class="grid" aria-label="Kanban" style="--n:{{ four|length }}">
+    <div class="corner"></div>{% for name, stages in four %}<h2 class="chd">{{ name }}<span class="sub">{{ stages|join:" · " }}</span></h2>{% endfor %}
+    {% for app, cols, you_n in by_app %}
+      <h3 class="rh">{{ app }}{% if you_n %}<span class="youn">{{ you_n }} need{{ you_n|pluralize:"s," }} you</span>{% endif %}</h3>
+      {% for col in cols %}<div class="cell" role="group" aria-label="{{ app }}, {{ col.name }}">
+        {% for c in col.cards %}{% include "core/prototype_kanban/card.html" with density="mid" show_moved=False %}{% endfor %}
+        {% for c in col.ghosts %}<p class="ghost"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h9M8 4l3 3-3 3"/></svg>{{ c.ref }} moved on to {{ c.stage }} · {{ c.age }} ago</p>{% endfor %}
+      </div>{% endfor %}
+    {% empty %}<p class="all-empty">Nothing in flight.</p>
+    {% endfor %}
+  </section>
+  <section class="band" aria-labelledby="h-lines">
+    <h2 id="h-lines">Line status</h2>
+    <ul>{% for level, name, note, state in lines %}<li class="line line-{{ level }}"><span class="bar"></span><span class="name">{{ name }} <span class="m">{{ note }}</span></span><span class="state">{{ state }}</span></li>{% endfor %}</ul>
+    {% if left %}<p class="left">Left today: {% for k, ref, t, why in left %}{{ ref }} {{ why }}{% endfor %}</p>{% endif %}
+  </section>
+</div>

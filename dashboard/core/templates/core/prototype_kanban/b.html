@@ -1,0 +1,15 @@
+<p class="proto-note plan">Variant B: all nine stages as Columns under three phase headings; Line status moves to a strip above. Compact Cards (badge, ref, age); the title is one hover/focus away. Needs-you: the Card is inverted (white fill). Moved: a dashed outline for 5 min after it arrives. Empty Columns shrink to a sliver.</p>
+<div class="kbB">
+  <ul class="strip" aria-label="Line status">{% for level, name, note, state in lines %}<li class="line-{{ level }}"><span class="bar"></span>{{ name }} <b>{{ state }}</b></li>{% endfor %}</ul>
+  <p class="tally">{{ cards|length }} in flight · {{ running }} running · <b>{{ you }} need{{ you|pluralize:"s," }} you</b></p>
+  <section class="nine" aria-label="Kanban">
+    {% for phase, cols in nine %}<div class="phase">
+      <h2>{{ phase }}</h2>
+      <div class="cols">{% for col in cols %}<div class="col{% if not col.cards %} empty{% endif %}" role="group" aria-label="{{ col.name }}, {{ col.cards|length }}">
+        <h3>{{ col.name }}{% if col.cards %} <span class="n">{{ col.cards|length }}</span>{% endif %}</h3>
+        {% for c in col.cards %}<div class="tipwrap" tabindex="0">{% include "core/prototype_kanban/card.html" with density="compact" show_moved=False %}<div class="pop" role="tooltip"><b>{{ c.ref }}{% if c.pr %} · PR #{{ c.pr }}{% endif %}</b> {{ c.title }}<br><span class="m">{{ c.job|default:"waiting" }}{% if c.ci %} · CI {{ c.ci }}{% endif %}{% if c.rounds %} · round {{ c.rounds }}{% endif %}{% if c.cost %} · {{ c.cost }}{% endif %}{% if c.moved_from %} · arrived from {{ c.moved_from }}{% endif %}{% if c.leaves_in %} · leaves in {{ c.leaves_in }}{% endif %}</span></div></div>{% endfor %}
+      </div>{% endfor %}</div>
+    </div>{% endfor %}
+  </section>
+  {% if not cards %}<p class="all-empty">Nothing in flight.</p>{% endif %}
+</div>

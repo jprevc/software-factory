@@ -1,0 +1,88 @@
+/* PROTOTYPE (#74): Kanban layouts for Now. Never merge. */
+.proto-note{color:var(--muted);font-size:13px;margin:14px 0 0}
+.proto-bar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:20;display:flex;align-items:center;gap:4px;padding:5px;border-radius:999px;
+  background:#ffd23f;color:#1a1300;box-shadow:0 6px 22px rgb(0 0 0 / .45);font:600 13px/1 system-ui,sans-serif}
+.proto-bar a{padding:7px 11px;border-radius:999px}
+.proto-bar a[aria-current]{background:#1a1300;color:#ffd23f}
+.proto-bar .sep{width:1px;align-self:stretch;background:#1a130055;margin:0 4px}
+::selection{background:var(--track);color:var(--ink)}
+
+/* The Card, shared. A plain panel with a 1px rule: no shadow, no side bar. */
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:4px;padding:9px 11px 10px;margin:0 0 8px}
+.card p{margin:0}
+.card .hd{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.card .ref{font-weight:600;font-size:14px}
+.card .via{display:inline-flex;align-items:center;gap:5px;color:var(--muted)}
+.card .via .ref{font-weight:400;color:var(--muted)}
+.card .ti{margin-top:5px;font-size:14px;line-height:1.35;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card .ft{margin-top:7px;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--muted)}
+.card .job{color:var(--ink)}
+.card .dot{width:7px;height:7px;margin-right:6px;vertical-align:1px}
+.i{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-right:4px}
+.ci-passed{color:var(--good)}.ci-failed{color:var(--bad)}.ci-running{color:var(--ink)}
+.card .ask{font:600 12px/1 var(--f-label);letter-spacing:.07em;text-transform:uppercase;margin-bottom:8px}
+.card .mv{margin-top:7px;padding-top:6px;border-top:1px dashed var(--track);font-size:13px;color:var(--muted)}
+.card.end .ref{font-weight:400}
+.card.end{background:transparent}
+h2 .n{color:var(--ink);margin-left:4px}
+.youn{margin-left:8px;background:var(--you);color:var(--ground);border-radius:9px;padding:0 6px;font-size:12px;letter-spacing:.04em}
+.none{color:var(--muted);font-size:13px;margin:4px 0 0;padding:10px 0;border-top:1px dashed var(--rule)}
+.all-empty{grid-column:1/-1;color:var(--muted);margin:8px 0 0}
+.left{grid-column:1/-1;color:var(--muted);font-size:13px;margin:4px 0 0;padding-top:10px;border-top:1px solid var(--rule)}
+.left span{color:var(--ink)}
+
+/* A: five Columns and a narrow Line status rail. Needs-you: a full 2px --you outline. */
+.ka{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:var(--gutter);align-items:start;padding-bottom:90px}
+.kb5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;align-items:start}
+.kb5 .col h2{margin:18px 0 2px;padding-bottom:7px;border-bottom:1px solid var(--rule);color:var(--ink);display:flex;align-items:center}
+.kb5 .sub{margin:4px 0 8px;font-size:12px;color:var(--muted)}
+.kb5 .col h2+.card,.kb5 .col h2+.none{margin-top:10px}
+.kb5 .stg{font:600 11px/1 var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin:10px 0 5px}
+.ka .card.you{border:2px solid var(--you);padding:8px 10px 9px}
+.rail .line .name{font-size:14px}
+
+/* B: nine stages, compact Cards, Line status strip above. Needs-you: the Card is inverted. */
+.kbB{padding-bottom:90px}
+.strip{list-style:none;margin:16px 0 0;padding:0 0 12px;display:flex;flex-wrap:wrap;gap:6px 22px;border-bottom:1px solid var(--rule);font-size:14px}
+.strip li{display:flex;align-items:center;gap:7px}
+.strip .bar{width:6px;height:16px;border-radius:3px;background:var(--good)}
+.strip .line-down .bar{background:var(--bad)}
+.strip b{font:600 13px var(--f-label);letter-spacing:.07em;text-transform:uppercase}
+.tally{margin:14px 0 0;color:var(--muted)}.tally b{color:var(--ink)}
+.nine{display:grid;grid-template-columns:3fr 4fr 2fr;gap:22px;margin-top:4px}
+.phase h2{margin:16px 0 8px;padding-bottom:6px;border-bottom:2px solid var(--track)}
+.phase .cols{display:flex;gap:8px}
+.phase .col{flex:1 1 0;min-width:0}
+.phase .col.empty{flex:0 0 34px}
+.phase .col.empty h3{writing-mode:vertical-rl;transform:rotate(180deg);color:var(--track);margin:0 auto}
+.phase h3{font:600 13px/1 var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin:0 0 9px;white-space:nowrap}
+.phase h3 .n{color:var(--ink)}
+.kbB .card{padding:7px 8px;margin:0}
+.kbB .card .hd{gap:5px}.kbB .card .ref{font-size:13px}
+.kbB .card .ft{margin-top:5px}
+.kbB .card.you{background:var(--you);border-color:var(--you);color:var(--ground)}
+.kbB .card.you .ft,.kbB .card.you .job{color:var(--ground)}
+.kbB .card.moved{border:1.5px dashed var(--ink)}
+.tipwrap{position:relative;margin-bottom:7px;border-radius:4px}
+.tipwrap:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.pop{display:none;position:absolute;z-index:6;top:calc(100% + 4px);left:0;width:290px;background:var(--panel);border:1px solid var(--track);border-radius:4px;padding:8px 10px;font-size:13px;box-shadow:0 8px 20px rgb(0 0 0 / .35)}
+.tipwrap:hover .pop,.tipwrap:focus .pop{display:block}
+
+/* C: a row per app, four Columns, Line status as a band below. Needs-you: a --you tab on the Card. */
+.kbC{padding-bottom:90px}
+.grid{display:grid;grid-template-columns:150px repeat(var(--n),minmax(0,1fr));margin-top:10px}
+.grid .chd{margin:8px 0 0;padding:6px 12px 8px;color:var(--ink);border-bottom:2px solid var(--track)}
+.grid .sub{display:block;font:400 12px var(--f-body);letter-spacing:0;text-transform:none;color:var(--muted);margin-top:3px}
+.grid .rh{margin:0;padding:12px 12px 12px 0;font:600 15px/1.2 var(--f-label);letter-spacing:.07em;text-transform:uppercase;border-bottom:1px solid var(--rule)}
+.grid .rh .youn{margin-left:0}
+.grid .cell{padding:10px 12px 4px;border-bottom:1px solid var(--rule);border-left:1px solid var(--rule)}
+.kbC .card.you{border-color:var(--you);border-top-left-radius:0}
+.kbC .card.you .ask{display:inline-block;background:var(--you);color:var(--ground);margin:-10px 0 8px -12px;padding:4px 8px;border-radius:0 0 4px 0}
+.ghost{border:1.5px dashed var(--track);border-radius:4px;padding:8px 10px;margin:0 0 8px;font-size:13px;color:var(--muted)}
+.band{margin-top:6px}
+.band ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));column-gap:var(--gutter)}
+
+@media (max-width:1100px){.ka{grid-template-columns:1fr}.nine{grid-template-columns:1fr}}
+.proto-bar a{white-space:nowrap}
+.proto-note.plan{color:var(--ink);font-size:14px;max-width:110ch;margin-top:4px}
+.grid .rh .youn{display:inline-block;margin-top:6px}

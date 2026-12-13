@@ -1,0 +1,15 @@
+{% load shell %}{# PROTOTYPE (#74). One Card; `density` is full, mid or compact. #}
+<article class="card{% if c.needs_you %} you{% endif %}{% if c.moved_from %} moved{% endif %}{% if c.end %} end{% endif %} d-{{ density }}" aria-label="{{ c.ref }}{% if c.needs_you %}, needs you: {{ c.waiting }}{% endif %}">
+  {% if c.needs_you %}<p class="ask"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="4.2" r="2.4"/><path d="M2.5 12.5c.6-2.6 2.3-4 4.5-4s3.9 1.4 4.5 4"/></svg><b>You</b> · {{ c.waiting }}</p>{% endif %}
+  <p class="hd">{% kind_badge c.kind %}<a class="ref" href="{{ c.url }}">{{ c.ref }}</a>{% if c.pr and density != "compact" %}<span class="via">{% kind_badge "pr" %}<a class="ref" href="{{ c.pr_url }}">#{{ c.pr }}</a></span>{% endif %}</p>
+  {% if density != "compact" %}<p class="ti">{{ c.title }}</p>{% else %}<p class="ti sr">{{ c.title }}</p>{% endif %}
+  <p class="ft">
+    {% if c.running %}<span class="job"><span class="dot pulse"></span>{{ c.job }} · {{ c.age }}</span>
+    {% elif c.end %}<span class="job">{{ c.stage|capfirst }} {{ c.age }} ago{% if c.leaves_in and density != "compact" %} · leaves in {{ c.leaves_in }}{% endif %}</span>
+    {% else %}<span class="job">{% if density == "compact" %}{{ c.age }}{% else %}{{ c.job|default:"waiting" }} · {{ c.age }}{% endif %}</span>{% endif %}
+    {% if c.ci and c.ci != "running" and density != "compact" %}<span class="ci ci-{{ c.ci }}">{% if c.ci == "passed" %}<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.5 6 10.5 11 4"/></svg>{% elif c.ci == "failed" %}<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg>{% else %}<svg class="i" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke-dasharray="3 2"/></svg>{% endif %}CI {{ c.ci }}</span>{% endif %}
+    {% if c.rounds and density == "full" %}<span class="m">round {{ c.rounds }}</span>{% endif %}
+    {% if c.cost and density == "full" %}<span class="m">{{ c.cost }}</span>{% endif %}
+  </p>
+  {% if c.moved_from and show_moved %}<p class="mv"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h9M8 4l3 3-3 3"/></svg>from {{ c.moved_from }} · {{ c.age }} ago</p>{% endif %}
+</article>

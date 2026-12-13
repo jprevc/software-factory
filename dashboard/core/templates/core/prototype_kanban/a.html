@@ -1,0 +1,17 @@
+<p class="proto-note plan">Variant A: Five Columns (Triage · Queued · Implementing · Review & CI · Shipping), Line status kept as a narrow right rail. Needs-you: a full white outline, the Card sorted first, and "You · why" on top. Moved: a "from" line naming the stage it left.</p>
+<div class="ka">
+  <section class="kb5" aria-label="Kanban">
+    {% for col in five %}<div class="col" role="group" aria-labelledby="ka-{{ forloop.counter }}">
+      <h2 id="ka-{{ forloop.counter }}">{{ col.name }} <span class="n">{{ col.cards|length }}</span>{% if col.you %}<span class="youn">{{ col.you }} you</span>{% endif %}</h2>
+      {% if col.stages|length > 1 %}<p class="sub">{{ col.stages|join:" · " }}</p>{% endif %}
+      {% for c in col.cards %}{% if col.stages|length > 1 %}{% ifchanged c.stage %}<p class="stg">{{ c.stage }}</p>{% endifchanged %}{% endif %}{% include "core/prototype_kanban/card.html" with density="full" show_moved=True %}
+      {% empty %}<p class="none">None</p>{% endfor %}
+    </div>{% endfor %}
+    {% if not cards %}<p class="all-empty">Nothing in flight. The factory is idle; anything filed will appear under Triage.</p>{% endif %}
+    {% if left %}<p class="left">Left today: {% for k, ref, t, why in left %}<span>{{ ref }} {{ why }}</span>{% endfor %}. A Card leaves 24 h after it reaches Shipping's end, at once when closed with no PR.</p>{% endif %}
+  </section>
+  <aside class="line-status rail" aria-labelledby="h-lines">
+    <h2 id="h-lines">Line status</h2>
+    <ul>{% for level, name, note, state in lines %}<li class="line line-{{ level }}"><span class="bar"></span><span class="name">{{ name }} <span class="m">{{ note }}</span></span><span class="state">{{ state }}</span></li>{% endfor %}</ul>
+  </aside>
+</div>

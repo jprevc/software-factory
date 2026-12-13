@@ -1,0 +1,26 @@
+{% extends "core/base.html" %}{% load static %}
+{% block content %}{# PROTOTYPE (#74): three Kanban layouts on Now, `?variant=A|B|C`, `&data=live|empty`. Never merge. #}
+<link rel="stylesheet" href="{% static 'core/prototype-kanban.css' %}">
+<p class="proto-note">Prototype · real Work items from bosgame:8600, {% if data == "live" %}as Now held them at the snapshot{% elif data == "empty" %}with nothing in flight{% else %}each at a stage it really passed through, times staged{% endif %}</p>
+{% if variant == "B" %}{% include "core/prototype_kanban/b.html" %}{% elif variant == "C" %}{% include "core/prototype_kanban/c.html" %}{% else %}{% include "core/prototype_kanban/a.html" %}{% endif %}
+<nav class="proto-bar" aria-label="Prototype variants">
+  <a class="pv" data-k="prev" href="#" aria-label="Previous variant">←</a>
+  {% for k, name in variants %}<a href="?variant={{ k }}&amp;data={{ data }}"{% if k == variant %} aria-current="true"{% endif %}>{{ k }} · {{ name }}</a>{% endfor %}
+  <a class="pv" data-k="next" href="#" aria-label="Next variant">→</a>
+  <span class="sep"></span>
+  <a href="?variant={{ variant }}&amp;data=staged"{% if data == "staged" %} aria-current="true"{% endif %}>Staged</a>
+  <a href="?variant={{ variant }}&amp;data=live"{% if data == "live" %} aria-current="true"{% endif %}>Live</a>
+  <a href="?variant={{ variant }}&amp;data=empty"{% if data == "empty" %} aria-current="true"{% endif %}>Empty</a>
+</nav>
+<script>
+(() => {
+  const keys = [{% for k, n in variants %}"{{ k }}",{% endfor %}], cur = keys.indexOf("{{ variant }}");
+  const go = d => { const u = new URL(location); u.searchParams.set("variant", keys[(cur + d + keys.length) % keys.length]); location = u; };
+  document.querySelectorAll(".proto-bar .pv").forEach(a => a.addEventListener("click", e => { e.preventDefault(); go(a.dataset.k === "next" ? 1 : -1); }));
+  addEventListener("keydown", e => {
+    if (e.target.closest("input,textarea,[contenteditable]")) return;
+    if (e.key === "ArrowRight") go(1); else if (e.key === "ArrowLeft") go(-1);
+  });
+})();
+</script>
+{% endblock %}
