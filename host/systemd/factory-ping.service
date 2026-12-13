@@ -1,0 +1,13 @@
+[Unit]
+Description=Factory Ping receiver: signed GitHub webhooks to spool files (127.0.0.1:8610, public only through Tailscale Funnel :8443/github, ADR 0013)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/Documents/git/software-factory/host/factory-ping
+Environment=FACTORY_PING_SECRET_FILE=%h/.config/factory-ping/secret
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

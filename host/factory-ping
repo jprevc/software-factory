@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""factory-ping: the Ping receiver (ADR 0013), the one public path into bosgame.
+
+Tailscale Funnel maps https://bosgame.<tailnet>.ts.net:8443/github to this service on 127.0.0.1.
+It takes signed GitHub App webhook deliveries and, per Work item or Run, drops one empty file
+`<owner>__<repo>__<issue|run>__<n>` in the spool (~/.local/state/factory-ping/queue/). Pull
+requests use `issue`: they share the number space. `collect --pings` drains the spool.
+
+It keeps only the event name, the repo and one number. It never logs or stores the body, never
+runs anything and never reads a GitHub token.
+
+Config, from the environment:
+  FACTORY_PING_SECRET_FILE  the webhook secret (default ~/.config/factory-ping/secret, mode 600)
+  FACTORY_PING_PORT         port on 127.0.0.1 (default 8610)
+  FACTORY_PING_QUEUE        the spool folder (default ~/.local/state/factory-ping/queue)
+"""
+import collections
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+MAX_BODY = 5 * 1024 * 1024  # GitHub caps a delivery at 25 MB, but the events we keep are far smaller
+RECENT = 2000  # delivery ids remembered
+REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+# event -> (kind in the file name, where the number lives)
+EVENTS = {
+    "issues": ("issue", "issue"),
+    "issue_comment": ("issue", "issue"),
+    "pull_request": ("issue", "pull_request"),
+    "pull_request_review": ("issue", "pull_request"),
+    "workflow_run": ("run", "workflow_run"),
+}
+NUMBER_KEY = {"workflow_run": "id"}
+
+
+def spool_name(event: str, payload: object) -> str | None:
+    """The spool file name for a delivery, or None when there is nothing safe to keep."""
+    if event not in EVENTS or not isinstance(payload, dict):
+        return None
+    kind, section = EVENTS[event]
+    repo = (payload.get("repository") or {}).get("full_name")
+    obj = payload.get(section)
+    n = obj.get(NUMBER_KEY.get(event, "number")) if isinstance(obj, dict) else None
+    if not isinstance(repo, str) or not REPO.match(repo):
+        return None
+    if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+        return None
+    owner, name = repo.split("/")
+    if "." in (owner, name) or ".." in (owner, name):
+        return None
+    return f"{owner}__{name}__{kind}__{n}"
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    secret: bytes = b""
+    queue: Path = Path()
+    seen: collections.OrderedDict[str, None] = collections.OrderedDict()
+
+    def reply(self, code: int) -> None:
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        if self.path != "/github":
+            return self.reply(404)
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.reply(411)
+        if not 0 <= length <= MAX_BODY:
+            self.close_connection = True
+            return self.reply(413)
+        body = self.rfile.read(length)
+        want = "sha256=" + hmac.new(self.secret, body, hashlib.sha256).hexdigest()
+        got = self.headers.get("X-Hub-Signature-256", "")
+        if not hmac.compare_digest(want.encode(), got.encode()):
+            return self.reply(403)
+        delivery = self.headers.get("X-GitHub-Delivery", "")
+        if delivery:
+            if delivery in self.seen:
+                return self.reply(204)
+        event = self.headers.get("X-GitHub-Event", "")
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        name = spool_name(event, payload)
+        if name:
+            self.queue.mkdir(parents=True, exist_ok=True)
+            (self.queue / name).touch()
+            self.log_message("%s %s", event, name)
+        if delivery:  # remembered only once the file is written, so a retry after a failure still counts
+            self.seen[delivery] = None
+            while len(self.seen) > RECENT:
+                self.seen.popitem(last=False)
+        self.reply(204)
+
+    def _other(self) -> None:
+        self.reply(404)
+
+    do_GET = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _other
+
+    def log_message(self, format: str, *args: object) -> None:
+        # Only our own "<event> <file name>" lines and the request line: never a header or body.
+        print(format % args, file=sys.stderr, flush=True)
+
+
+def main() -> None:
+    home = Path.home()
+    secret_file = Path(os.environ.get("FACTORY_PING_SECRET_FILE", home / ".config/factory-ping/secret"))
+    secret = secret_file.read_bytes().strip()
+    if not secret:
+        sys.exit(f"factory-ping: {secret_file} is empty")
+    Handler.secret = secret
+    Handler.queue = Path(os.environ.get("FACTORY_PING_QUEUE", home / ".local/state/factory-ping/queue"))
+    port = int(os.environ.get("FACTORY_PING_PORT", "8610"))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"factory-ping: listening on 127.0.0.1:{server.server_port}", file=sys.stderr, flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
