@@ -1,0 +1,9 @@
+[Unit]
+Description=Factory dashboard: collect the items the Ping spool names
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/git/software-factory/dashboard
+ExecStart=%h/.local/bin/uv run --no-sync python manage.py collect --pings %h/.local/state/factory-ping/queue
+TimeoutStartSec=5min
