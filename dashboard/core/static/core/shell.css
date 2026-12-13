@@ -187,3 +187,12 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .spin .trk{stroke:var(--track)}.spin path{stroke:var(--good)}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+@media (max-width:600px){
+.tabs{gap:18px;overflow-x:auto;scrollbar-width:none}.tabs a,.tabs .stamp,.mark{flex:0 0 auto;white-space:nowrap}.mark{margin-right:0}
+.grid{grid-template-columns:96px repeat(4,minmax(150px,1fr))}
+.jr>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.jr>summary .tt{flex:1 1 calc(100% - 110px);min-width:0}
+.jr>summary .ln2{flex:0 0 100%;min-width:0}
+.evt{margin-left:0;display:block;max-width:100%;overflow-x:auto}
+.fbar .cnt{margin-left:0}
+}
