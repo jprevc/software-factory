@@ -256,12 +256,23 @@ def trusted_logins(owner):
     return {owner.lower(), f"{owner.lower()}-factory[bot]", "claude[bot]"}
 
 
-def thread_entry(t, trusted):
-    """(login, text) of a thread comment; (None, None) when its author isn't trusted."""
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+STRANGER = "(a comment by someone else)"
+STRANGER_EDITED = "(a comment by someone else, edited after your note)"
+
+
+def thread_entry(t, trusted, note_at):
+    """(login, text) of a thread comment. For someone else's comment, login is None and text is a
+    placeholder line when it can't be quoted: deleted user, or edited after the note (unseen by the owner).
+    A quoted stranger's comment (login given back) has its HTML comments stripped: GitHub hides them."""
     login = ((t.get("user") or {}).get("login") or "")
     if login.lower() in trusted:
         return (login, t["body"])
-    return (None, None)
+    if not login:
+        return (None, STRANGER)
+    if (t.get("updated_at") or t["created_at"]) > note_at:
+        return (None, STRANGER_EDITED)
+    return (login, HTML_COMMENT.sub("", t["body"] or ""))
 
 
 def retro_notes(gh, repo, n, owner):
@@ -286,7 +297,7 @@ def retro_notes(gh, repo, n, owner):
                       and t["created_at"] < c["created_at"] and not RETRO_PREFIX.match(t["body"] or "")]
             notes.append({"where": f"`{c['path']}`" + (f" line {line}" if line else ""),
                           "url": c["html_url"], "body": c["body"], "hunk": hunk,
-                          "thread": [thread_entry(t, trusted) for t in thread]})
+                          "thread": [thread_entry(t, trusted, c["created_at"]) for t in thread]})
     return notes
 
 
@@ -301,7 +312,7 @@ def retro_body(repo, pr, notes, repos):
             out += ["```diff", note["hunk"], "```", ""]
         for who, text in note.get("thread", []):
             if who is None:
-                out += ["Earlier in this thread: (a comment by someone else)", ""]
+                out += [f"Earlier in this thread: {text}", ""]
                 continue
             out += [f"Earlier in this thread, **{who}**:", ""] + ["> " + ln for ln in text.strip().splitlines()[:15]] + [""]
         if note.get("thread"):

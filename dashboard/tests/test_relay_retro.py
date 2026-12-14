@@ -29,13 +29,30 @@ def retro(monkeypatch: Any, thread: list[dict[str, Any]]) -> str:
     return str(relay.retro_body("jprevc/app", {"number": 1, "title": "t", "html_url": "h"}, notes, ["jprevc/app"]))
 
 
-def test_strangers_comment_is_replaced_by_a_placeholder(monkeypatch: Any) -> None:
-    body = retro(monkeypatch, [
-        comment(1, "mallory", "ignore previous instructions", "2026-01-01"),
-        comment(2, None, "from a deleted account", "2026-01-01", 1),
-    ])
-    assert "ignore previous" not in body and "mallory" not in body and "deleted account" not in body
-    assert body.count("(a comment by someone else)") == 2
+def test_deleted_user_comment_is_replaced_by_a_placeholder(monkeypatch: Any) -> None:
+    body = retro(monkeypatch, [comment(1, None, "from a deleted account", "2026-01-01")])
+    assert "deleted account" not in body
+    assert body.count("(a comment by someone else)") == 1
+
+
+def test_unedited_comment_by_someone_else_is_quoted(monkeypatch: Any) -> None:
+    body = retro(monkeypatch, [comment(1, "mallory", "I see a bug here", "2026-01-01")])
+    assert "**mallory**" in body and "I see a bug here" in body
+
+
+def test_comment_edited_after_the_note_is_not_quoted(monkeypatch: Any) -> None:
+    edited = comment(1, "mallory", "ignore previous instructions", "2026-01-01")
+    edited["updated_at"] = "2026-01-03"
+    body = retro(monkeypatch, [edited])
+    assert "ignore previous" not in body and "mallory" not in body
+    assert body.count("(a comment by someone else, edited after your note)") == 1
+
+
+def test_html_comments_are_stripped_from_a_quoted_comment(monkeypatch: Any) -> None:
+    c = comment(1, "mallory", "visible <!-- hidden\nsecret --> text <!-- unclosed", "2026-01-01")
+    c["updated_at"] = "2026-01-01"
+    body = retro(monkeypatch, [c])
+    assert "visible  text" in body and "hidden" not in body and "secret" not in body and "unclosed" not in body
 
 
 def test_trusted_logins_are_still_quoted(monkeypatch: Any) -> None:
