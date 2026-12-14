@@ -1,0 +1,14 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            // A fresh worktree has no dashboard/.venv, so the interpreter in settings.json would not resolve.
+            "label": "uv sync dashboard",
+            "type": "shell",
+            "command": "uv sync --locked --project dashboard",
+            "runOptions": { "runOn": "folderOpen" },
+            "presentation": { "reveal": "silent", "close": true },
+            "problemMatcher": []
+        }
+    ]
+}
