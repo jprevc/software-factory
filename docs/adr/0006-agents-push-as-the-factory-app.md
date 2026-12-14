@@ -5,3 +5,5 @@ Implement and the Steward push with a 1-hour token of the Factory app, which has
 ## Consequences
 
 - A run longer than 60 minutes outlives its token. Deferred until it happens: issues should be small, and the agent can split one.
+
+The token never reaches the agent's step, and never runs anything the agent could have written. The board workflows and `triage.yml` set `GH_TOKEN` per step, not per workflow or job. Publishing pushes from a fresh repo, with a script copied before the agent started, so a hook, `core.hooksPath` or `core.fsmonitor` in the agent's clone doesn't run with the token. `implement.yml` and the Steward are the exception this ADR describes: the agent itself pushes there.

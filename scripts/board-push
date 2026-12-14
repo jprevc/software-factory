@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# board-publish's git half: push an agent's commits from a clone it wrote in, without trusting that clone.
+# The agent can leave a hook, core.hooksPath, core.fsmonitor or a filter in its clone's config, and the token
+# must never meet them. So the agent's commits are fetched by path into a fresh repo made here, and everything
+# that takes the token (fetch of the default branch, rebase, push) runs in that fresh repo.
+# Usage: board-push <owner/name> <agent clone dir> <start sha> <default branch or ""> <branch>   (env: APP_TOKEN)
+# An empty default branch skips the rebase (triage pushes a branch that may already exist on the remote).
+# Exit: 0 pushed, 3 the agent made no commits, 1 push failed (stdout ends with "failed: <reason>").
+# Test it against a booby-trapped clone: scripts/check does.
+set -uo pipefail
+repo=$1 dir=$2 start=$3 base=$4 branch=$5
+# No config from the agent's clone, the user or the system; a fixed identity for the rebase.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+export GIT_COMMITTER_NAME="claude[bot]" GIT_COMMITTER_EMAIL="41898282+claude[bot]@users.noreply.github.com"
+url_repo=${PUSH_URL:-https://github.com/$repo.git}
+auth="Authorization: Basic $(printf 'x-access-token:%s' "${APP_TOKEN:-}" | base64 -w0)"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git init -q --template= "$work" || exit 1
+g() { git -C "$work" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+
+# By path, with no token: upload-pack runs in the agent's repo but reads nothing from its config that runs code.
+g -c protocol.file.allow=always fetch -q --no-tags --no-recurse-submodules "$dir" "+HEAD:refs/heads/agent" || exit 1
+[[ $(g rev-parse refs/heads/agent) != "$start" ]] || exit 3
+g checkout -q agent || exit 1
+
+# Onto the default branch as it is now: GitHub counts a branch made from an older commit as changing
+# every workflow the default branch changed since, and the factory app may not change workflows.
+if [[ -n $base ]] && g -c http.extraHeader="$auth" fetch -q --no-tags "$url_repo" "$base" \
+   && ! g merge-base --is-ancestor FETCH_HEAD HEAD; then
+  g rebase -q FETCH_HEAD || { g rebase --abort; echo "$repo: rebase onto $base failed, pushing as is"; }
+fi
+if ! err=$(g -c http.extraHeader="$auth" push -q "$url_repo" "HEAD:refs/heads/$branch" 2>&1); then
+  echo "push to $repo failed: $err"
+  echo "failed: $(grep -m1 -E 'rejected|error' <<<"$err" || tail -1 <<<"$err")"
+  exit 1
+fi
+exit 0

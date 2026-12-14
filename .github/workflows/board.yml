@@ -54,7 +54,6 @@ env:
   N: ${{ github.event.issue.number }}
   BRANCH: agent/incident-${{ github.event.issue.number }}
   FACTORY_BOARD: /tmp/factory-board
-  GH_TOKEN: ${{ github.token }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
   HAS_APP: ${{ secrets.FACTORY_APP_KEY != '' }}
 
@@ -87,6 +86,7 @@ jobs:
     steps:
       - id: resolve
         env:
+          GH_TOKEN: ${{ github.token }}
           LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
         run: |
           mode() { echo "mode=$1" >> "$GITHUB_OUTPUT"; echo "mode: $1"; exit 0; }
@@ -120,6 +120,7 @@ jobs:
       - id: route
         if: steps.resolve.outputs.mode == ''
         env:
+          GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           BODY: ${{ github.event.comment.body }}
           LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
@@ -158,6 +159,8 @@ jobs:
       result: ${{ steps.result.outputs.result }}
     steps:
       - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is triaging this: $RUN_URL"
@@ -203,6 +206,7 @@ jobs:
         id: result
         if: always()
         env:
+          GH_TOKEN: ${{ github.token }}
           EXEC: ${{ steps.agent.outputs.execution-file }}
           PUSHED: ${{ steps.publish.outputs.pushed }}
         run: |
@@ -246,6 +250,8 @@ jobs:
       issues: write
     steps:
       - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           if [[ ${{ needs.route.outputs.mode }} == implement ]]; then
@@ -292,6 +298,7 @@ jobs:
       - name: Labels from the result
         if: always()
         env:
+          GH_TOKEN: ${{ github.token }}
           EXEC: ${{ steps.agent.outputs.execution-file }}
           PR_URL: ${{ steps.publish.outputs.pr-url }}
         run: |
@@ -339,6 +346,8 @@ jobs:
       FACTORY_REPO: ${{ github.repository_owner }}/software-factory
     steps:
       - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is auditing this report: $RUN_URL"
@@ -387,6 +396,7 @@ jobs:
       - name: Labels from the result
         if: always()
         env:
+          GH_TOKEN: ${{ github.token }}
           EXEC: ${{ steps.agent.outputs.execution-file }}
           PR_URL: ${{ steps.publish.outputs.pr-url }}
         run: |
@@ -437,6 +447,7 @@ jobs:
       - name: Claim the issue
         id: claim
         env:
+          GH_TOKEN: ${{ github.token }}
           BODY: ${{ github.event.issue.body }}
         run: |
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
@@ -482,6 +493,7 @@ jobs:
         id: issues
         if: always() && steps.agent.outcome != 'skipped'
         env:
+          GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           REPOS: ${{ steps.start.outputs.repos }}
         run: |
@@ -513,6 +525,7 @@ jobs:
       - name: Labels from the result
         if: always()
         env:
+          GH_TOKEN: ${{ github.token }}
           EXEC: ${{ steps.agent.outputs.execution-file }}
         run: |
           result=""
