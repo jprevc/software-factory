@@ -159,3 +159,17 @@ def test_deploys_are_split_into_deployed_and_the_rest_and_incidents_counted() ->
     assert (out.deployed[6], out.failed[6], out.failed[5], out.incidents[6]) == (1, 1, 1, 1)
     only_web = factory_numbers(window, ["web"], apps={"o/web": "web"}).deploys
     assert (sum(only_web.deployed), sum(only_web.failed), sum(only_web.incidents)) == (1, 1, 1)
+
+
+def test_latest_usage_is_the_newest_taken_at_not_the_newest_run() -> None:
+    from core.numbers import latest_usage
+
+    assert latest_usage() is None
+    newer_run = run("o/a", "implement", 5, n=1)
+    older_run = run("o/a", "implement", 4, n=2)
+    newer_run.usage = {"windows": {"five_hour": {"utilization": 0.1}}, "taken_at": "2026-12-05T09:00:00+00:00"}
+    older_run.usage = {"windows": {"five_hour": {"utilization": 0.9}}, "taken_at": "2026-12-05T10:00:00Z"}
+    newer_run.save()
+    older_run.save()
+    run("o/a", "triage", 6, n=3)  # newest Run, no reading
+    assert latest_usage() == older_run.usage

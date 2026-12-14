@@ -83,6 +83,7 @@ class Run(models.Model):
     duration_s = models.FloatField(null=True)
     turns = models.PositiveIntegerField(null=True)
     cost_usd = models.FloatField(null=True)
+    usage = models.JSONField(null=True)  # {windows, taken_at} from the last rate_limit_event
     tools = models.JSONField(default=dict)
     skills = models.JSONField(default=list)
     fetched_at = models.DateTimeField(null=True)  # as on WorkItem

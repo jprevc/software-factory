@@ -344,6 +344,7 @@ def _run_fields(d: RunData, existing: Run | None) -> dict[str, Any]:
         f["duration_s"] = (m["duration_ms"] / 1000) if m.get("duration_ms") is not None else None
         f["turns"] = m.get("turns")
         f["cost_usd"] = m.get("cost_estimate_usd")
+        f["usage"] = m.get("usage")
         f["tools"] = m.get("tools") or {}
         f["skills"] = m.get("skills") or []
         f["result"] = m.get("result") or "none (no FACTORY_RESULT line)"
