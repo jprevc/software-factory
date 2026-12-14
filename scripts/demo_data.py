@@ -9,7 +9,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from core.models import Collection, Deploy, Event, HostState, Report, Run, WorkItem
+from core.models import Collection, Deploy, Event, HostState, Report, Run, UsageReading, WorkItem
 
 rng = random.Random(7)
 now = timezone.now()
@@ -64,15 +64,15 @@ for run_id in range(1, 160):
         result=rng.choice(RESULTS), duration_s=rng.randint(120, 1800), turns=rng.randint(5, 80), cost_usd=round(rng.random() * 4, 2),
     )
 
-# The latest Usage reading, taken when the newest Run finished: the Status band's Usage block.
+# The latest Usage reading, taken by the dashboard itself: the Status band's Usage block.
 Run.objects.create(
     repo="demo/shop", run_id=1000, job="implement (1000)", kind="implement", status="completed", conclusion="success",
     started_at=now - timedelta(minutes=50), finished_at=now - timedelta(minutes=38), result="pr", duration_s=720, turns=30, cost_usd=1.2,
-    usage={"taken_at": (now - timedelta(minutes=38)).isoformat(), "windows": {
-        "five_hour": {"utilization": 0.62, "resets_at": (now + timedelta(hours=2, minutes=10)).isoformat()},
-        "seven_day": {"utilization": 0.84, "resets_at": (now + timedelta(days=3, hours=4)).isoformat()},
-    }},
 )
+UsageReading.objects.create(taken_at=now - timedelta(minutes=12), windows={
+    "five_hour": {"utilization": 0.62, "resets_at": (now + timedelta(hours=2, minutes=10)).isoformat()},
+    "seven_day": {"utilization": 0.84, "resets_at": (now + timedelta(days=3, hours=4)).isoformat()},
+})
 Deploy.objects.create(at=now - timedelta(hours=3), app="demo/shop", sha="a" * 40, result="deployed", subject="Demo deploy")
 Collection.objects.create(started_at=now - timedelta(minutes=5), duration_s=12, api_calls=40, repos=len(REPOS))
 HostState.objects.create(key="relay", value={"ok": True}, updated_at=now)

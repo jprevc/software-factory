@@ -8,7 +8,7 @@ import statistics
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from django.db.models import Count
@@ -16,7 +16,7 @@ from django.db.models import Count
 from .charts import Bin, make_bins
 from .config import current
 from .local import deployed_at
-from .models import Deploy, Event, Run, WorkItem
+from .models import Deploy, Event, Run, UsageReading, WorkItem
 from .pipeline import PITCH_KINDS
 
 WINDOW_DAYS: dict[str, int | None] = {"7d": 7, "30d": 30, "90d": 90, "all": None}
@@ -410,16 +410,6 @@ def report_numbers(window: Window) -> dict[str, Any]:
 
 
 def latest_usage() -> dict[str, Any] | None:
-    """The Usage reading with the newest `taken_at` across all Runs, or None."""
-    best: tuple[datetime, dict[str, Any]] | None = None
-    for usage in Run.objects.exclude(usage=None).values_list("usage", flat=True):
-        usage = dict(usage or {})
-        try:
-            taken = datetime.fromisoformat(usage["taken_at"].replace("Z", "+00:00"))
-        except (KeyError, TypeError, ValueError, AttributeError):
-            continue
-        if taken.tzinfo is None:
-            taken = taken.replace(tzinfo=UTC)
-        if best is None or taken > best[0]:
-            best = (taken, usage)
-    return best[1] if best else None
+    """The newest UsageReading as {windows, taken_at}, or None."""
+    row = UsageReading.objects.order_by("-taken_at").first()
+    return {"windows": row.windows, "taken_at": row.taken_at.isoformat()} if row else None

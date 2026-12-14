@@ -8,7 +8,16 @@ from django.test import Client
 from django.utils import timezone
 
 from core.collect import bump_stamp, current_stamp
-from core.models import Collection, Deploy, Event, HostState, Report, Run, WorkItem
+from core.models import (
+    Collection,
+    Deploy,
+    Event,
+    HostState,
+    Report,
+    Run,
+    UsageReading,
+    WorkItem,
+)
 
 pytestmark = pytest.mark.django_db
 HOST = "bosgame:8600"
@@ -303,12 +312,9 @@ def test_needs_you_says_so_when_nothing_waits() -> None:
 
 
 def reading(taken_ago: timedelta, **windows: tuple[float, timedelta]) -> None:
-    """Store a Usage reading on a Run; each window is (utilization, resets in)."""
-    r = Run.objects.create(repo=REPO, run_id=900, job="implement (900)", kind="implement", status="completed", conclusion="success",
-                           started_at=NOW - taken_ago, finished_at=NOW - taken_ago,
-                           usage={"taken_at": (NOW - taken_ago).isoformat(),
-                                  "windows": {k: {"utilization": u, "resets_at": (NOW + d).isoformat()} for k, (u, d) in windows.items()}})
-    assert r.pk
+    """Store a Usage reading; each window is (utilization, resets in)."""
+    UsageReading.objects.create(taken_at=NOW - taken_ago,
+                                windows={k: {"utilization": u, "resets_at": (NOW + d).isoformat()} for k, (u, d) in windows.items()})
 
 
 def band() -> str:

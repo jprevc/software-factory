@@ -1,21 +1,12 @@
 #!/usr/bin/env bash
-# Usage gate: one tool-less Haiku call for a fresh Usage reading; go=false when a window is at or over the threshold.
+# Usage gate: a fresh Usage reading from `usage-reading` (one tool-less Haiku call); go=false when a window is at or over the threshold.
 # Usage: gate <threshold percent>. Needs CLAUDE_CODE_OAUTH_TOKEN. Writes go=true|false to $GITHUB_OUTPUT (or stdout).
 # Any failure (no event, bad JSON, timeout) fails open: go=true with a warning.
 set -uo pipefail
 threshold=${1:?threshold percent}
 out=${GITHUB_OUTPUT:-/dev/stdout}
-dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
-cd "$dir"
 
-raw=$(timeout "${USAGE_GATE_TIMEOUT:-120}" claude -p hi --model haiku --tools "" --strict-mcp-config \
-  --no-session-persistence --output-format stream-json --verbose 2>/dev/null) || true
-
-# utilization is a fraction of the window, 0 to 1.
-reading=$(jq -rs '[.[] | select(type == "object" and .type == "rate_limit_event")] | last
-  | .rate_limit_info.unifiedWindows
-  | [.five_hour.utilization, .seven_day.utilization] | map(select(type == "number") * 100 | round) | @tsv' \
-  <<<"$raw" 2>/dev/null) || reading=""
+reading=$("$(dirname "$0")/usage-reading" | jq -r '[.windows.five_hour.utilization, .windows.seven_day.utilization] | map(select(type == "number") * 100 | round) | @tsv' 2>/dev/null) || reading=""
 read -r five seven <<<"$reading"
 
 # Both windows are needed to call the reading good.

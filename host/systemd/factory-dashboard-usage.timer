@@ -1,0 +1,10 @@
+[Unit]
+Description=Factory dashboard: take a Usage reading every 30 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

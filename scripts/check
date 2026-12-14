@@ -264,19 +264,7 @@ with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
         fr.execution(argparse.Namespace(file=fh.name, repo="o/a", issue="1", kind="implement", run="r"))
 ex = json.loads(buf.getvalue())
 expect(ex["tools"] == {"Bash": 1} and ex["result"] == "stuck" and ex["turns"] == 2, f"execution read {ex}")
-expect("usage" not in ex, "usage without a rate_limit_event")
-ev = lambda t, ts=None, **w: {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": t}, **w}}, **({"timestamp": ts} if ts else {})}
-transcript[-1:-1] = [ev(0.1), ev(0.2, "2026-12-11T10:00:00+00:00", seven_day={"utilization": 0.5}, overage={"utilization": 0.0})]
-with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
-    json.dump(transcript, fh); fh.flush()
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        fr.execution(argparse.Namespace(file=fh.name, repo="o/a", issue="1", kind="implement", run="r"))
-ex2 = json.loads(buf.getvalue())
-u = ex2.get("usage", {})
-expect(u.get("taken_at") == "2026-12-11T10:00:00+00:00" and set(u.get("windows", {})) == {"five_hour", "seven_day", "overage"}
-       and u["windows"]["five_hour"]["utilization"] == 0.2, f"usage read {u}")
-expect({k: v for k, v in ex2.items() if k != "usage"} == ex, "rest of the output changed")
+expect("usage" not in ex, "the Report carries no per-Run usage")
 sys.exit(bad and 1)
 PY
 

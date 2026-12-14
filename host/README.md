@@ -47,6 +47,23 @@ systemctl --user enable --now factory-dashboard-collect-item.path
 - Funnel is in beta, and GitHub never redelivers a failed delivery on its own. A lost Ping costs at most the 60 s `collect` timer, which stays as the safety net.
 - Any new public endpoint on bosgame needs a new ADR.
 
+## factory-dashboard-usage: the dashboard's own Usage reading
+
+A timer runs `manage.py usage` every 30 minutes. It runs `.github/actions/usage-gate/usage-reading` (one tool-less Haiku call) and saves a `UsageReading` row, which the Status band's Usage block shows (ADR 0019). It prints nothing and saves nothing when the call fails, and prunes rows older than 8 days. Journal: `journalctl --user -u factory-dashboard-usage`.
+
+Owner steps on bosgame:
+
+```bash
+claude setup-token            # prints a subscription token
+install -m 600 /dev/null ~/.config/factory-dashboard/claude-token   # after mkdir -p ~/.config/factory-dashboard
+$EDITOR ~/.config/factory-dashboard/claude-token                    # paste the token, nothing else
+ln -sf ~/Documents/git/software-factory/host/systemd/factory-dashboard-usage.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now factory-dashboard-usage.timer
+```
+
+The service reads the file as `CLAUDE_CODE_OAUTH_TOKEN`. Never set `ANTHROPIC_API_KEY` (ADR 0007). Test it once with `systemctl --user start factory-dashboard-usage`.
+
 ## factory-dashboard-token: the Dashboard app's token
 
 `factory-dashboard-token` mints an installation token for the Dashboard app, which the Config tab's Runs form uses to read and write the `FACTORY_MODEL` repository variable on every installed repo. It asks only for `{"actions_variables":"write","metadata":"read"}` and caches the token in its own file (`~/.local/state/factory-relay/dashboard-app-token.json`) until 10 min before it expires. The Factory app's token (`factory-github-token`) and its permissions are unchanged.

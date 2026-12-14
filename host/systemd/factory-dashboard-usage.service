@@ -1,0 +1,11 @@
+[Unit]
+Description=Factory dashboard: take one Usage reading with a tool-less Haiku call
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/git/software-factory/dashboard
+# Never ANTHROPIC_API_KEY (ADR 0007): the subscription token only.
+LoadCredential=claude-token:%h/.config/factory-dashboard/claude-token
+ExecStart=/bin/bash -c 'CLAUDE_CODE_OAUTH_TOKEN=$(cat "$CREDENTIALS_DIRECTORY/claude-token") exec %h/.local/bin/uv run --no-sync python manage.py usage'
+TimeoutStartSec=4min

@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -161,18 +161,17 @@ def test_deploys_are_split_into_deployed_and_the_rest_and_incidents_counted() ->
     assert (sum(only_web.deployed), sum(only_web.failed), sum(only_web.incidents)) == (1, 1, 1)
 
 
-def test_latest_usage_is_the_newest_taken_at_not_the_newest_run() -> None:
+def test_latest_usage_is_the_newest_reading_whatever_the_runs_did() -> None:
+    from core.models import UsageReading
     from core.numbers import latest_usage
 
     assert latest_usage() is None
-    newer_run = run("o/a", "implement", 5, n=1)
-    older_run = run("o/a", "implement", 4, n=2)
-    newer_run.usage = {"windows": {"five_hour": {"utilization": 0.1}}, "taken_at": "2026-12-05T09:00:00+00:00"}
-    older_run.usage = {"windows": {"five_hour": {"utilization": 0.9}}, "taken_at": "2026-12-05T10:00:00Z"}
-    newer_run.save()
-    older_run.save()
-    run("o/a", "triage", 6, n=3)  # newest Run, no reading
-    assert latest_usage() == older_run.usage
+    old = datetime(2026, 12, 5, 9, tzinfo=UTC)
+    UsageReading.objects.create(taken_at=old, windows={"five_hour": {"utilization": 0.1}})
+    UsageReading.objects.create(taken_at=old + timedelta(hours=1), windows={"five_hour": {"utilization": 0.9}})
+    UsageReading.objects.create(taken_at=old - timedelta(hours=1), windows={"five_hour": {"utilization": 0.5}})
+    run("o/a", "triage", 6, n=3)  # a newer Run changes nothing
+    assert latest_usage() == {"windows": {"five_hour": {"utilization": 0.9}}, "taken_at": (old + timedelta(hours=1)).isoformat()}
 
 
 def test_sweep_runs_count_in_runs_cost_and_the_reports_outcomes() -> None:

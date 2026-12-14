@@ -186,27 +186,8 @@ def execution(args):
         "repeat_reads": t.repeats(names=True)[:10],     # file names of a public repo
         "tool_errors": t.errors,
     }
-    usage = usage_reading(msgs)
-    if usage:
-        out["usage"] = usage
     json.dump(out, sys.stdout, indent=1)
     print()
-
-
-def usage_reading(msgs):
-    """The last rate_limit_event's Usage windows, or None. `taken_at` is the event's own timestamp, else now."""
-    events = [m for m in msgs if m.get("type") == "rate_limit_event"]
-    if not events:
-        return None
-    e = events[-1]
-    info = e.get("rate_limit_info")
-    windows = next((c["unifiedWindows"] for c in (e, info) if isinstance(c, dict) and isinstance(c.get("unifiedWindows"), dict)), None)
-    if windows is None:
-        return None
-    taken = e.get("timestamp")
-    if isinstance(taken, int | float):
-        taken = dt.datetime.fromtimestamp(taken / 1000 if taken > 1e11 else taken, dt.UTC).isoformat()
-    return {"windows": windows, "taken_at": taken or dt.datetime.now(dt.UTC).isoformat()}
 
 
 # ---------------------------------------------------------------- this machine's sessions
