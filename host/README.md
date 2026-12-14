@@ -46,3 +46,9 @@ systemctl --user enable --now factory-dashboard-collect-item.path
 - HTTPS certificates put the machine and tailnet names in the public Certificate Transparency log.
 - Funnel is in beta, and GitHub never redelivers a failed delivery on its own. A lost Ping costs at most the 60 s `collect` timer, which stays as the safety net.
 - Any new public endpoint on bosgame needs a new ADR.
+
+## factory-autodeploy: only the Owner's merged PRs deploy
+
+Before it deploys, `factory-autodeploy` lists the first-parent commits between the last deployed sha and the new head, for the app's repo and each `deploy_also` repo. Each must be the merge commit of a PR whose `merged_by` is `owner` from `~/.config/factory-relay/app.json` (squash and rebase merges count). Otherwise it deploys nothing, marks the target failed so it isn't retried, writes an `unreviewed` line to `deploys.jsonl` and sends one urgent ntfy naming the repo and short shas. A PR lookup error waits for the next run; with no `owner` it deploys nothing. `--dry-run` prints the verdict per repo and writes nothing.
+
+The deploy command gets `FACTORY_DEPLOY_SHAS="<owner/repo>=<sha> ..."` and should deploy exactly those. `deploy-factory-dashboard` does; `deploy-pursegraph` and `deploy-listing-watch` still fast-forward to the branch head until the Owner updates them. `scripts/test-autodeploy` covers it with stubbed GitHub and ntfy.
