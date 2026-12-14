@@ -10,14 +10,11 @@
       {% for e in item.field.errors %}<span class="cfg-err" role="alert">{{ e }}</span>{% endfor %}
     </div>{% endfor %}
   </fieldset>{% endfor %}
-  <p class="cfg-actions"><button type="submit">Save</button> <button type="submit" name="reset" value="1" formnovalidate>Reset to defaults</button></p>
-</form>
-<form class="cfg" method="post" action="/config/model">
   <fieldset><legend>Runs</legend>{% if runs.disabled %}
     <div class="cfg-row"><label for="model">Model</label>
       <select id="model" name="model" disabled><option>Account default</option></select>
       <span class="cfg-note" role="status">{{ runs.disabled }}</span></div>
-    <p class="cfg-actions"><button type="submit" disabled>Save</button></p>{% else %}
+{% else %}
     <div class="cfg-row{% if runs.reading.error %} bad{% endif %}"><label for="model">Model</label>
       <select id="model" name="model">{% if runs.reading.value == "mixed" %}<option value="" disabled selected>Mixed</option>{% endif %}{% for value, label in runs.choices %}
         <option value="{{ value }}"{% if value == runs.reading.value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
@@ -26,15 +23,14 @@
       {% if runs.reading.differing %}<span class="cfg-note">Mixed. These repos differ: {{ runs.reading.differing|join:", " }}.</span>{% endif %}
     </div>
     {% if runs.results %}<ul class="cfg-results" role="status">{% for repo, result in runs.results.items %}<li class="{% if result == "ok" %}cfg-ok{% else %}cfg-err{% endif %}">{% if repo %}{{ repo }}: {% endif %}{% if result == "ok" %}saved{% else %}failed, {{ result }}{% endif %}</li>{% endfor %}</ul>{% endif %}
-    <p class="cfg-actions"><button type="submit">Save</button></p>{% endif %}
+{% endif %}
   </fieldset>
-</form>
-<form class="cfg" method="post" action="/worktrees"><input type="hidden" name="next" value="/config">
   <fieldset><legend>This browser</legend>
     <div class="cfg-row">
-      <span>Open Agent PRs in a VS Code worktree</span>
-      {% if worktrees %}<button type="submit">On</button>{% else %}<input type="hidden" name="on" value="1"><button type="submit">Off</button>{% endif %}
-      <span class="cfg-note">Default Off. Kept in a cookie on this browser only, and saved as soon as you press it. On adds a worktree button to open Agent PRs on Now and Activity; turn it on only on the desktop that handles <code>wt:</code> links.</span>
+      <label for="worktrees">Open Agent PRs in a VS Code worktree</label>
+      <input type="checkbox" id="worktrees" name="worktrees" value="1"{% if worktrees %} checked{% endif %}>
+      <span class="cfg-note">Default Off. Kept in a cookie on this browser only, set when you press Save. On adds a worktree button to open Agent PRs on Now and Activity; turn it on only on the desktop that handles <code>wt:</code> links.</span>
     </div>
   </fieldset>
+  <p class="cfg-actions"><button type="submit">Save</button> <button type="submit" name="reset" value="1" formnovalidate>Reset to defaults</button></p>
 </form>{% endblock %}

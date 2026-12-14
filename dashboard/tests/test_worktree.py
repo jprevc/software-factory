@@ -71,6 +71,6 @@ def test_the_config_switch_sets_and_clears_the_cookie() -> None:
     off = client.post("/worktrees", {"next": "//evil.example"}, HTTP_HOST=HOST)
     assert off["Location"] == "/" and off.cookies["worktrees"]["max-age"] == 0
     off_page, on_page = get("/config", cookie=False), get("/config", cookie=True)
-    assert 'name="on" value="1"><button type="submit">Off</button>' in off_page
-    assert '<button type="submit">On</button>' in on_page and 'name="on"' not in on_page.split('action="/worktrees"', 1)[1]
+    assert 'name="worktrees" value="1">' in off_page and 'name="worktrees" value="1" checked>' in on_page
+    assert 'action="/worktrees"' not in off_page
     assert 'action="/worktrees"' not in get("/", cookie=True)
