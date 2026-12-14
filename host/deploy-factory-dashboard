@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy-factory-dashboard: update the Django dashboard on bosgame.
-# Installed by hand into ~/.local/bin and never run from the checkout, so a deploy can't replace the
-# script that is running. Autodeploy runs it through an apps.json entry; it is also the manual path.
+# Installed into ~/.local/bin by deploy-factory-host and never run from the checkout, so a deploy can't
+# replace the script that is running. Autodeploy runs it through an apps.json entry; it is also the manual path.
 #
 #   deploy-factory-dashboard
 #
