@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# deploy-factory-host: install the factory's own host scripts and systemd units on bosgame from main.
+# Autodeploy runs it through the factory-host entry in apps.json after each green merge; it is also the
+# manual path, and the bootstrap (copy it into ~/.local/bin once, by hand).
+#
+#   deploy-factory-host [--dry-run]
+#
+# Installs from origin/<branch> of the checkout without moving its HEAD: deploy-factory-dashboard owns
+# that, and diffs from HEAD to decide whether to restart the dashboard.
+#   - every executable in host/ except SKIP, into ~/.local/bin (this script included);
+#   - every unit in host/systemd/, into ~/.config/systemd/user, then daemon-reload if any changed.
+# Only files whose content differs are written, each by rename, so a script that is running (this one,
+# or factory-autodeploy, which runs it) keeps reading its old copy. It never enables, starts, stops or
+# removes anything: a new unit is reported, to enable by hand.
+set -euo pipefail
+
+CHECKOUT=${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}
+BRANCH=${FACTORY_BRANCH:-main}
+BIN=${FACTORY_BIN:-$HOME/.local/bin}
+UNITS=${FACTORY_UNITS:-$HOME/.config/systemd/user}
+# Not a host program: factory-audit-check runs in CI.
+SKIP=" factory-audit-check "
+DRY=${1:-}
+
+git -C "$CHECKOUT" fetch -q origin "$BRANCH"
+rev=$(git -C "$CHECKOUT" rev-parse "origin/$BRANCH")
+mkdir -p "$BIN" "$UNITS"
+
+changed=() new_units=() units_changed=false
+
+# put <path at rev> <destination> <mode>: install it if it differs; fails (1) when it is already there.
+put() {
+  local tmp
+  tmp=$(mktemp "$2.XXXXXX")   # beside the destination, so the rename is atomic
+  if ! git -C "$CHECKOUT" show "$rev:$1" >"$tmp"; then rm -f "$tmp"; exit 1; fi
+  if cmp -s "$tmp" "$2"; then rm -f "$tmp"; return 1; fi
+  if [[ $DRY == --dry-run ]]; then rm -f "$tmp"; return 0; fi
+  chmod "$3" "$tmp"
+  mv -f "$tmp" "$2"
+}
+
+while read -r mode _ _ path; do
+  name=${path#host/}
+  [[ $mode == 100755 && $SKIP != *" $name "* ]] || continue
+  if put "$path" "$BIN/$name" 755; then changed+=("$name"); fi
+done < <(git -C "$CHECKOUT" ls-tree "$rev" host/)
+
+while read -r _ _ _ path; do
+  name=${path#host/systemd/}
+  [[ -e $UNITS/$name ]] || new_units+=("$name")
+  if put "$path" "$UNITS/$name" 644; then changed+=("$name"); units_changed=true; fi
+done < <(git -C "$CHECKOUT" ls-tree "$rev" host/systemd/)
+
+if $units_changed && [[ $DRY != --dry-run ]]; then
+  systemctl --user daemon-reload
+fi
+
+verb=$([[ $DRY == --dry-run ]] && echo "would install" || echo "installed")
+if ((${#changed[@]})); then
+  echo "deploy-factory-host: $verb ${changed[*]} from ${rev:0:7}"
+else
+  echo "deploy-factory-host: host files already match ${rev:0:7}"
+fi
+if ((${#new_units[@]})); then
+  echo "deploy-factory-host: new units, not enabled: ${new_units[*]}"
+fi
