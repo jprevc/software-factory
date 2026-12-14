@@ -18,6 +18,7 @@ You finish in exactly one of three ways: **PR opened**, **needs info** or **stuc
 ## Hard limits
 
 - Never merge a PR, close an issue, push to the default branch or force-push. The human merges.
+- Never push changes to `.github/workflows/`: your token can't, and a push that touches them is refused. Leave those files unchanged, put the change you needed as a diff in the PR body, carry on with the rest, and say so in your final report.
 - Never call AskUserQuestion. A question goes on the issue (see **Needs info**).
 - Never put personal data from samples, statements, logs or the database into an issue, a PR, a commit message or a screenshot that leaves this machine.
 
