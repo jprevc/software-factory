@@ -151,7 +151,6 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .w-better{color:var(--good)}.w-worse{color:var(--bad)}
 .wk-bars{width:100px;height:24px;display:block}
 .wk-bars rect{fill:var(--track)}.wk-bars rect.on{fill:var(--ink)}
-.foot{padding:24px var(--gutter);color:var(--muted);font-size:13px}.foot button{all:unset;cursor:pointer;text-decoration:underline dotted}
 .wt{display:inline-flex;align-items:center;margin-left:10px;color:var(--muted)}.wt svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5}.wt .busy-t{display:none;margin-left:4px;font-size:12px}.wt.busy svg{display:none}.wt.busy .busy-t{display:inline}
 
 /* Now: the Kanban, a row per app across four Columns of Cards. */
@@ -206,5 +205,5 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .cfg-row.bad input,.cfg-row.bad select{border-color:var(--bad)}
 .cfg-note{grid-column:1;color:var(--muted);font-size:13px}.cfg-err{grid-column:1/-1;color:var(--bad);font-size:13px}.cfg-err::before{content:"✕ "}
 .cfg-ok{color:var(--good)}.cfg-ok::before{content:"✓ "}
-.cfg-actions button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--rule);padding:6px 14px;cursor:pointer}
+.cfg-actions button,.cfg-row button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--rule);padding:6px 14px;cursor:pointer}
 @media(max-width:600px){.cfg-row{grid-template-columns:1fr}}

@@ -66,4 +66,4 @@ The factory installs nothing here; the Owner does, during the cutover.
 
 ## Opening an Agent PR in a VS Code worktree
 
-Each browser opts in with the footer switch ("This browser opens worktrees"), which sets a long-lived cookie. With it, open Agent PRs get an icon button on Now's Cards and on their Activity thread header, linking to `wt:<encoded PR URL>`. Without it, nothing shows. The desktop must handle the `wt:` scheme: the setup line is in the Owner's `~/git/home/docs/workstation.md`, in another repo.
+Each browser opts in on the Config tab, under "This browser", which sets a long-lived cookie. With it, open Agent PRs get an icon button on Now's Cards and on their Activity thread header, linking to `wt:<encoded PR URL>`. Without it, nothing shows. The desktop must handle the `wt:` scheme: the setup line is in the Owner's `~/git/home/docs/workstation.md`, in another repo.
