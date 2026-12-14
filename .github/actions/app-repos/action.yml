@@ -1,5 +1,6 @@
 # The App repos a Sweep visits: where the Factory app is installed and factory.yml or self.yml calls this repo's router,
 # minus `skip` in config/sweep.json. That leaves the private Board out. Shared by sweep.yml and security-sweep.yml.
+# With public-only, private repos are left out too: sweep.yml runs in public Actions, the security Sweep in the Board's.
 name: app repos
 description: List the App repos as a JSON array in `repos`.
 inputs:
@@ -9,6 +10,9 @@ inputs:
   only:
     description: Keep only this owner/name. Empty keeps every App repo.
     default: ""
+  public-only:
+    description: "`true` leaves private repos out, for a Sweep whose logs are public."
+    default: "false"
 outputs:
   repos:
     description: JSON array of owner/name, sorted.
@@ -21,21 +25,5 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
         ONLY: ${{ inputs.only }}
-      run: |
-        skip=$(jq -c '.skip // []' "$GITHUB_ACTION_PATH/../../../config/sweep.json")
-        repos=()
-        for r in $(gh api --paginate /installation/repositories --jq '.repositories[] | select(.archived | not) | .full_name' | sort); do
-          if jq -e --arg r "$r" 'index($r)' <<<"$skip" >/dev/null; then
-            echo "$r: in skip, not swept"; continue
-          fi
-          if [[ -n $ONLY && $r != "$ONLY" ]]; then continue; fi
-          calls=false
-          for f in factory.yml self.yml; do
-            if gh api "repos/$r/contents/.github/workflows/$f" --jq .content 2>/dev/null | base64 -d 2>/dev/null \
-                 | grep -q 'jprevc/software-factory/.github/workflows/factory.yml'; then calls=true; break; fi
-          done
-          if [[ $calls == true ]]; then repos+=("$r"); else echo "$r: no factory caller, not an App repo"; fi
-        done
-        json=$(printf '%s\n' "${repos[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')
-        echo "App repos: $json"
-        echo "repos=$json" >> "$GITHUB_OUTPUT"
+        PUBLIC_ONLY: ${{ inputs.public-only }}
+      run: '"$GITHUB_ACTION_PATH/list"'

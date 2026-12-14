@@ -468,6 +468,28 @@ echo "== usage-gate: over, under and missing readings with a stubbed claude"
   r=$(gate "$tmp/junk");  [[ $r == "go=true | "*"::warning::"* ]] || { echo "junk: $r"; exit 1; }
 )
 
+echo "== app-repos: public-only leaves private repos out, and never names them, with a stubbed gh"
+(
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  mkdir "$tmp/bin"
+  cat > "$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do case $a in
+  /installation/repositories) printf '%s\n' "o/pub-b false" "o/secret true" "o/pub-a false" "o/plain false"; exit ;;
+  repos/o/plain/*) exit 1 ;;
+  repos/*/contents/.github/workflows/factory.yml) echo 'uses: jprevc/software-factory/.github/workflows/factory.yml@main' | base64; exit ;;
+  repos/*) exit 1 ;;
+esac; done
+EOF
+  chmod +x "$tmp/bin/gh"
+  list() { # <public-only> <only> → "<repos= line> | <log>"
+    out=$(PUBLIC_ONLY=$1 ONLY=$2 PATH=$tmp/bin:$PATH GITHUB_OUTPUT=$tmp/o .github/actions/app-repos/list 2>&1); echo "$(tail -1 "$tmp/o") | $out"; : >"$tmp/o"
+  }
+  r=$(list true "");  [[ $r == 'repos=["o/pub-a","o/pub-b"] | '* && $r != *secret* ]] || { echo "public-only: $r"; exit 1; }
+  r=$(list false ""); [[ $r == 'repos=["o/pub-a","o/pub-b","o/secret"] | '* ]] || { echo "all: $r"; exit 1; }
+  r=$(list true o/secret); [[ $r == 'repos=[] | '* && $r != *secret* ]] || { echo "only a private repo: $r"; exit 1; }
+)
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint
