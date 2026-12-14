@@ -13,7 +13,7 @@ from typing import Any
 
 from django.db import transaction
 
-from .collect import RunData, _run_fields, comment_line, parse_job, ts
+from .collect import SWEEP_KINDS, RunData, _run_fields, comment_line, parse_job, ts
 from .github import Client, GitHubError
 from .models import Deploy, Event, HostState, Report, Run, WorkItem
 
@@ -224,13 +224,15 @@ def import_metrics(directory: Path) -> int:
     added = 0
     for f in sorted(directory.glob("*.json")):
         m = _json(f)
-        if not isinstance(m, dict) or "error" in m or not {"repo", "issue", "run", "kind"} <= m.keys():
+        if not isinstance(m, dict) or "error" in m or not {"repo", "run", "kind"} <= m.keys():
             continue
         try:
             # The factory writes the run as its URL (…/actions/runs/<id>); a bare id works too.
             run_id = int(str(m["run"]).rstrip("/").rsplit("/", 1)[-1])
-            repo, number, kind = str(m["repo"]), int(m["issue"]), str(m["kind"])
-        except (TypeError, ValueError):
+            repo, kind = str(m["repo"]), str(m["kind"])
+            # A Sweep has no issue: its metrics name the swept repo, and its job does too.
+            number: int | str = repo if kind in SWEEP_KINDS else int(m["issue"])
+        except (KeyError, TypeError, ValueError):
             continue
         if any(parse_job(r.job) == (kind, number) for r in Run.objects.filter(repo=repo, run_id=run_id, kind=kind)):
             continue  # GitHub still has it, and the collection stored it
@@ -240,7 +242,7 @@ def import_metrics(directory: Path) -> int:
         f2 = _run_fields(row, None)
         if f2.get("duration_s") is not None:
             f2["started_at"] = finished - timedelta(seconds=f2["duration_s"])
-        item = WorkItem.objects.filter(repo=repo, number=number).first()
+        item = WorkItem.objects.filter(repo=repo, number=number).first() if isinstance(number, int) else None
         Run.objects.create(repo=repo, run_id=run_id, job=row.job, kind=kind, work_item=item, **f2)
         added += 1
     return added

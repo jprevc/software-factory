@@ -11,6 +11,7 @@ register = template.Library()
 
 KIND_LABELS = {
     "issue": "Issue",
+    "sweep": "Sweep",
     "pr": "PR",
     "incident": "Incident",
     "report": "Report",
