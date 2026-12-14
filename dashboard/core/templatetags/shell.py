@@ -50,6 +50,17 @@ def stamp_poll(url: str, stamp: int, seconds: int = 1) -> str:
 
 
 @register.filter
+def fold(i: int, shown: int) -> bool:
+    """Whether the card at index i is past the fold of a cell that shows `shown` cards."""
+    return i >= shown
+
+
+@register.filter
+def sub(a: int, b: int) -> int:
+    return a - b
+
+
+@register.filter
 def nth(items: list[Any], i: int) -> Any:
     return items[i]
 

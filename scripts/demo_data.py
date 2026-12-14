@@ -38,6 +38,11 @@ fresh = WorkItem.objects.create(kind="issue", repo="demo/blog", number=20, title
 WorkItem.objects.create(kind="agent_pr", repo="demo/blog", number=21, title="Demo fresh PR", url="https://example.invalid/demo/blog/21",
                         state="open", origin_repo=fresh.repo, origin_number=fresh.number, ci_state="pending", created_at=now - timedelta(minutes=3))
 
+# An app whose Shipped cell overflows: nine PRs merged in the last day, so the cell folds behind "Show 3 more".
+for i in range(1, 10):
+    WorkItem.objects.create(kind="agent_pr", repo="demo/busy", number=i, title=f"Demo shipped change {i}", url=f"https://example.invalid/demo/busy/{i}",
+                            state="merged", created_at=now - timedelta(hours=i + 2), updated_at=now - timedelta(hours=i), closed_at=now - timedelta(hours=i))
+
 for run_id in range(1, 160):
     started = now - timedelta(days=rng.random() * 85, hours=rng.random() * 24)
     kind = rng.choice(KINDS)
