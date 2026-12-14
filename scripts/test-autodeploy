@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Tests host/factory-autodeploy's owner-merged check and host/deploy-factory-dashboard's sha pin, with
+# throwaway git repos, a stubbed curl (GitHub's API) and a stubbed ntfy, all under a temp HOME.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+bad=0
+expect() { if ! eval "$1"; then echo "autodeploy: $2"; bad=1; fi; }
+g() { git -c user.name=t -c user.email=t@t "$@"; }
+
+# setup <name>: HOME with a main repo and a plugin repo (deploy_also), each at one deployed commit.
+setup() {
+  H=$T/$1; FIX=$H/fix; mkdir -p "$H/bin" "$H/.local/bin" "$H/.config/factory-relay" "$FIX"
+  for r in app plug; do
+    g init -q -b main "$H/work-$r"; g -C "$H/work-$r" commit -q --allow-empty -m base
+    git clone -q --bare "$H/work-$r" "$H/origin-$r.git"; git clone -q "$H/origin-$r.git" "$H/co-$r"
+    g -C "$H/work-$r" remote add origin "$H/origin-$r.git"
+  done
+  printf '#!/bin/sh\necho tok\n' >"$H/.local/bin/factory-github-token"
+  printf '#!/bin/sh\necho "$3 $1" >>"%s/ntfy.log"\n' "$H" >"$H/.local/bin/notify-ntfy.sh"
+  printf '#!/bin/sh\necho "$FACTORY_DEPLOY_SHAS" >>"%s/deploy.log"\n' "$H" >"$H/deploy"
+  # curl stub: the URL is the last argument. fix/pulls-<sha> and fix/pr-<n> are the API's answers;
+  # fix/fail-<sha> makes the lookup fail.
+  cat >"$H/bin/curl" <<STUB
+#!/bin/bash
+url=\${@: -1}
+case \$url in
+  */check-runs*) echo '{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}' ;;
+  */commits/*/pulls*) s=\${url#*/commits/}; s=\${s%%/*}
+    [[ -e $FIX/fail-\$s ]] && exit 22
+    cat $FIX/pulls-\$s 2>/dev/null || echo '[]' ;;
+  */pulls/*) cat $FIX/pr-\${url##*/} ;;
+esac
+STUB
+  chmod +x "$H"/bin/curl "$H"/.local/bin/* "$H/deploy"
+  echo '{"owner":"boss"}' >"$H/.config/factory-relay/app.json"
+  jq -n --arg d "$H/deploy" --arg a "$H/co-app" --arg p "$H/co-plug" \
+    '{apps:[{name:"x", repo:"o/app", checkout:$a, branch:"main", deploy:$d,
+             deploy_also:[{repo:"o/plug", checkout:$p, branch:"main"}]}]}' >"$H/.config/factory-relay/apps.json"
+}
+# commit <app|plug> <merged_by|-> : a new commit on origin; "-" is a direct push (no PR).
+n=0
+commit() {
+  n=$((n + 1)); g -C "$H/work-$1" commit -q --allow-empty -m "c$n"; g -C "$H/work-$1" push -q origin main
+  local sha; sha=$(g -C "$H/work-$1" rev-parse HEAD)
+  if [[ $2 != - ]]; then
+    echo "[{\"number\":$n,\"merge_commit_sha\":\"$sha\"}]" >"$FIX/pulls-$sha"
+    echo "{\"number\":$n,\"merged_by\":{\"login\":\"$2\"}}" >"$FIX/pr-$n"
+  fi
+  LAST=$sha
+}
+run() { HOME=$H PATH=$H/bin:$PATH "$ROOT/host/factory-autodeploy" "$@" 2>&1; }
+history_results() { jq -r .result "$H/.local/state/factory-relay/deploys.jsonl" 2>/dev/null | tr '\n' ' '; }
+state() { jq -r ".$1 // \"\"" "$H/.local/state/factory-relay/deploy-x.json"; }
+
+echo "-- owner-merged head deploys, with the vetted shas"
+setup ok; commit app boss; a=$LAST; run >/dev/null
+expect '[[ $(state deployed) == $a-* ]]' "owner-merged commit not deployed"
+expect 'grep -q "o/app=$a o/plug=" "$H/deploy.log"' "FACTORY_DEPLOY_SHAS missing: $(cat "$H/deploy.log" 2>/dev/null)"
+expect '[[ $(history_results) == "deployed " ]]' "history: $(history_results)"
+
+echo "-- a direct push in the range is refused once"
+setup direct; commit app boss; commit app -; commit app boss; out=$(run)
+expect '[[ ! -e $H/deploy.log ]]' "deployed a direct push"
+expect '[[ -n $(state failed) ]]' "not recorded as failed"
+expect '[[ $(history_results) == "unreviewed " ]]' "history: $(history_results)"
+expect '[[ $(wc -l <"$H/ntfy.log") == 1 && $(cat "$H/ntfy.log") == urgent* ]]' "ntfy: $(cat "$H/ntfy.log")"
+expect 'grep -q "o/app" <<<"$out"' "verdict does not name the repo"
+run >/dev/null
+expect '[[ $(wc -l <"$H/ntfy.log") == 1 ]]' "retried, second ntfy"
+
+echo "-- merged by someone else"
+setup other; commit app mallory; run >/dev/null
+expect '[[ ! -e $H/deploy.log && $(history_results) == "unreviewed " ]]' "foreign merge deployed or not logged"
+
+echo "-- the plugin repo is checked too"
+setup plug; commit app boss; commit plug -; run >/dev/null
+expect '[[ ! -e $H/deploy.log && $(history_results) == "unreviewed " ]]' "plugin direct push deployed"
+
+echo "-- a lookup error is not a verdict"
+setup err; commit app boss; touch "$FIX/fail-$LAST"; run >/dev/null
+expect '[[ ! -e $H/deploy.log && -z $(state failed) && ! -e $H/ntfy.log ]]' "lookup error marked failed or notified"
+rm "$FIX/fail-$LAST"; run >/dev/null
+expect '[[ -e $H/deploy.log ]]' "not deployed on the next run"
+
+echo "-- no owner configured: nothing deploys"
+setup noowner; commit app boss; echo '{}' >"$H/.config/factory-relay/app.json"; run >/dev/null
+expect '[[ ! -e $H/deploy.log && -z $(state failed) ]]' "deployed or failed with no owner"
+
+echo "-- dry run prints the verdict and writes nothing"
+setup dry; commit app -; out=$(run --dry-run)
+expect 'grep -q "not owner-merged" <<<"$out"' "no verdict printed: $out"
+expect '[[ ! -e $H/ntfy.log && ! -e $H/.local/state/factory-relay/deploys.jsonl && -z $(state failed) ]]' "dry run wrote something"
+
+echo "-- deploy-factory-dashboard goes to the pinned sha"
+setup pin; commit app boss; pinned=$LAST; commit app boss
+# The script names its repo from the origin URL's last two path parts.
+mkdir -p "$H/o"; git clone -q --bare "$H/origin-app.git" "$H/o/app.git"; git -C "$H/co-app" remote set-url origin "$H/o/app.git"
+# Only the checkout step is under test: stop before anything touches the dashboard.
+sed -n '/^CHECKOUT=/p;/^BRANCH=/p;/^git -C "\$CHECKOUT" fetch/,/^new=/p' "$ROOT/host/deploy-factory-dashboard" >"$H/pin.sh"
+FACTORY_CHECKOUT=$H/co-app FACTORY_DEPLOY_SHAS="o/plug=zzz o/app=$pinned" bash "$H/pin.sh"
+expect '[[ $(g -C "$H/co-app" rev-parse HEAD) == $pinned ]]' "did not stop at the pinned sha"
+FACTORY_CHECKOUT=$H/co-app bash "$H/pin.sh"
+expect '[[ $(g -C "$H/co-app" rev-parse HEAD) == $LAST ]]' "without the variable it did not fast-forward"
+
+exit $bad

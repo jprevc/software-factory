@@ -28,6 +28,9 @@ for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); d
   bash -n "$f"
 done
 
+echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
+scripts/test-autodeploy
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do
