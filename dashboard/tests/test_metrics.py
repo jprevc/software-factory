@@ -7,8 +7,8 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
+from core.charts import make_bins
 from core.models import Collection, Deploy, Run, WorkItem
-from core.numbers import make_window
 
 pytestmark = pytest.mark.django_db
 HOST = "bosgame:8600"
@@ -42,10 +42,9 @@ def test_the_headlines_say_the_counts() -> None:
 
 
 def test_every_chart_has_a_label_and_one_column_per_bin() -> None:
+    today90 = timezone.now().date()  # 90 days span 13 or 14 Monday weeks, by weekday
     seed()
-    # 90 days fall in 13 or 14 Monday-aligned weeks, depending on today's weekday.
-    weeks = len(make_window("90d", timezone.now().date(), None).bins)
-    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", weeks)):
+    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", len(make_bins(today90 - timedelta(days=89), today90)[1]))):
         body = get(query)
         found = charts(body)
         assert len(found) == 6
