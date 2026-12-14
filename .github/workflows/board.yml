@@ -107,7 +107,7 @@ jobs:
           [[ $GITHUB_EVENT_NAME == issues ]] && mode triage
           true
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         id: app
         if: steps.resolve.outputs.mode == '' && env.HAS_APP == 'true'
         with:
@@ -165,7 +165,7 @@ jobs:
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is triaging this: $RUN_URL"
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         id: app
         if: env.HAS_APP == 'true'
         with:
@@ -258,7 +258,7 @@ jobs:
             gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is implementing this with your answers: $RUN_URL"
           fi
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         id: app
         if: env.HAS_APP == 'true'
         with:
@@ -352,7 +352,7 @@ jobs:
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is auditing this report: $RUN_URL"
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         id: app
         if: env.HAS_APP == 'true'
         with:
@@ -459,7 +459,7 @@ jobs:
           echo "names=$(jq -r 'map(split("/")[1]) | join(",")' <<<"$repos")" >> "$GITHUB_OUTPUT"
           echo "repos: $repos"
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         id: app
         if: env.HAS_APP == 'true'
         with:
