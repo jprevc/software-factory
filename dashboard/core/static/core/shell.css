@@ -30,6 +30,7 @@ main{padding:0 var(--gutter)}
 .kind-incident{--kind-bg:var(--kind-incident-bg);--kind-fg:var(--kind-incident-fg)}
 .kind-report{--kind-bg:var(--kind-report-bg);--kind-fg:var(--kind-report-fg)}
 .kind-retro{--kind-bg:var(--kind-retro-bg);--kind-fg:var(--kind-retro-fg)}
+.kind-pitch{--kind-bg:var(--kind-pitch-bg);--kind-fg:var(--kind-pitch-fg)}
 .kind-host{--kind-bg:var(--kind-host-bg);--kind-fg:var(--kind-host-fg)}
 
 .run-triage{color:var(--run-triage)}.run-implement{color:var(--run-implement)}
@@ -38,7 +39,7 @@ main{padding:0 var(--gutter)}
 
 /* Activity: Journeys. A step's square is its kind's colour; a Run step is neutral --muted, because red means failure only. */
 .s-issue{--c:var(--kind-issue-bg)}.s-pr{--c:var(--kind-pr-bg)}.s-incident{--c:var(--kind-incident-bg)}
-.s-report{--c:var(--kind-report-bg)}.s-retro{--c:var(--kind-retro-bg)}.s-host{--c:var(--ink)}.s-run{--c:var(--muted)}
+.s-report{--c:var(--kind-report-bg)}.s-retro{--c:var(--kind-retro-bg)}.s-pitch{--c:var(--kind-pitch-bg)}.s-host{--c:var(--ink)}.s-run{--c:var(--muted)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .fbar{display:flex;flex-direction:column;gap:8px;margin:0 calc(var(--gutter) * -1);padding:10px var(--gutter);border-bottom:1px solid var(--rule);background:var(--panel)}
 .frow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
