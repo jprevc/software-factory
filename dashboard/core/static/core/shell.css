@@ -28,6 +28,8 @@ main{padding:0 var(--gutter)}
 .kind-issue{--kind-bg:var(--kind-issue-bg);--kind-fg:var(--kind-issue-fg)}
 .kind-pr{--kind-bg:var(--kind-pr-bg);--kind-fg:var(--kind-pr-fg)}
 .kind-incident{--kind-bg:var(--kind-incident-bg);--kind-fg:var(--kind-incident-fg)}
+.kind-security{--kind-bg:var(--kind-security-bg);--kind-fg:var(--kind-security-fg)}
+.sev{display:inline-block;margin-left:4px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--kind-security-bg);color:var(--kind-security-bg)}
 .kind-report{--kind-bg:var(--kind-report-bg);--kind-fg:var(--kind-report-fg)}
 .kind-retro{--kind-bg:var(--kind-retro-bg);--kind-fg:var(--kind-retro-fg)}
 .kind-host{--kind-bg:var(--kind-host-bg);--kind-fg:var(--kind-host-fg)}

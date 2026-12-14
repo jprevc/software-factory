@@ -12,7 +12,7 @@ from .local import autodeploy_apps, deployed_at
 from .models import Event, Run, WorkItem
 
 STAGES = ("triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
-ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT)
+ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.SECURITY, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT)
 # The Kanban's four Columns, each folding in the pipeline stages it names.
 COLUMNS = (
     ("Not started", ("triage", "queued")),
@@ -55,6 +55,13 @@ class Row:
         return "pr" if self.pr else self.origin.kind
 
     @property
+    def severity(self) -> str:
+        """A Security finding's level, from its `severity:<level>` label; empty for any other Card."""
+        if self.origin.kind != WorkItem.Kind.SECURITY:
+            return ""
+        return next((lb.split(":", 1)[1] for lb in self.origin.labels if lb.startswith("severity:")), "")
+
+    @property
     def other(self) -> bool:
         """An Other PR: the PR is its own Card, with no origin behind it."""
         return self.origin.kind == WorkItem.Kind.OTHER_PR
@@ -87,6 +94,20 @@ def app_of(repo: str, cfg: dict[str, Any]) -> str:
         if repo == app["repo"] or repo in app.get("repos", []):
             return str(app["name"])
     return short(repo)
+
+
+def attributed_app(origin: WorkItem, cfg: dict[str, Any]) -> str | None:
+    """The app a Security finding names with its `app:<repo>` label (an app's name or repo, owner or not), else None."""
+    if origin.kind != WorkItem.Kind.SECURITY:
+        return None
+    for lb in origin.labels:
+        if lb.startswith("app:"):
+            name = lb[4:]
+            for app in cfg.get("apps", []):
+                if name in (app["name"], app["repo"], short(app["repo"])) or name in app.get("repos", []):
+                    return str(app["name"])
+            return short(name)
+    return None
 
 
 def app_order(cfg: dict[str, Any]) -> list[str]:
@@ -168,6 +189,10 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
         elif triage is not None:
             row.stage, row.since, row.running = "triage", triage.started_at, True
             row.job = f"triage run{_minutes(triage.started_at, now)}"
+        elif origin.kind == WorkItem.Kind.SECURITY:
+            # A Security finding waits on the Owner until closed; with an Agent PR it moves on like an Incident.
+            row.stage, row.since, row.job = "triage", origin.created_at, "waiting on you"
+            row.waiting, row.waiting_since = "Needs your decision", origin.created_at
         elif origin.kind in (WorkItem.Kind.INCIDENT, WorkItem.Kind.RETRO) or "agent-working" in labels:
             row.stage = "implementing"
             row.since = _since(events, "agent-working") or origin.created_at
@@ -242,7 +267,7 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
         row = derive(o, pr, [r for i in merged_run_ids for r in runs[i]], [e for i in merged_run_ids for e in events[i]], deployed, now)
         if row is None or (row.leaves is not None and row.leaves <= now):
             continue
-        row.app = app_of((pr or o).repo, cfg)
+        row.app = attributed_app(o, cfg) or app_of((pr or o).repo, cfg)
         rows.append(row)
     order = app_order(cfg)
     rows.sort(key=lambda r: (order.index(r.app) if r.app in order else len(order), r.app, STAGES.index(r.stage), r.since or now))
@@ -283,7 +308,7 @@ def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRo
     ghost_for = timedelta(minutes=settings.ghost_minutes)
 
     def where(r: Row) -> str:
-        return BOARD_ROW if r.app not in names and r.item.repo == cfg.get("board") else r.app
+        return BOARD_ROW if r.app == short(r.item.repo) and r.app not in names and r.item.repo == cfg.get("board") else r.app
 
     present = {where(r) for r in rows}
     others = sorted(present - set(names) - {BOARD_ROW})

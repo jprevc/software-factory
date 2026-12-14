@@ -13,6 +13,7 @@ KIND_LABELS = {
     "issue": "Issue",
     "pr": "PR",
     "incident": "Incident",
+    "security": "Security",
     "report": "Report",
     "retro": "Retro",
     "host": "Host",
@@ -23,9 +24,9 @@ VISIBLE = "document.visibilityState === 'visible'"
 
 
 @register.inclusion_tag("core/badge.html")
-def kind_badge(kind: str) -> dict[str, str]:
-    """The pill for a Work item kind (or Host), one template everywhere."""
-    return {"kind": kind, "label": KIND_LABELS[kind]}
+def kind_badge(kind: str, severity: str = "") -> dict[str, str]:
+    """The pill for a Work item kind (or Host), one template everywhere; a Security finding's severity follows it."""
+    return {"kind": kind, "label": KIND_LABELS[kind], "severity": severity}
 
 
 @register.inclusion_tag("core/worktree.html")
