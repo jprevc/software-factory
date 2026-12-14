@@ -1,0 +1,10 @@
+# The adapter for factory-shots (tools/): how to start this app, and which pages to shoot.
+serve  = "scripts/demo-server {port} {db}"
+health = "/healthz"
+host   = "bosgame:8600"  # the dashboard only answers to this host
+[pages]
+now = "/"
+activity = "/activity"
+metrics = "/metrics"
+report = "/report"
+config = "/config"
