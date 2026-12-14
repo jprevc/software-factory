@@ -24,7 +24,7 @@ dash ruff check dashboard
 (cd dashboard && dash python manage.py makemigrations --check --dry-run)
 
 echo "== tools: ruff, mypy and the factory-shots fixture tests (no browser)"
-tool() { uv run --quiet --locked --project tools "$@"; }
+tools=$PWD; tool() { uv run --quiet --locked --project "$tools/tools" "$@"; }
 (cd tools && tool ruff check . && tool mypy . && tool pytest -q)
 
 echo "== bash: scripts parse"

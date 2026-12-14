@@ -83,6 +83,10 @@ class Server:
         except subprocess.TimeoutExpired:
             os.killpg(self.proc.pid, signal.SIGKILL)
             self.proc.wait()
+        for _ in range(50):  # children of the shell may outlive it a moment: wait for the port
+            if not port_taken(self.port):
+                break
+            time.sleep(0.1)
 
 
 def compare(n: str, out: Path, page_names: list[str], state: str | None = None, shooter: Shooter | None = None,
