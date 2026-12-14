@@ -1,0 +1,5 @@
+{
+    // The only Python environment is the dashboard's (the root pyproject.toml holds lint settings, not a project).
+    // Without this, a new worktree gets an empty root .venv as its interpreter.
+    "python.defaultInterpreterPath": "${workspaceFolder}/dashboard/.venv/bin/python"
+}
