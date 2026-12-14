@@ -1,0 +1,15 @@
+# Before an agent step: copy the factory's push script into a read-only dir outside the checkout,
+# so what runs with a token after the agent is not something the agent could have edited.
+# Sets FACTORY_SAFE. board-checkout does the same, plus the audit checker, for the board workflows.
+name: factory safe copy
+description: Copy scripts/board-push to $RUNNER_TEMP/factory-safe and export FACTORY_SAFE.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        safe=$RUNNER_TEMP/factory-safe
+        mkdir -p "$safe"
+        cp "$GITHUB_ACTION_PATH/../../../scripts/board-push" "$safe/"
+        chmod -R a-w "$safe"
+        echo "FACTORY_SAFE=$safe" >> "$GITHUB_ENV"

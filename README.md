@@ -56,13 +56,15 @@ Your comment on an issue waiting for you (`needs-info` or `ready-for-human`, not
 
 Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
 
-### The steward: the factory owns its PR until merge
+### The steward: it keeps a PR until merge
 
-`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from an `agent/*` branch (loop 1's and loop 2's alike) when:
+`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from a branch of the repo itself, never a fork's, that is either an Agent PR (`agent/*`, loop 1's and loop 2's alike) or your own PR, such as one a local session opened (ADR 0015). Bots' PRs, such as Dependabot's, are left alone. It runs when:
 
 - you submit a review or comment on it;
 - the repo's CI fails on its head commit;
 - a push to the default branch leaves it conflicting.
+
+Your draft PRs get rounds only from your own reviews and comments: CI and conflicts leave them to you.
 
 A round handles everything open on the PR: unanswered comments and threads, red CI, a conflict. It pushes a fix (with the Claude app's token, so CI runs again) and replies where each item lives, or answers without a commit. It never merges, approves, rebases or force-pushes.
 
@@ -75,7 +77,7 @@ A round handles everything open on the PR: unanswered comments and threads, red 
 
 Incidents live on a **private board repo** (`jprevc/factory-board`), never on the public app repos. Only the fix (branch, commits, PR) is public.
 
-**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` on bosgame; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`). Their GitHub token comes from `factory-github-token`, which mints one from the same app's key (`app.json` and `app-key.pem` beside `apps.json`):
+**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` on bosgame by `deploy-factory-host`; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`). Their GitHub token comes from `factory-github-token`, which mints one from the same app's key (`app.json` and `app-key.pem` beside `apps.json`):
 - `factory-relay`, every 5 min:
   - **What it files.** An issue on the board, labelled `incident` and `app:<repo>`, for each new unresolved GlitchTip issue at level error or fatal, and for each container that restarted on its own.
   - **What an issue holds.** A scrubbed digest:
@@ -90,7 +92,8 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
   - **Regressions.** Closing a board issue resolves its GlitchTip issue. If the error returns more than 2 h later, it files a regression issue.
   - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
   - **Downtime.** HTTP failures and stopped containers go to ntfy.
-- `factory-autodeploy`, every 5 min. When an app's default branch, or that of a `deploy_also` repo (a plugin the deploy builds in), has moved and every check run on each changed commit is green, it runs the app's deploy script under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
+- `factory-autodeploy`, every 5 min. When an app's default branch, or that of a `deploy_also` repo (a plugin the deploy builds in), has moved and every check run on each changed commit is green, it checks that every first-parent commit since the last deploy is the merge commit of a PR the owner (`owner` in `app.json`) merged. A direct push or someone else's merge is not deployed, not retried, logged as `unreviewed` and sent as an urgent ntfy. Otherwise it runs the app's deploy script, with `FACTORY_DEPLOY_SHAS="<repo>=<sha> ..."` so the script deploys exactly those commits, under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
+- `deploy-factory-host`, run by `factory-autodeploy` through the `factory-host` entry in `apps.json` after each green merge here. It installs every executable in `host/` (except `factory-audit-check`, which runs in CI) and every unit in `host/systemd/` from exactly the commit autodeploy vetted (`FACTORY_DEPLOY_SHAS`; `origin/main` when run by hand), writing only the files that differ, each by rename so a running script keeps its old copy, and runs `daemon-reload` when a unit changed. It never enables, starts or removes anything: it reports a new unit, to enable by hand. A host script that is never copied runs stale: the relay kept failing for a day on a fix that had merged. Bootstrap, once: `install -m 755 host/deploy-factory-host ~/.local/bin/`, add the `factory-host` entry from `host/apps.example.json` to `apps.json`, and run `deploy-factory-host`.
 - `factory-dashboard`: the Django app in `dashboard/` (gunicorn on :8600, LAN/Tailscale only, since it shows private incident titles; see ADR 0013), a collect timer that runs `manage.py collect` every minute, deployed by `factory-autodeploy` through `host/deploy-factory-dashboard`, with `/api/report` for `factory-report`. Install steps: [`dashboard/README.md`](dashboard/README.md#install-on-bosgame).
 - Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
 
@@ -98,7 +101,7 @@ Incidents live on a **private board repo** (`jprevc/factory-board`), never on th
 - `triage` runs `skills/factory-triage`. A reproduced incident gets a red test on `agent/incident-<n>` in the app repo and a ticket comment on the board. Otherwise the incident gets `ready-for-human` and the diagnosis.
 - `implement` runs `skills/factory-implement` on that branch and opens the PR, with `Closes jprevc/factory-board#<n>`.
 
-The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, with a 1-hour token of the factory's own GitHub App (the board's `FACTORY_APP_ID` and `FACTORY_APP_KEY` secrets), minted per job and limited to the incident's repos. The app is installed on all the owner's repos, so a new app repo needs no token change: only an entry in the board's `apps.json` if it has more than one repo. PRs and relay-filed incidents show as `<app>[bot]`. The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
+The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, with a 1-hour token of the factory's own GitHub App (the board's `FACTORY_APP_ID` and `FACTORY_APP_KEY` secrets), minted per job and limited to the incident's repos. The app is installed on all the owner's repos, so a new app repo needs no token change: only an entry in the board's `apps.json` if it has more than one repo. PRs and relay-filed incidents show as `<app>[bot]`. The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token, or any other: `board.yml` and `triage.yml` set `GH_TOKEN` only on the steps that call `gh`, never on the workflow or job. What runs with a token after the agent (`scripts/board-push` and the audit checker) is copied into a read-only dir before the agent starts, and `board-push` fetches the agent's commits by path into a fresh repo and pushes from there, so a hook or config the agent leaves in its clone never runs with the token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
 
 Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
 

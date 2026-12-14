@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Renders `gh issue view --json title,body,author,createdAt,labels,comments` (stdin) as the markdown an agent reads.
+# Only the repo owner's, the factory app's and github-actions' comments (the factory's marker comments) are kept,
+# matched on the author's login alone: a marker string in someone else's body gets nothing through.
+# Each dropped comment becomes one line with no text, author or date (ADR 0005).
+# Usage: render <number> <owner>
+set -euo pipefail
+jq -r --arg n "$1" --arg owner "$2" '
+  [$owner, "\($owner)-factory", "\($owner)-factory[bot]", "app/\($owner)-factory", "github-actions", "github-actions[bot]", "app/github-actions"] as $ok
+  | "# #\($n) \(.title)\nOpened by \(.author.login) on \(.createdAt[:10]). Labels: \([.labels[].name] | join(", "))\n\n\(.body)\n\n## Comments\n"
+    + ([.comments[]
+        | if (.author.login as $a | $ok | index($a))
+          then "\n### \(.author.login), \(.createdAt[:16] | sub("T"; " "))\n\n\(.body)\n"
+          else "\n(a comment by someone else was left out)\n" end] | join(""))'

@@ -251,10 +251,35 @@ def factory_repos(cfg):
     return repos + ([factory] if factory not in repos else [])
 
 
+def trusted_logins(owner):
+    """Whose words may reach the retro agent: the owner, the factory's app and the Claude app."""
+    return {owner.lower(), f"{owner.lower()}-factory[bot]", "claude[bot]"}
+
+
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+STRANGER = "(a comment by someone else)"
+STRANGER_EDITED = "(a comment by someone else, edited after your note)"
+
+
+def thread_entry(t, trusted, note_at):
+    """(login, text) of a thread comment. For someone else's comment, login is None and text is a
+    placeholder line when it can't be quoted: deleted user, or edited after the note (unseen by the owner).
+    A quoted stranger's comment (login given back) has its HTML comments stripped: GitHub hides them."""
+    login = ((t.get("user") or {}).get("login") or "")
+    if login.lower() in trusted:
+        return (login, t["body"])
+    if not login:
+        return (None, STRANGER)
+    if (t.get("updated_at") or t["created_at"]) > note_at:
+        return (None, STRANGER_EDITED)
+    return (login, HTML_COMMENT.sub("", t["body"] or ""))
+
+
 def retro_notes(gh, repo, n, owner):
     """The owner's `factory:` comments on a PR: conversation, review bodies and inline comments."""
     api = f"https://api.github.com/repos/{repo}"
     notes = []
+    trusted = trusted_logins(owner)
     for c in http("GET", f"{api}/issues/{n}/comments?per_page=100", gh.token):
         if c["user"]["login"] == owner and RETRO_PREFIX.match(c["body"] or ""):
             notes.append({"where": "conversation", "url": c["html_url"], "body": c["body"]})
@@ -263,7 +288,7 @@ def retro_notes(gh, repo, n, owner):
             notes.append({"where": "review", "url": r["html_url"], "body": r["body"]})
     inline = http("GET", f"{api}/pulls/{n}/comments?per_page=100", gh.token)
     for c in inline:
-        if c["user"]["login"] == owner and RETRO_PREFIX.match(c["body"] or ""):
+        if (c["user"] or {}).get("login") == owner and RETRO_PREFIX.match(c["body"] or ""):
             line = c.get("line") or c.get("original_line")
             hunk = "\n".join((c.get("diff_hunk") or "").splitlines()[-RETRO_HUNK_LINES:])
             # A note that says "this" means the thread it replies to: give the earlier comments in it.
@@ -272,7 +297,7 @@ def retro_notes(gh, repo, n, owner):
                       and t["created_at"] < c["created_at"] and not RETRO_PREFIX.match(t["body"] or "")]
             notes.append({"where": f"`{c['path']}`" + (f" line {line}" if line else ""),
                           "url": c["html_url"], "body": c["body"], "hunk": hunk,
-                          "thread": [(t["user"]["login"], t["body"]) for t in thread]})
+                          "thread": [thread_entry(t, trusted, c["created_at"]) for t in thread]})
     return notes
 
 
@@ -286,6 +311,9 @@ def retro_body(repo, pr, notes, repos):
         if note.get("hunk"):
             out += ["```diff", note["hunk"], "```", ""]
         for who, text in note.get("thread", []):
+            if who is None:
+                out += [f"Earlier in this thread: {text}", ""]
+                continue
             out += [f"Earlier in this thread, **{who}**:", ""] + ["> " + ln for ln in text.strip().splitlines()[:15]] + [""]
         if note.get("thread"):
             out += ["The note:", ""]

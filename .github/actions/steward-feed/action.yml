@@ -1,0 +1,26 @@
+# Before the steward's agent: writes the PR's comments, reviews and inline threads that the owner and the
+# factory's apps wrote to a temp dir, and nothing from anyone else (ADR 0005). The agent reads these files
+# and never fetches comments itself. Output `dir` is the directory.
+name: steward feed
+description: Write the owner's and the factory's PR comments, reviews and inline threads to files.
+inputs:
+  pr:
+    required: true
+    description: Pull request number.
+outputs:
+  dir:
+    description: Directory holding comments.json, reviews.json and threads.json.
+    value: ${{ steps.feed.outputs.dir }}
+runs:
+  using: composite
+  steps:
+    - id: feed
+      shell: bash
+      env:
+        GH_REPO: ${{ github.repository }}
+        OWNER: ${{ github.repository_owner }}
+        PR: ${{ inputs.pr }}
+      run: |
+        dir=$RUNNER_TEMP/steward-feed
+        "$GITHUB_ACTION_PATH/feed" "$PR" "$dir"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"

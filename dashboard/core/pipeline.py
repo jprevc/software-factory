@@ -19,6 +19,7 @@ COLUMNS = (
     ("On the PR", ("PR open", "CI", "review", "steward")),
     ("Shipped", ("merged", "deployed")),
 )
+SHIPPED = 3  # the index in COLUMNS of Shipped
 BOARD_ROW = "Board"
 # A Card stays in Shipped this long after its end stage.
 SHIPPED_FOR = timedelta(hours=24)
@@ -26,6 +27,8 @@ SHIPPED_FOR = timedelta(hours=24)
 NOT_STARTED_AFTER = timedelta(minutes=30)
 # A Card that moved on leaves a ghost in the Column it left for this long.
 GHOST_FOR = timedelta(minutes=5)
+# A Column's cell shows this many Cards before the rest fold behind a button; Cards that need the Owner never fold.
+FOLD_AFTER = 6
 # The labels that ask the Owner, and what the Waiting column says for each.
 WAITING_LABELS = {
     "needs-info": "Needs your answer",
@@ -240,12 +243,14 @@ class KanbanRow:
     cells: list[list[Row]]  # one list of Cards per Column
     ghosts: list[list[Ghost]]  # one list per Column, below its Cards
     needs_you: int
+    shown: list[int]  # per Column, how many of its Cards show before the fold: FOLD_AFTER, or more if that many need the Owner
 
 
 def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRow]:
     """A row per app in apps.json order, then any other repo, then the Board; an app with no Card gets none.
 
     Within a cell the Cards that need the Owner come first, then the later stage, then the oldest.
+    In Shipped, after those that need the Owner, the Card that reached its end stage last comes first.
     """
     names = app_order(cfg)
 
@@ -261,10 +266,11 @@ def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRo
         cells: list[list[Row]] = [[] for _ in COLUMNS]
         for r in sorted(mine, key=lambda r: (not r.waiting, -STAGES.index(r.stage), r.since or now)):
             cells[column_of(r.stage)].append(r)
+        cells[SHIPPED].sort(key=lambda r: (not r.waiting, -(r.since or now).timestamp()))
         ghosts: list[list[Ghost]] = [[] for _ in COLUMNS]
         for r in mine:
             col = column_of(r.stage)
             if col > 0 and r.entered is not None and timedelta(0) <= now - r.entered < GHOST_FOR:
                 ghosts[col - 1].append(Ghost(r, COLUMNS[col][0], r.entered))
-        out.append(KanbanRow(name, cells, ghosts, sum(1 for r in mine if r.waiting)))
+        out.append(KanbanRow(name, cells, ghosts, sum(1 for r in mine if r.waiting), [max(FOLD_AFTER, sum(1 for r in c if r.waiting)) for c in cells]))
     return out
