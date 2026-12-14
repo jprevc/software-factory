@@ -30,7 +30,7 @@ The Owner does these steps; an agent can't:
 
 ## factory-dashboard-collect-item: the targeted collection
 
-A systemd `.path` unit starts `manage.py collect --pings ~/.local/state/factory-ping/queue` whenever the spool is not empty. It fetches only the Work item or Run each file names, writes it, moves the change stamp, and leaves the 60 s `collect` timer untouched. Below the rate-limit threshold it deletes the files and fetches nothing: the timer covers them. The journal has one line per item: `journalctl --user -u factory-dashboard-collect-item`.
+A systemd `.path` unit starts `manage.py collect --pings ~/.local/state/factory-ping/queue` whenever the spool is not empty. It fetches only the Work item or Run each file names, writes it, moves the change stamp, and leaves the 60 s `collect` timer untouched. Below the rate-limit threshold it deletes the files and fetches nothing: the timer covers them. The journal has one line per item: `journalctl --user -u factory-dashboard-collect-item`. After each run the service waits 3 s, so a burst of Pings is drained in a few runs and never reaches systemd's start limit (5 starts in 10 s), which would fail the `.path` unit until `systemctl --user reset-failed`.
 
 Install it on bosgame (the service has the same working directory and environment as `factory-dashboard-collect.service`):
 
