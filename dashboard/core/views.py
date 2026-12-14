@@ -43,7 +43,7 @@ from .config import SETTINGS, ConfigForm, current
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import Collection, DisplaySettings, Report, WorkItem
-from .pipeline import COLUMNS, kanban, left_today, pipeline
+from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
 
 
 @dataclass(frozen=True)
@@ -108,7 +108,7 @@ def _context(key: str) -> dict[str, Any]:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now))
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now))
     return context
 
 

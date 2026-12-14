@@ -189,14 +189,25 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .spin .trk{stroke:var(--track)}.spin path{stroke:var(--good)}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+.needs{display:none}
 @media (max-width:600px){
+.needs{display:block;margin:0 0 6px}
+.needs .nh{margin:12px 0 8px;font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--you)}
+.needs .nd{background:var(--panel);border:1px solid var(--you);border-radius:4px;padding:10px 12px;margin:0 0 8px}
+.needs .nd p{margin:0}.needs .hd{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.needs .ref{font-weight:600;font-size:14px}
+.needs .app{margin-left:auto;font-size:13px;color:var(--muted)}
+.needs .ti{margin-top:5px;font-size:14px;line-height:1.35;color:var(--muted)}
+.needs .ft{margin-top:7px;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--muted)}.needs .job{color:var(--ink)}
+.needs .go{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;margin-top:10px;border-radius:4px;background:var(--you);color:var(--ground);font-weight:600;text-decoration:none}
+.needs .none{margin:12px 0;color:var(--muted)}
+.grid .card.you{display:none}
+.grid .cell:not(:has(article:not(.you),.ghost)){display:none}
 .tabs{gap:18px;overflow-x:auto;scrollbar-width:none}.tabs a,.tabs .stamp,.mark{flex:0 0 auto;white-space:nowrap}.mark{margin-right:0}
 .grid{display:block;overflow-x:visible}
 .grid .corner,.grid .chd{display:none}
 .grid .rh{padding:14px 0 8px;border-bottom:2px solid var(--track)}
 .grid .rh .youn{margin:0 0 0 10px}
 .grid .cell{border-left:0;padding:8px 0 2px}
-.grid .cell:not(:has(article,.ghost)){display:none}
 .grid .cell::before{content:attr(data-col) " · " attr(data-count);display:block;margin:0 0 8px;font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
 .jr>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
 .jr>summary .tt{flex:1 1 calc(100% - 110px);min-width:0}
