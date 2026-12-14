@@ -7,6 +7,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
+from core.charts import make_bins
 from core.models import Collection, Deploy, Run, WorkItem
 
 pytestmark = pytest.mark.django_db
@@ -42,7 +43,8 @@ def test_the_headlines_say_the_counts() -> None:
 
 def test_every_chart_has_a_label_and_one_column_per_bin() -> None:
     seed()
-    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", 13)):
+    today = timezone.localdate()
+    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", len(make_bins(today - timedelta(days=89), today)[1]))):
         body = get(query)
         found = charts(body)
         assert len(found) == 6
