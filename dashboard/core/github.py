@@ -49,10 +49,17 @@ def mint_token() -> str:
     return subprocess.run([str(script)], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
 
 
+class TokenError(Exception):
+    """The token script failed; its message is the script's own stderr, which says which call and the HTTP status."""
+
+
 def mint_dashboard_token() -> str:
     """The Dashboard app's token, which may only write repository variables: host/factory-dashboard-token."""
     script = Path(__file__).resolve().parents[2] / "host" / "factory-dashboard-token"
-    return subprocess.run([str(script)], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    try:
+        return subprocess.run([str(script)], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    except subprocess.CalledProcessError as e:
+        raise TokenError((e.stderr or "").strip() or f"the script exited with status {e.returncode}") from e
 
 
 @dataclass

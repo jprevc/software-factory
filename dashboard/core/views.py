@@ -38,7 +38,7 @@ from .charts import (
 )
 from .collect import bump_stamp, current_stamp
 from .config import SETTINGS, ConfigForm, current
-from .github import GitHubError
+from .github import GitHubError, TokenError
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import Collection, DisplaySettings, Report, WorkItem
@@ -345,7 +345,7 @@ def _runs_form(results: dict[str, str] | None = None) -> dict[str, Any]:
         return {"disabled": reason}
     try:
         client = model_setting.make_client()
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError, TokenError) as e:
         return {"disabled": f"The Dashboard app's token could not be minted: {e}"}
     return {"reading": model_setting.read(client), "choices": model_setting.CHOICES, "results": results}
 

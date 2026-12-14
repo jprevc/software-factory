@@ -241,7 +241,7 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 }
 .cfg{max-width:720px}.cfg fieldset{border:0;border-top:1px solid var(--rule);margin:0 0 20px;padding:12px 0 0}
 .cfg legend{font-family:"Barlow Condensed",sans-serif;font-weight:600;text-transform:uppercase;letter-spacing:.07em;padding-right:10px;color:var(--muted)}
-.cfg-row{display:grid;grid-template-columns:1fr 110px;gap:2px 16px;align-items:center;padding:8px 0}
+.cfg-row{display:grid;grid-template-columns:1fr minmax(110px,max-content);gap:2px 16px;align-items:center;padding:8px 0}
 .cfg-row input,.cfg-row select{font:inherit;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--panel);border:1px solid var(--rule);padding:4px 8px}
 .cfg-row.bad input,.cfg-row.bad select{border-color:var(--bad)}
 .cfg-note{grid-column:1;color:var(--muted);font-size:13px}.cfg-err{grid-column:1/-1;color:var(--bad);font-size:13px}.cfg-err::before{content:"✕ "}
