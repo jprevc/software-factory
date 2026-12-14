@@ -39,3 +39,10 @@ def test_usage_survives_a_missing_script(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("FACTORY_USAGE_READING", "/nonexistent/usage-reading")
     call_command("usage")
     assert UsageReading.objects.count() == 0
+
+
+def test_the_default_script_is_the_shared_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.management.commands.usage import reading_script
+
+    monkeypatch.delenv("FACTORY_USAGE_READING", raising=False)
+    assert reading_script().is_file()
