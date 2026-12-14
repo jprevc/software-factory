@@ -196,6 +196,16 @@ def test_board_issues_take_their_kind_from_their_label(fake: FakeGitHub) -> None
     assert WorkItem.objects.get(repo=BOARD, number=5).kind == "incident"
 
 
+def test_a_security_label_wins_over_incident_whatever_the_label_order(fake: FakeGitHub) -> None:
+    issue = {**fixture("issues")[0], "number": 5, "labels": [{"name": "incident"}, {"name": "severity:high"}, {"name": "security"}]}
+    fake.route(f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc", [issue])
+    fake.route(f"/repos/{BOARD}/issues?state=all&sort=updated&direction=desc", [issue])
+    fake.route(f"/repos/{BOARD}/issues/5/events", [])
+    fake.route(f"/repos/{BOARD}/issues/5/comments", [])
+    collect(fake)
+    assert WorkItem.objects.get(repo=BOARD, number=5).kind == "security"
+
+
 def test_a_tracked_board_issue_stripped_of_its_labels_still_updates(fake: FakeGitHub) -> None:
     issue = {**fixture("issues")[0], "number": 5, "labels": [{"name": "incident"}, {"name": "ready-for-human"}]}
     fake.route(f"/repos/{BOARD}/issues?state=open&sort=updated&direction=desc", [issue])

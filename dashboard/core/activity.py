@@ -21,12 +21,12 @@ from .local import autodeploy_apps
 from .models import Deploy, Event, Run, WorkItem
 
 WINDOWS = {"1d": ("24 h", 1), "7d": ("7 d", 7), "14d": ("14 d", 14), "30d": ("30 d", 30)}
-KINDS = ("issue", "pr", "incident", "report", "retro", "pitch", "host")
+KINDS = ("issue", "pr", "incident", "security", "report", "retro", "pitch", "host")
 HUMAN_LABELS = frozenset({"needs-info", "needs-grilling", "ready-for-human"})
 GOOD_RESULTS = frozenset({"pr", "fix", "done", "pushed", "ready", "replied", "deployed", "merged"})
 # A Deploy that closes the loop: autodeploy's results, in the words the table shows.
 DEPLOY_WORDS = {"deployed": "Deployed", "failed": "Deploy failed", "ci-red": "Not deployed: CI red"}
-FILED_WORDS = {"issue": "Filed", "incident": "Incident opened", "report": "Report filed", "retro": "Retro opened", "pitch": "Pitched"}
+FILED_WORDS = {"issue": "Filed", "incident": "Incident opened", "security": "Security finding filed", "report": "Report filed", "retro": "Retro opened", "pitch": "Pitched"}
 RUN_WORDS = {"triage": "Triage", "implement": "Implement", "steward": "Steward", "audit": "Audit", "retro": "Retro"}
 # An origin closed this soon after its PR merged was closed by the merge.
 MERGE_CLOSE_SLACK = timedelta(minutes=3)
