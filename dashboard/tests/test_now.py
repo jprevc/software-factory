@@ -276,3 +276,26 @@ def test_a_card_says_what_blocks_it_and_what_it_blocks() -> None:
     assert 'class="deps"' not in by_ref[4]
     assert "blocked by 2, blocks 1" in by_ref[3]
     assert "blocked by" not in by_ref[4] and "blocks" not in by_ref[4]
+
+
+def needs_list(html: str) -> str:
+    return html.split('aria-label="Needs you"', 1)[1].split("</section>", 1)[0]
+
+
+def test_needs_you_lists_every_waiting_card_oldest_first_and_links_pr_or_issue() -> None:
+    asked(item(1, ["needs-info"]), "needs-info", 2)
+    asked(item(2, ["needs-info"]), "needs-info", 9)
+    item(3, ["agent-working"])
+    item(4, ["needs-info"], kind="issue")
+    asked(WorkItem.objects.get(number=4), "needs-info", 5)
+    item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=4)
+    entries = re.findall(r'<article class="nd">.*?</article>', needs_list(body()), re.S)
+    assert "Needs you · 3" in needs_list(body())
+    assert [re.findall(r"title (\d+)", e)[0] for e in entries] == ["2", "30", "1"]
+    assert 'class="go" href="https://gh/2">Open issue #2' in entries[0]
+    assert 'class="go" href="https://gh/30">Open PR #30' in entries[1] and "CI passed" in entries[1]
+
+
+def test_needs_you_says_so_when_nothing_waits() -> None:
+    item(3, ["agent-working"])
+    assert "Nothing needs you." in needs_list(body())

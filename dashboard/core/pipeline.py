@@ -60,6 +60,18 @@ class Row:
         return self.origin.kind == WorkItem.Kind.OTHER_PR
 
     @property
+    def target(self) -> WorkItem:
+        """What needs the Owner on GitHub: the PR when there is one, else the issue."""
+        return self.pr or self.origin
+
+    @property
+    def target_label(self) -> str:
+        """The button's words: `Open PR #14` or `Open issue #24`."""
+        t = self.target
+        noun = "PR" if t.kind in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR) else t.get_kind_display().lower()
+        return f"Open {noun} #{t.number}"
+
+    @property
     def done(self) -> bool:
         """At its end stage: shipped, and on its 24 h clock."""
         return self.leaves is not None
@@ -235,6 +247,11 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
     order = app_order(cfg)
     rows.sort(key=lambda r: (order.index(r.app) if r.app in order else len(order), r.app, STAGES.index(r.stage), r.since or now))
     return rows
+
+
+def needs_you(rows: list[Row], now: datetime) -> list[Row]:
+    """Every Card that waits on the Owner, from every repo, the one waiting longest first."""
+    return sorted((r for r in rows if r.waiting), key=lambda r: r.waiting_since or now)
 
 
 @dataclass
