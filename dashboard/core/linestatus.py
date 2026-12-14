@@ -4,10 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from .config import current
 from .models import Collection, Deploy, HostState, Report, WorkItem
 
 GOOD, PART, DOWN = "Healthy", "Impaired", "Down"
-STALE_AFTER = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -62,9 +62,9 @@ def line_status(cfg: dict[str, Any]) -> list[Line]:
 
 
 def stale_error(now: datetime) -> str | None:
-    """The warning when the last successful collection is over 5 min old; it carries the last error seen since."""
+    """The warning when the last successful collection is over the stale setting old; it carries the last error seen since."""
     ok = Collection.objects.filter(ok=True).order_by("-started_at").first()
-    if ok is not None and now - ok.started_at <= STALE_AFTER:
+    if ok is not None and now - ok.started_at <= timedelta(minutes=current().stale_minutes):
         return None
     failed = Collection.objects.exclude(error="").filter(started_at__gt=ok.started_at if ok else datetime.min.replace(tzinfo=now.tzinfo)).order_by("-started_at").first()
     since = f"last collected {int((now - ok.started_at).total_seconds() // 60)} min ago" if ok else "never collected"

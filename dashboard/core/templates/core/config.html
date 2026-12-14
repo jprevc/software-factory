@@ -1,0 +1,14 @@
+{% extends "core/base.html" %}
+{% block content %}<h2>Config</h2>
+<form class="cfg" method="post" action="/config">
+  {% if saved %}<p class="cfg-ok" role="status">Saved. Every tab uses these on its next request.</p>{% endif %}
+  {% for group, items in groups.items %}<fieldset><legend>{{ group }}</legend>
+    {% for item in items %}<div class="cfg-row{% if item.field.errors %} bad{% endif %}">
+      <label for="{{ item.field.id_for_label }}">{{ item.setting.label }}</label>
+      {{ item.field }}
+      <span class="cfg-note">Default {{ item.setting.default_text }}{% if item.setting.range_text %} · allowed {{ item.setting.range_text }}{% endif %}. {{ item.setting.help }}</span>
+      {% for e in item.field.errors %}<span class="cfg-err" role="alert">{{ e }}</span>{% endfor %}
+    </div>{% endfor %}
+  </fieldset>{% endfor %}
+  <p class="cfg-actions"><button type="submit">Save</button> <button type="submit" name="reset" value="1" formnovalidate>Reset to defaults</button></p>
+</form>{% endblock %}

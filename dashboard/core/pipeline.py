@@ -7,6 +7,7 @@ from typing import Any
 
 from django.utils import timezone
 
+from .config import current
 from .local import autodeploy_apps, deployed_at
 from .models import Event, Run, WorkItem
 
@@ -21,14 +22,6 @@ COLUMNS = (
 )
 SHIPPED = 3  # the index in COLUMNS of Shipped
 BOARD_ROW = "Board"
-# A Card stays in Shipped this long after its end stage.
-SHIPPED_FOR = timedelta(hours=24)
-# A queued item the factory hasn't started this long after it was queued is waiting on the Owner to look.
-NOT_STARTED_AFTER = timedelta(minutes=30)
-# A Card that moved on leaves a ghost in the Column it left for this long.
-GHOST_FOR = timedelta(minutes=5)
-# A Column's cell shows this many Cards before the rest fold behind a button; Cards that need the Owner never fold.
-FOLD_AFTER = 6
 # The labels that ask the Owner, and what the Waiting column says for each.
 WAITING_LABELS = {
     "needs-info": "Needs your answer",
@@ -100,6 +93,8 @@ def _minutes(since: datetime | None, now: datetime) -> str:
 def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[Event], deployed: dict[str, str],
            now: datetime) -> Row | None:
     """The Row for an origin and its Agent PR, or None when it isn't on the pipeline (parked, closed, nothing to do)."""
+    cfg_ = current()
+    not_started = timedelta(minutes=cfg_.not_started_minutes)
     labels = set(origin.labels)
     if "later" in labels:
         return None
@@ -121,7 +116,7 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             else:
                 row.job = "waiting for autodeploy"
         if row.job == "" and row.since is not None:
-            row.leaves = row.since + SHIPPED_FOR
+            row.leaves = row.since + timedelta(hours=cfg_.shipped_hours)
             hours = max(0, -int(-(row.leaves - now).total_seconds() // 3600))
             row.job = f"leaves in {hours} h"
         return row
@@ -162,8 +157,8 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.stage, row.since, row.job = "triage", _since(events, "needs-triage") or origin.created_at, "waiting for triage"
         elif "ready-for-agent" in labels:
             row.stage, row.since, row.job = "queued", _since(events, "ready-for-agent") or origin.created_at, "waiting for the factory"
-            if row.since and now - row.since > NOT_STARTED_AFTER:
-                row.waiting, row.waiting_since = "Not started", row.since + NOT_STARTED_AFTER
+            if row.since and now - row.since > not_started:
+                row.waiting, row.waiting_since = "Not started", row.since + not_started
         else:
             row.stage, row.since = "triage", origin.updated_at or origin.created_at
         if row.stage == "implementing" and origin.kind == WorkItem.Kind.ISSUE and not retried:
@@ -227,7 +222,7 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
 
 @dataclass
 class Ghost:
-    """A Card that moved on from this Column under GHOST_FOR ago."""
+    """A Card that moved on from this Column under the ghost setting ago."""
 
     row: Row
     to: str  # the Column it moved to
@@ -240,7 +235,7 @@ class KanbanRow:
     cells: list[list[Row]]  # one list of Cards per Column
     ghosts: list[list[Ghost]]  # one list per Column, below its Cards
     needs_you: int
-    shown: list[int]  # per Column, how many of its Cards show before the fold: FOLD_AFTER, or more if that many need the Owner
+    shown: list[int]  # per Column, how many of its Cards show before the fold: the fold setting, or more if that many need the Owner
 
 
 def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRow]:
@@ -250,6 +245,8 @@ def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRo
     In Shipped, after those that need the Owner, the Card that reached its end stage last comes first.
     """
     names = app_order(cfg)
+    settings = current()
+    ghost_for = timedelta(minutes=settings.ghost_minutes)
 
     def where(r: Row) -> str:
         return BOARD_ROW if r.app not in names and r.item.repo == cfg.get("board") else r.app
@@ -267,7 +264,7 @@ def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRo
         ghosts: list[list[Ghost]] = [[] for _ in COLUMNS]
         for r in mine:
             col = column_of(r.stage)
-            if col > 0 and r.entered is not None and timedelta(0) <= now - r.entered < GHOST_FOR:
+            if col > 0 and r.entered is not None and timedelta(0) <= now - r.entered < ghost_for:
                 ghosts[col - 1].append(Ghost(r, COLUMNS[col][0], r.entered))
-        out.append(KanbanRow(name, cells, ghosts, sum(1 for r in mine if r.waiting), [max(FOLD_AFTER, sum(1 for r in c if r.waiting)) for c in cells]))
+        out.append(KanbanRow(name, cells, ghosts, sum(1 for r in mine if r.waiting), [max(settings.fold_after, sum(1 for r in c if r.waiting)) for c in cells]))
     return out

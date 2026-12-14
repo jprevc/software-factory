@@ -16,12 +16,11 @@ from urllib.parse import urlencode
 
 from django.utils import timezone
 
+from .config import current
 from .local import autodeploy_apps
 from .models import Deploy, Event, Run, WorkItem
 
-PAGE = 15
 WINDOWS = {"1d": ("24 h", 1), "7d": ("7 d", 7), "14d": ("14 d", 14), "30d": ("30 d", 30)}
-DEFAULT_WINDOW = "7d"
 KINDS = ("issue", "pr", "incident", "report", "retro", "host")
 HUMAN_LABELS = frozenset({"needs-info", "needs-grilling", "ready-for-human"})
 GOOD_RESULTS = frozenset({"pr", "fix", "done", "pushed", "ready", "replied", "deployed", "merged"})
@@ -307,14 +306,15 @@ def finish(thread: Thread, now: datetime) -> Thread:
 class Query:
     kinds: frozenset[str] = frozenset()
     repos: frozenset[str] = frozenset()
-    window: str = DEFAULT_WINDOW
+    window: str = ""  # "" is the default window, which `link` leaves out
+    default: str = ""
 
     def link(self, **over: Any) -> str:
         """The URL query for this filter with some parts changed; the default window is left out."""
         kinds = over.get("kinds", self.kinds)
         repos = over.get("repos", self.repos)
         window = over.get("window", self.window)
-        params = {"kind": ",".join(sorted(kinds)), "repo": ",".join(sorted(repos)), "window": "" if window == DEFAULT_WINDOW else window}
+        params = {"kind": ",".join(sorted(kinds)), "repo": ",".join(sorted(repos)), "window": "" if window == self.default else window}
         return "?" + urlencode({k: v for k, v in params.items() if v})
 
     def matches(self, thread: Thread, now: datetime) -> bool:
@@ -328,8 +328,9 @@ class Query:
 def parse_query(params: Mapping[str, str]) -> Query:
     kinds = frozenset(k for k in params.get("kind", "").split(",") if k in KINDS)
     repos = frozenset(r for r in params.get("repo", "").split(",") if r)
-    window = params.get("window", DEFAULT_WINDOW)
-    return Query(kinds, repos, window if window in WINDOWS else DEFAULT_WINDOW)
+    default = current().activity_window
+    window = params.get("window", default)
+    return Query(kinds, repos, window if window in WINDOWS else default, default)
 
 
 def toggled(values: Iterable[str], value: str) -> frozenset[str]:

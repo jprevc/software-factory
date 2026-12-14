@@ -4,9 +4,11 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
-from django.db import connection
+from django.conf import settings
+from django.db import connection, transaction
+from django.forms.models import model_to_dict
 from django.http import (
     Http404,
     HttpRequest,
@@ -36,10 +38,11 @@ from .charts import (
     percentile,
     stacked_chart,
 )
-from .collect import current_stamp
+from .collect import bump_stamp, current_stamp
+from .config import SETTINGS, ConfigForm, current
 from .linestatus import line_status, stale_error
 from .local import configured_apps
-from .models import Collection, Report, WorkItem
+from .models import Collection, DisplaySettings, Report, WorkItem
 from .pipeline import COLUMNS, kanban, left_today, pipeline
 
 
@@ -55,6 +58,7 @@ TABS = [
     Tab("activity", "Activity", "/activity"),
     Tab("metrics", "Metrics", "/metrics"),
     Tab("report", "Report", "/report"),
+    Tab("config", "Config", "/config"),
 ]
 
 
@@ -127,28 +131,29 @@ def now_body(request: HttpRequest) -> HttpResponse:
 def activity(request: HttpRequest) -> HttpResponse:
     """The Journeys layout. `part=list` is the polled body, `part=more` the next page of rows."""
     now_ = timezone.now()
+    page = current().activity_page
     query = act.parse_query(request.GET)
     every = act.build_threads(now_, act.load_apps())
     threads = [t for t in every if query.matches(t, now_)]
     part = request.GET.get("part", "")
     try:
         offset = max(0, int(request.GET.get("offset", 0)))
-        shown = min(500, max(act.PAGE, int(request.GET.get("shown", 0))))
+        shown = min(500, max(page, int(request.GET.get("shown", 0))))
     except ValueError:
-        offset, shown = 0, act.PAGE
+        offset, shown = 0, page
     opened = frozenset(k for k in request.GET.get("open", "").split(",") if k)
-    start, count = (offset, act.PAGE) if part == "more" else (0, shown)
+    start, count = (offset, page) if part == "more" else (0, shown)
     rows = act.rows_for(threads, start, count, now_)
     end = start + len(rows)
     context: dict[str, Any] = {
         "rows": rows, "opened": opened,
-        "next_offset": end, "older": max(0, len(threads) - end), "more": min(act.PAGE, max(0, len(threads) - end)),
+        "next_offset": end, "older": max(0, len(threads) - end), "more": min(page, max(0, len(threads) - end)),
         "count": len(threads), "event_count": sum(t.event_count for t in threads),
         "kind_chips": [(k, k in query.kinds, query.link(kinds=act.toggled(query.kinds, k))) for k in act.KINDS],
         "repo_chips": [(act.short(r), r in query.repos, query.link(repos=act.toggled(query.repos, r))) for r in sorted({r for t in every for r in t.repos})],
         "window_chips": [(w, label, w == query.window, query.link(window=w)) for w, (label, _) in act.WINDOWS.items()],
         "clear": query.link(kinds=frozenset(), repos=frozenset()) if query.kinds or query.repos else "",
-        "base_query": query.link()[1:], "worktrees": _worktrees(request),
+        "base_query": query.link()[1:], "refresh": current().activity_refresh, "worktrees": _worktrees(request),
     }
     if part == "more":
         return render(request, "core/activity_more.html", context)
@@ -162,7 +167,7 @@ RUN_COLORS = ["var(--run-triage)", "var(--run-implement)", "var(--run-steward)",
 
 
 def _url(window: str, repos: list[str]) -> str:
-    query = {"window": window} if window != numbers.DEFAULT_WINDOW else {}
+    query = {"window": window} if window != numbers.default_window() else {}
     params = [*query.items(), *(("repo", r) for r in repos)]
     return "/metrics" + (f"?{urlencode(params)}" if params else "")
 
@@ -320,7 +325,7 @@ def report(request: HttpRequest) -> HttpResponse:
     detail = chosen.detail if chosen and isinstance(chosen.detail, dict) else {}
     if detail:
         detail = {**detail, "largest": [[p, h, rep.fmt("input_tokens", n), q, c] for p, h, n, q, c in detail.get("largest", [])]}
-    visible, older = _ledger(reports, chosen.week if chosen else None, rep.LEDGER_WEEKS)
+    visible, older = _ledger(reports, chosen.week if chosen else None, current().ledger_weeks)
     unexplained = (chosen.audit.get("unexplained") or []) if chosen and chosen.audit is not None else None
     context = _context("report") | {
         "now": now, "empty": not reports and not now, "report": chosen, "chips": chips, "earlier": earlier, "later": later,
@@ -337,8 +342,40 @@ def report_older(request: HttpRequest) -> HttpResponse:
     """The ledger rows past the first eight weeks, for htmx to append."""
     reports = list(Report.objects.order_by("week"))
     week = request.GET.get("week", "")
-    _, older = _ledger(reports, week if week != rep.NOW else None, rep.LEDGER_WEEKS)
+    _, older = _ledger(reports, week if week != rep.NOW else None, current().ledger_weeks)
     return render(request, "core/report/ledger_rows.html", {"rows": older})
+
+
+def _same_origin(request: HttpRequest) -> bool:
+    """Whether the POST comes from a page on the canonical host: its Origin, or without one its Referer."""
+    sent = request.headers.get("Origin") or request.headers.get("Referer", "")
+    return urlsplit(sent).netloc == settings.CANONICAL_HOST and urlsplit(sent).scheme in ("http", "https")
+
+
+def config(request: HttpRequest) -> HttpResponse:
+    """The Config tab: GET shows the form, POST saves it or, with `reset`, restores the defaults."""
+    form = ConfigForm(initial=model_to_dict(current()))
+    saved = False
+    if request.method == "POST":
+        if not _same_origin(request):
+            return HttpResponse("Cross-site request refused", status=403)
+        if "reset" in request.POST:
+            DisplaySettings.objects.filter(id=1).delete()
+            saved = True
+            bump_stamp()
+            form = ConfigForm(initial=model_to_dict(current()))
+        else:
+            form = ConfigForm(request.POST)
+            if form.is_valid():
+                with transaction.atomic():
+                    form.save()
+                    bump_stamp()
+                saved = True
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for s in SETTINGS:
+        groups.setdefault(s.group, []).append({"setting": s, "field": form[s.name]})
+    context = _context("config") | {"groups": groups, "saved": saved, "worktrees": _worktrees(request)}
+    return render(request, "core/config.html", context, status=422 if request.method == "POST" and form.errors else 200)
 
 
 def healthz(request: HttpRequest) -> HttpResponse:

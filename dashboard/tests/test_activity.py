@@ -6,7 +6,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
-from core.activity import PAGE, RUN_COLOUR, Thread, build_threads
+from core.activity import RUN_COLOUR, Thread, build_threads
 from core.models import Deploy, Event, Run, WorkItem
 
 pytestmark = pytest.mark.django_db
@@ -216,10 +216,10 @@ def test_paging_returns_the_next_fifteen() -> None:
     for n in range(1, 38):
         issue(n, at(minutes=n))
     first = page()
-    assert len(refs(first)) == PAGE
+    assert len(refs(first)) == 15
     assert "Show 15 more Work items · 22 older" in first
     second = page("?part=more&offset=15")
-    assert len(refs(second)) == PAGE
+    assert len(refs(second)) == 15
     assert refs(second)[0] == "web#16"
     third = page("?part=more&offset=30")
     assert len(refs(third)) == 7 and "more Work items" not in third

@@ -184,3 +184,22 @@ class ChangeStamp(models.Model):
 
     def __str__(self) -> str:
         return f"stamp {self.value}"
+
+
+class DisplaySettings(models.Model):
+    """The dashboard's display choices, one row like ChangeStamp. `core.config.current()` reads it; with no row the defaults here apply."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    fold_after = models.PositiveSmallIntegerField(default=6)
+    shipped_hours = models.PositiveSmallIntegerField(default=24)
+    not_started_minutes = models.PositiveSmallIntegerField(default=30)
+    ghost_minutes = models.PositiveSmallIntegerField(default=5)
+    stale_minutes = models.PositiveSmallIntegerField(default=5)
+    activity_page = models.PositiveSmallIntegerField(default=15)
+    activity_window = models.CharField(max_length=8, default="7d")
+    activity_refresh = models.PositiveSmallIntegerField(default=60)
+    metrics_window = models.CharField(max_length=8, default="30d")
+    ledger_weeks = models.PositiveSmallIntegerField(default=8)
+
+    def __str__(self) -> str:
+        return "display settings"
