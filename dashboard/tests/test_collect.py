@@ -441,3 +441,14 @@ def test_a_count_drops_when_a_blocker_closes_even_though_the_issue_did_not_chang
     with_deps(fake, 29, 1, 0)  # same updated_at
     collect(fake)
     assert WorkItem.objects.get(number=29).blocked_by == 1
+
+
+def test_a_runs_usage_is_stored_from_its_metrics_and_absent_when_it_has_none() -> None:
+    from core.collect import RunData, _run_fields
+
+    usage = {"windows": {"five_hour": {"utilization": 0.4}}, "taken_at": "2026-12-11T10:00:00+00:00"}
+    base = {"status": "completed"}
+    with_usage = RunData("o/a", 1, "j", "implement", 1, base, {"usage": usage})
+    without = RunData("o/a", 2, "j", "implement", 1, base, {"turns": 1})
+    assert _run_fields(with_usage, None)["usage"] == usage
+    assert _run_fields(without, None)["usage"] is None

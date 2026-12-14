@@ -8,7 +8,7 @@ import statistics
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from django.db.models import Count
@@ -333,3 +333,19 @@ def report_numbers(window: Window) -> dict[str, Any]:
         "tdd_implement_runs": sum("tdd" in r.skills for r in impl),
         "implement_runs": len(impl),
     }
+
+
+def latest_usage() -> dict[str, Any] | None:
+    """The Usage reading with the newest `taken_at` across all Runs, or None."""
+    best: tuple[datetime, dict[str, Any]] | None = None
+    for usage in Run.objects.exclude(usage=None).values_list("usage", flat=True):
+        usage = dict(usage or {})
+        try:
+            taken = datetime.fromisoformat(usage["taken_at"].replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if taken.tzinfo is None:
+            taken = taken.replace(tzinfo=UTC)
+        if best is None or taken > best[0]:
+            best = (taken, usage)
+    return best[1] if best else None
