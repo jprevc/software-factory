@@ -119,7 +119,7 @@ def test_a_card_that_needs_you_keeps_its_column_and_carries_the_tab_and_the_row_
     assert len(found) == 2 and all("<b>You</b> · Needs your answer" in c for c in found)
     assert "2 need you" in html
     assert re.search(r"<title>[^<]*\(2\)[^<]*</title>", html)
-    assert "waiting on you · " in found[0]
+    assert "waiting on you<span class=\"ago\"> · " in found[0]
 
 
 def test_one_card_needing_you_reads_singular() -> None:
@@ -138,7 +138,8 @@ def test_a_running_card_shows_the_job_behind_the_spinning_arc() -> None:
 def test_a_queued_card_names_what_it_waits_on_without_the_arc() -> None:
     item(1, ["ready-for-agent"])
     html = cards(body())[0]
-    assert "waiting for the factory · " in html and "spin" not in html
+    assert "waiting for the factory<span class=\"ago\"> · " in html and "spin" not in html
+    assert re.search(r'<span class="age">\d+ \w+</span>', html)  # the phone row shows the age on line 1
 
 
 def test_ci_states_each_have_an_icon_and_a_word() -> None:
