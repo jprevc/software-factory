@@ -74,7 +74,6 @@ jobs:
         id: prep
         run: |
           echo "FACTORY_SECURITY=$RUNNER_TEMP/factory-security" >> "$GITHUB_ENV"
-          echo "slug=${REPO//\//-}" >> "$GITHUB_OUTPUT"
           echo "name=${REPO#*/}" >> "$GITHUB_OUTPUT"
 
       # Read access to the swept repo. The agent step never sees it: the checkout keeps no credentials.
@@ -212,4 +211,4 @@ jobs:
           issue: "0"
           kind: security-sweep
           repo: ${{ matrix.repo }}
-          name: ${{ steps.prep.outputs.slug }}
+          name: ${{ steps.prep.outputs.name }}
