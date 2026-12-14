@@ -23,6 +23,15 @@
   </section>
   <section class="band line-status" aria-labelledby="h-lines">
     <h2 id="h-lines">Status</h2>
+    <div class="usage{% if usage.stale %} usage-stale{% endif %}" aria-labelledby="h-usage">
+      <p class="u-head" id="h-usage"><b>Usage</b> <span class="m">{% if usage.has_reading %}· read {{ usage.age }} ago, when a Run finished{% else %}· no Run has sent a reading yet{% endif %}</span>{% if usage.stale %}<span class="u-tag">STALE</span>{% endif %}</p>
+      <div class="u-gauges">{% for g in usage.gauges %}
+        <div class="u-g{% if g.hot %} u-hot{% endif %}{% if g.reset_since %} u-reset{% endif %}">
+          <div class="u-row"><span class="u-lbl">{{ g.label }}</span><span class="u-pct">{% if g.reset_since %}reset{% elif g.pct is None %}–{% else %}{{ g.pct }} %{% endif %}</span></div>
+          <div class="u-track"{% if g.pct is not None %} role="meter" aria-valuenow="{{ g.pct }}" aria-valuemin="0" aria-valuemax="100" aria-label="{{ g.label }} usage"{% endif %}><span style="width:{{ g.pct|default:0 }}%"></span><i style="left:{{ usage_hot }}%"></i></div>
+          <div class="m">{% if g.reset_since %}reset since the reading; wait for the next Run{% elif g.resets_when %}resets {{ g.resets_when }} · in {{ g.resets_in }}{% endif %}</div>
+        </div>{% endfor %}</div>
+    </div>
     <ul>{% for l in lines %}<li class="line line-{{ l.level }}"><span class="dot"></span><span class="name">{{ l.name }} <span class="m">{{ l.note }}</span></span><span class="state">{{ l.state }}</span></li>{% endfor %}</ul>
     <p class="left-today">Left today: {% for o in left %}<a class="ref" href="{{ o.url }}" title="{{ o.title }}">{{ o|ref }}</a>{% if not forloop.last %}, {% endif %}{% empty %}nothing{% endfor %}</p>
     {% if stale %}<p class="stale" role="status">⚠ Collection is behind: {{ stale }}</p>{% endif %}

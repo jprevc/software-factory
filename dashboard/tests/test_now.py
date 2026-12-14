@@ -300,3 +300,52 @@ def test_needs_you_lists_every_waiting_card_oldest_first_and_links_pr_or_issue()
 def test_needs_you_says_so_when_nothing_waits() -> None:
     item(3, ["agent-working"])
     assert "Nothing needs you." in needs_list(body())
+
+
+def reading(taken_ago: timedelta, **windows: tuple[float, timedelta]) -> None:
+    """Store a Usage reading on a Run; each window is (utilization, resets in)."""
+    r = Run.objects.create(repo=REPO, run_id=900, job="implement (900)", kind="implement", status="completed", conclusion="success",
+                           started_at=NOW - taken_ago, finished_at=NOW - taken_ago,
+                           usage={"taken_at": (NOW - taken_ago).isoformat(),
+                                  "windows": {k: {"utilization": u, "resets_at": (NOW + d).isoformat()} for k, (u, d) in windows.items()}})
+    assert r.pk
+
+
+def band() -> str:
+    html = Client().get("/now/body?stamp=-1", HTTP_HOST=HOST).content.decode()
+    return html[html.index('class="usage'):html.index('<ul><li')]
+
+
+def test_the_usage_block_without_a_reading_has_empty_gauges_and_says_so() -> None:
+    html = band()
+    assert "no Run has sent a reading yet" in html
+    assert html.count("u-g") >= 2 and "Five-hour" in html and "Weekly" in html and "–" in html
+    assert "STALE" not in html and "role=\"meter\"" not in html
+
+
+def test_a_fresh_reading_shows_each_window_and_goes_red_only_from_80_percent() -> None:
+    reading(timedelta(minutes=30), five_hour=(0.62, timedelta(hours=2, seconds=30)), seven_day=(0.8, timedelta(days=3, seconds=30)))
+    html = band()
+    assert "read 30 min ago, when a Run finished" in html and "STALE" not in html
+    assert "62 %" in html and "80 %" in html and "in 2 h" in html and "in 3 d 0 h" in html
+    assert html.count("u-g u-hot") == 1 and html.index("u-hot") > html.index("62 %")
+
+
+def test_a_window_that_reset_since_the_reading_says_reset_and_marks_the_reading_stale() -> None:
+    reading(timedelta(hours=1), five_hour=(0.9, -timedelta(minutes=5)), seven_day=(0.3, timedelta(days=2)))
+    html = band()
+    assert "reset since the reading; wait for the next Run" in html and "STALE" in html
+    assert "u-g u-reset" in html and "90 %" not in html and "u-hot" not in html.replace(".u-hot", "")
+
+
+def test_a_reading_over_six_hours_old_is_stale_even_when_no_window_has_reset() -> None:
+    reading(timedelta(hours=6, minutes=1), five_hour=(0.5, timedelta(hours=1)))
+    assert "STALE" in band()
+    Run.objects.all().delete()
+    reading(timedelta(hours=5, minutes=59), five_hour=(0.5, timedelta(hours=1)))
+    assert "STALE" not in band()
+
+
+def test_an_extra_window_key_gets_a_humanised_label() -> None:
+    reading(timedelta(minutes=5), five_hour=(0.1, timedelta(hours=1)), seven_day_opus=(0.27, timedelta(days=3)))
+    assert "Seven day opus" in band()
