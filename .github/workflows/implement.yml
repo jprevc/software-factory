@@ -212,6 +212,7 @@ jobs:
 
       # The factory, not the agent, moves the labels: the issue leaves the queue whatever happened.
       - name: Labels from the result
+        id: result
         if: always()
         env:
           EXEC: ${{ steps.claude.outputs.execution_file }}
@@ -227,6 +228,7 @@ jobs:
               add=""
               # The PR closes its issue on merge: the factory makes sure of the link instead of trusting the agent's body.
               pr=${result#FACTORY_RESULT: pr }
+              echo "pr=$pr" >> "$GITHUB_OUTPUT"
               if ! gh pr view "$pr" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' | grep -qx "$N"; then
                 body=$(gh pr view "$pr" --json body --jq .body)
                 gh pr edit "$pr" --body "$(printf '%s\n\nCloses #%s\n' "$body" "$N")"
@@ -236,6 +238,14 @@ jobs:
             *) gh issue comment "$N" --body "🏭 The factory run ended without a result: $RUN_URL" ;;
           esac
           gh issue edit "$N" --remove-label agent-working --remove-label ready-for-agent ${add:+--add-label "$add"}
+
+      # The default branch may have moved while the run worked: a conflict on the new PR goes to the steward.
+      - name: Hand a conflict to the steward
+        if: always() && steps.result.outputs.pr != ''
+        uses: jprevc/software-factory/.github/actions/conflict-handoff@main
+        with:
+          pr: ${{ steps.result.outputs.pr }}
+          app-token: ${{ steps.app.outputs.token }}
 
       - uses: jprevc/software-factory/.github/actions/run-metrics@main
         if: always()

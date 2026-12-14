@@ -156,10 +156,16 @@ def test_an_issue_that_only_asks_for_info_stays_at_triage() -> None:
     assert (row.stage, row.waiting) == ("triage", "Needs your answer")
 
 
-def test_a_conflict_flags_the_prs_stage() -> None:
+def test_a_conflict_is_the_stewards_not_yours() -> None:
     o = origin()
     row = stage(o, agent_pr(o, ci_state="green", conflict=True))
-    assert (row.stage, row.waiting) == ("review", "Merge conflict")
+    assert (row.stage, row.waiting, row.job) == ("review", "", "merge conflict, waiting for a steward round")
+
+
+def test_a_conflict_the_steward_gave_up_on_is_yours() -> None:
+    o = origin()
+    row = stage(o, agent_pr(o, ci_state="green", conflict=True, labels=["ready-for-human"]))
+    assert row.waiting == "Yours to build"
 
 
 def test_a_queued_item_the_factory_has_not_started_waits_on_you() -> None:

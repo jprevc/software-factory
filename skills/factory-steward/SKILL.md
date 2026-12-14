@@ -48,15 +48,16 @@ You finish in exactly one of three ways. Your last line of output is `FACTORY_RE
    - **A conflict**: `git merge origin/<base>`, keep both sides' intent, and commit the merge.
 
    Run the repo's fast check command as you go.
-4. **Green gate.** When you changed code, the repo's full check command has passed on your final commit. A check you haven't run counts as failing.
-5. **Push.** Commit with a message that says what changed, then `git push origin HEAD:<branch>`.
-6. **Reply where the item lives.**
+4. **Catch up.** Before the green gate, `git fetch origin` and `git merge origin/<base>` if `git merge-base --is-ancestor origin/<base> HEAD` fails. A fix made on a stale branch can conflict with the same fix already on the default branch; resolve any conflict as above.
+5. **Green gate.** When you changed code, the repo's full check command has passed on your final commit. A check you haven't run counts as failing.
+6. **Push.** Commit with a message that says what changed, then `git push origin HEAD:<branch>`.
+7. **Reply where the item lives.**
    - An inline thread: `gh api repos/{owner}/{repo}/pulls/<pr>/comments/<comment-id>/replies -f body=...`.
    - A review body or conversation comment: one `gh pr comment` that answers each point.
    - CI or a conflict: one `gh pr comment` with the cause and the fix.
 
    Name the commit that addresses each item. Leave threads unresolved: the owner resolves them.
-7. Print `FACTORY_RESULT: pushed`, or `FACTORY_RESULT: replied` if no commit was needed.
+8. Print `FACTORY_RESULT: pushed`, or `FACTORY_RESULT: replied` if no commit was needed.
 
 ## Stuck
 
