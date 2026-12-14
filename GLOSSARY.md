@@ -49,7 +49,7 @@ A PR from an `agent/*` branch, opened by implement in loop 1 or loop 2.
 _Avoid_: bot PR, factory PR
 
 **Steward**:
-The agent that owns an Agent PR until it is merged or closed: it answers the Owner, fixes red CI and resolves conflicts.
+The agent that keeps a PR until it is merged or closed: an Agent PR, or the Owner's own PR from a branch of the repo. It answers the Owner, fixes red CI and resolves conflicts.
 _Avoid_: babysitter, reviewer
 
 **Round**:
