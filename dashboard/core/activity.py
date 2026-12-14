@@ -92,6 +92,7 @@ class Thread:
 
     @property
     def stops(self) -> list[Stop]:
+        """Returns the thread's stops for its line, one per entry except comments, with consecutive Rounds folded into one "Rounds ×N" stop."""
         out: list[Stop] = []
         for e in self.entries:
             if e.typ == "comment":
@@ -117,6 +118,7 @@ def short(repo: str) -> str:
 
 
 def duration(seconds: float) -> str:
+    """Returns a span of seconds as "42s", "3m 05s" or "2h 07m"."""
     n = int(round(seconds))
     if n < 60:
         return f"{n}s"
@@ -126,6 +128,7 @@ def duration(seconds: float) -> str:
 
 
 def ago(at: datetime, now: datetime) -> str:
+    """Returns how long before `now` the time `at` was, as "just now", "5 min ago", "3 h ago" or "2 d ago"."""
     n = max(0, int((now - at).total_seconds()))
     if n < 90:
         return "just now"
@@ -137,6 +140,7 @@ def ago(at: datetime, now: datetime) -> str:
 
 
 def day_label(at: datetime, now: datetime) -> str:
+    """Returns "Today" or "Yesterday" for those local days, else the day as "Tue 9 Dec"."""
     day = timezone.localtime(at).date()
     today = timezone.localtime(now).date()
     if day == today:
@@ -188,29 +192,36 @@ def _kind_of(item: WorkItem) -> str:
     return "pr" if item.kind in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR) else item.kind
 
 
+def _thread_for(item: WorkItem, items: dict[tuple[str, int], WorkItem], threads: dict[tuple[str, int], Thread], key_of: dict[int, tuple[str, int]]) -> Thread:
+    """Returns the thread an item belongs to (an Agent PR joins its origin's), making the thread if it is new, and records it in `key_of`."""
+    origin_key = (item.origin_repo, item.origin_number) if item.kind == WorkItem.Kind.AGENT_PR and item.origin_number and item.origin_repo else (item.repo, item.number)
+    key_of[item.pk] = origin_key
+    found = threads.get(origin_key)
+    if found is None:
+        origin = items.get(origin_key)
+        head = origin or item
+        found = threads[origin_key] = Thread(
+            key=f"{short(origin_key[0])}-{origin_key[1]}", kind=_kind_of(head), title=head.title or "(title unknown)", url=head.url,
+            ref=f"{short(origin_key[0])}#{origin_key[1]}", pr=None, labels=list(head.labels))
+        found.repos.add(origin_key[0])
+        if origin and origin.created_at and origin.kind != WorkItem.Kind.OTHER_PR:  # its "PR opened" says it
+            found.entries.append(Entry(origin.created_at, FILED_WORDS.get(origin.kind, "Filed"), origin.kind, "filed", url=origin.url))
+    return found
+
+
+def _thread_of(item: WorkItem, items: dict[tuple[str, int], WorkItem], threads: dict[tuple[str, int], Thread], key_of: dict[int, tuple[str, int]]) -> Thread:
+    """Returns the thread an item is already in, or makes it for an item the collector wrote after `items` was read."""
+    return threads[key_of[item.pk]] if item.pk in key_of else _thread_for(item, items, threads, key_of)
+
+
 def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]:
     """Every thread, newest latest-Event first. `apps` maps a repo to the app its autodeploy rolls out (None: no Deployed stops)."""
     items = {(i.repo, i.number): i for i in WorkItem.objects.all()}
     threads: dict[tuple[str, int], Thread] = {}
     key_of: dict[int, tuple[str, int]] = {}  # WorkItem pk -> its thread
 
-    def thread_for(item: WorkItem) -> Thread:
-        origin_key = (item.origin_repo, item.origin_number) if item.kind == WorkItem.Kind.AGENT_PR and item.origin_number and item.origin_repo else (item.repo, item.number)
-        key_of[item.pk] = origin_key
-        found = threads.get(origin_key)
-        if found is None:
-            origin = items.get(origin_key)
-            head = origin or item
-            found = threads[origin_key] = Thread(
-                key=f"{short(origin_key[0])}-{origin_key[1]}", kind=_kind_of(head), title=head.title or "(title unknown)", url=head.url,
-                ref=f"{short(origin_key[0])}#{origin_key[1]}", pr=None, labels=list(head.labels))
-            found.repos.add(origin_key[0])
-            if origin and origin.created_at and origin.kind != WorkItem.Kind.OTHER_PR:  # its "PR opened" says it
-                found.entries.append(Entry(origin.created_at, FILED_WORDS.get(origin.kind, "Filed"), origin.kind, "filed", url=origin.url))
-        return found
-
     for item in items.values():
-        thread_for(item)
+        _thread_for(item, items, threads, key_of)
     claimed: set[int] = set()
     deploys = list(Deploy.objects.order_by("at"))
     # Oldest merge first, so each Deploy goes to the earliest PR it could have carried.
@@ -239,21 +250,17 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
 
     runs = Run.objects.exclude(work_item=None).select_related("work_item").order_by("started_at", "pk")
     rounds: dict[int, int] = {}
-    def thread_of(item: WorkItem) -> Thread:
-        # An item the collector wrote after `items` was read.
-        return threads[key_of[item.pk]] if item.pk in key_of else thread_for(item)
-
     for run in runs:
         assert run.work_item is not None
         if run.is_round:
             rounds[run.work_item.pk] = rounds.get(run.work_item.pk, 0) + 1
         entry = _run_entry(run, rounds.get(run.work_item.pk, 0))
         if entry:
-            thread_of(run.work_item).entries.append(entry)
+            _thread_of(run.work_item, items, threads, key_of).entries.append(entry)
     for e in Event.objects.filter(kind="comment").exclude(work_item=None).select_related("work_item"):
         assert e.work_item is not None
         owner = e.work_item.repo.split("/")[0]
-        thread = thread_of(e.work_item)
+        thread = _thread_of(e.work_item, items, threads, key_of)
         by_owner = e.actor == owner
         thread.entries.append(Entry(e.at, "You" if by_owner else "Factory", thread.kind, "comment", e.detail, e.url, by_owner=by_owner))
 
@@ -271,6 +278,7 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
 
 
 def finish(thread: Thread, now: datetime) -> Thread:
+    """Returns the thread with its entries in time order and its last time, state, waiting flag, comment count and cost filled in."""
     entries = thread.entries
     entries.sort(key=lambda e: e.at)
     thread.last = entries[-1].at

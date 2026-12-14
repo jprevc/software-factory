@@ -1,6 +1,7 @@
 """The GitHub half of `manage.py collect`: fetch everything first, then write in one short transaction."""
 
 import contextlib
+import functools
 import io
 import json
 import re
@@ -98,6 +99,19 @@ class ItemData:
     changed: bool
     events: list[dict[str, Any]] = field(default_factory=list)
     fetched_at: datetime = field(default_factory=timezone.now)
+
+
+def _cached_artifacts_of(fetch_all: Callable[[], dict[int, list[dict[str, Any]]]], cache: dict[str, dict[int, list[dict[str, Any]]]], run_id: int) -> list[dict[str, Any]]:
+    """Returns a run's artifacts, or [] when it has none. `fetch_all` runs once, on the first ask, and its result is kept in `cache`."""
+    if "all" not in cache:
+        cache["all"] = fetch_all()
+    return cache["all"].get(run_id, [])
+
+
+def _unexpired_artifacts_of(client: Client, repo: str, run_id: int) -> list[dict[str, Any]]:
+    """Returns the artifacts of one run that have not expired, fetched from GitHub."""
+    rows = client.get(f"/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    return [a for a in rows if not a.get("expired")]
 
 
 @dataclass
@@ -243,6 +257,7 @@ class Collector:
         return by_run
 
     def _metrics(self, repo: str, artifacts: list[dict[str, Any]], kind: str, number: int) -> dict[str, Any] | None:
+        """Returns the run metrics from the artifact named for this job kind and number, or None when there is none or it cannot be read."""
         name = f"factory-metrics-{kind}-{number}"
         for a in artifacts:
             if a["name"] == name:
@@ -255,6 +270,7 @@ class Collector:
         return None
 
     def runs_for(self, repo: str) -> None:
+        """Collects the repo's factory runs: every in-progress and queued one, plus recent completed ones unless the rate limit is low."""
         listed: dict[int, dict[str, Any]] = {}
         for status in ("in_progress", "queued"):
             for r in self.client.get(f"/repos/{repo}/actions/runs?status={status}&per_page=100")["workflow_runs"]:
@@ -268,14 +284,7 @@ class Collector:
                         listed.setdefault(r["id"], r)
                 if len(rows) < 100 or (stop and (ts(rows[-1]["updated_at"]) or self.now) < stop):
                     break
-        artifacts: dict[int, list[dict[str, Any]]] | None = None
-
-        def artifacts_of(run_id: int) -> list[dict[str, Any]]:
-            nonlocal artifacts
-            if artifacts is None:
-                artifacts = self._artifacts(repo)
-            return artifacts.get(run_id, [])
-
+        artifacts_of = functools.partial(_cached_artifacts_of, lambda: self._artifacts(repo), {})
         for run in listed.values():
             self._run(repo, run, artifacts_of)
 
@@ -314,14 +323,10 @@ class Collector:
     def run_item(self, repo: str, run_id: int) -> None:
         """A factory run's Runs: the run and its jobs, then its artifacts once a job has completed."""
         run = self.client.get(f"/repos/{repo}/actions/runs/{run_id}")
-
-        def artifacts_of(rid: int) -> list[dict[str, Any]]:
-            rows = self.client.get(f"/repos/{repo}/actions/runs/{rid}/artifacts?per_page=100")["artifacts"]
-            return [a for a in rows if not a.get("expired")]
-
-        self._run(repo, run, artifacts_of)
+        self._run(repo, run, functools.partial(_unexpired_artifacts_of, self.client, repo))
 
     def collect(self) -> None:
+        """Collects every repo's issues, pulls and runs; a failed phase is counted as an error and the others still land."""
         # /rate_limit is free; it tells us before any history work whether to hold back.
         with contextlib.suppress(GitHubError):  # counted as an error; the response headers may still tell us
             core = self.client.get("/rate_limit")["resources"]["core"]
