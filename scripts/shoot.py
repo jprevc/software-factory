@@ -1,6 +1,6 @@
 """Screenshot pages of a running dashboard. Run by scripts/compare through scripts/playwright.
 
-usage: shoot.py <out-dir> <page>...   (the dashboard is at http://bosgame:8600, resolved to 127.0.0.1)
+usage: shoot.py <out-dir> <page>...   (the dashboard is at http://bosgame:8600, mapped to 127.0.0.1:$COMPARE_PORT, default 8600)
 A page the server answers 404 for is skipped, so a page new on the after side is simply missing from before/.
 """
 import os
@@ -17,7 +17,7 @@ out.mkdir(parents=True, exist_ok=True)
 
 with sync_playwright() as p:
     exe = os.environ.get("CHROMIUM") or None
-    browser = p.chromium.launch(executable_path=exe, args=["--host-resolver-rules=MAP bosgame 127.0.0.1", "--no-sandbox"])
+    browser = p.chromium.launch(executable_path=exe, args=[f"--host-resolver-rules=MAP bosgame:8600 127.0.0.1:{os.environ.get('COMPARE_PORT', '8600')}", "--no-sandbox"])
     for scheme in ("light", "dark"):
         for view, size in VIEWS.items():
             ctx = browser.new_context(viewport=size, color_scheme=scheme)  # type: ignore[arg-type]
