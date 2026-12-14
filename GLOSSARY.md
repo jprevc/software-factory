@@ -101,6 +101,20 @@ _Avoid_: digest, metrics
 **Audit**:
 The run that reads a Report and changes at most two lines in this repo where a number has a cause there.
 
+## Loop 5: code to pitches
+
+**Sweep**:
+One Run that reads an App repo the way its maintainer would, ranks what it would change (bugs, docs, features, standards, refactors, names, dead code, slop) and files the best as Pitches, at most as many as the repo has free slots under its cap. Filing nothing is a good result. A **security Sweep** is a separate Run on the Board that looks only for Security findings.
+_Avoid_: audit (that is loop 4), scan, review
+
+**Pitch**:
+An issue a Sweep files that argues for one verified change. The Owner approves it with `needs-triage` (loop 1 triages it) or `ready-for-agent` (built as pitched), parks it with `later`, or declines it by closing it as not planned; later Sweeps don't pitch a declined change again. Only undecided Pitches count toward the cap.
+_Avoid_: suggestion, proposal, finding
+
+**Security finding**:
+A Board issue a security Sweep files for a weakness that could help someone other than the Owner attack an app, its data or its users. It is never a Pitch and never an Incident until the Owner makes it one.
+_Avoid_: vulnerability Pitch, security Incident
+
 ## The dashboard
 
 **Work item**:
