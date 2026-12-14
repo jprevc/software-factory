@@ -28,7 +28,8 @@ BACKFILL_RUN_PAGES = 10
 FACTORY_LABELS = frozenset(
     {"needs-triage", "ready-for-agent", "agent-working", "needs-info", "ready-for-human", "grill", "human", "large", "close", "pitch"}
 )
-BOARD_KINDS = {"incident": WorkItem.Kind.INCIDENT, "retro": WorkItem.Kind.RETRO, "report": WorkItem.Kind.REPORT}
+# Ordered by precedence: a Board issue carrying several kind labels takes the first (a Security finding stays one when `incident` is added).
+BOARD_KINDS = {"security": WorkItem.Kind.SECURITY, "incident": WorkItem.Kind.INCIDENT, "retro": WorkItem.Kind.RETRO, "report": WorkItem.Kind.REPORT}
 SWEEP_KINDS = frozenset({"sweep", "security-sweep"})
 EVENT_KINDS = frozenset({"labeled", "unlabeled", "closed", "merged", "reopened"})
 
@@ -191,7 +192,7 @@ class Collector:
         labels = [lb["name"] for lb in i["labels"]]
         if is_board:
             # A tracked one stripped of its kind label keeps its kind, so it still updates (closed, relabelled).
-            kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), self.known.get((repo, i["number"])))
+            kind = next((k for lb, k in BOARD_KINDS.items() if lb in labels), self.known.get((repo, i["number"])))
             if kind is None:
                 return
         else:

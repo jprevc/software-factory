@@ -10,6 +10,7 @@ class WorkItem(models.Model):
         AGENT_PR = "agent_pr"
         OTHER_PR = "other_pr"
         INCIDENT = "incident"
+        SECURITY = "security"
         RETRO = "retro"
         REPORT = "report"
         PITCH = "pitch"

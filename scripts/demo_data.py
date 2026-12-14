@@ -82,3 +82,7 @@ Report.objects.create(
     audit_markdown="Demo audit: nothing real here.",
 )
 print(f"demo data: {WorkItem.objects.count()} work items, {Run.objects.count()} runs")
+
+# A Security finding on the Board, attributed to an app by label; the base side doesn't know the kind and shows nothing.
+WorkItem.objects.create(kind="security", repo="demo/board", number=3, title="Demo unescaped input in search", url="https://example.invalid/demo/board/3",
+                        state="open", labels=["security", "app:shop", "severity:high"], created_at=now - timedelta(hours=6), updated_at=now - timedelta(hours=6))
