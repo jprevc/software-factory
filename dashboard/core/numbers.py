@@ -14,11 +14,11 @@ from typing import Any
 from django.db.models import Count
 
 from .charts import Bin, make_bins
+from .config import current
 from .local import deployed_at
 from .models import Deploy, Run, WorkItem
 
 WINDOW_DAYS: dict[str, int | None] = {"7d": 7, "30d": 30, "90d": 90, "all": None}
-DEFAULT_WINDOW = "30d"
 # The Run kinds the Runs chart stacks, bottom first. Audit and retro share the last ramp step.
 RUN_KIND_GROUPS: list[tuple[str, tuple[str, ...]]] = [
     ("Triage", (Run.Kind.TRIAGE,)),
@@ -57,14 +57,18 @@ class Window:
         return None
 
 
+def default_window() -> str:
+    return current().metrics_window
+
+
 def make_window(key: str, today: date, earliest: date | None) -> Window:
-    """The window for ``key`` (7d, 30d, 90d or all; anything else is the default), ending on ``today``.
+    """The window for ``key`` (7d, 30d, 90d or all; anything else is the Config tab's default), ending on ``today``.
 
     :param earliest: the first day with data, where ``all`` starts; ``today`` when there is none.
     """
-    days = WINDOW_DAYS.get(key, WINDOW_DAYS[DEFAULT_WINDOW])
     if key not in WINDOW_DAYS:
-        key = DEFAULT_WINDOW
+        key = default_window()
+    days = WINDOW_DAYS[key]
     first = today - timedelta(days=days - 1) if days else min(earliest or today, today)
     grain, bins = make_bins(first, today)
     return Window(key, first, today, grain, bins)

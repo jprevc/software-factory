@@ -19,7 +19,6 @@ from django.conf import settings
 from .models import Report, Run, WorkItem
 from .numbers import short_repo
 
-LEDGER_WEEKS = 8
 SESSION_KEYS = frozenset({"sessions", "input_tokens", "cache_share", "big_results", "extra_reads", "tool_errors", "compactions"})
 NOW = "now"
 BAR_STEP, BAR_HEIGHT = 10, 24

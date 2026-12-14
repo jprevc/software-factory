@@ -44,7 +44,7 @@ Barlow (400, 600) for body at 15px; Barlow Condensed (600) for labels, tabs, hea
 
 ## Components
 
-- **Tab bar** (`base.html`): wordmark (a 22 px glyph of four Columns of small `--track` Cards under a 2 px heading rule, the last Card `--you` white, then FACTORY), tabs Now (n), Activity, Metrics, Report; the active tab is underlined in ink (`aria-current="page"`). Now's count is a white (`--you`) pill, repeated as "(n)" in `<title>`. Right side: the data stamp.
+- **Tab bar** (`base.html`): wordmark (a 22 px glyph of four Columns of small `--track` Cards under a 2 px heading rule, the last Card `--you` white, then FACTORY), tabs Now (n), Activity, Metrics, Report, Config; the active tab is underlined in ink (`aria-current="page"`). Now's count is a white (`--you`) pill, repeated as "(n)" in `<title>`. Right side: the data stamp.
 - **Kind badge**: `{% kind_badge "issue" %}` from `core/templatetags/shell.py`; one template, `core/badge.html`.
 - **Partial polling**: `{% poll url seconds %}` emits htmx attributes with `[document.visibilityState === 'visible']`, so hidden tabs stop polling. htmx is vendored at 2.0.4.
 - **Running arc**: class `spin`, a 12 px arc of `--good` turning on a `--track` ring (1.1 s linear), in front of the job line; a still arc under `prefers-reduced-motion`. The only looping motion on the dashboard.
@@ -91,3 +91,7 @@ Layout "Follow-through": the ledger leads, the number board sits under it, evide
 - **Estimated cost**: stacked columns by Run kind on the teal ramp, on a `$` axis.
 - **Rounds per Agent PR**: one `run-steward` column per count, 0 to 5+, each with its value printed on the cap, and a dashed `muted` vertical line between 2 and 3 labelled "steward stops after 2 (ADR 0011)".
 - **Deploys and Incidents**: Deployed in `good`, Failed or skipped in `bad`, and an Incidents lane of `bad` diamonds under the axis. Incidents are filed on the Board, so the repo filter doesn't narrow them.
+
+## Config tab (`core/templates/core/config.html`)
+
+One plain form at `/config`, no polling: a `fieldset` per tab the settings affect (legend in the condensed label type), a row per setting with its label, a small input, and a muted note giving its default, allowed range and what it does. An invalid field gets a `--bad` border and a `✕` line under it; a save shows a `--good` `✓` line. Two buttons: Save, and Reset to defaults. The values live in one `DisplaySettings` row read through `core.config.current()`.

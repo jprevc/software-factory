@@ -9,7 +9,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-PATHS = {"now": "/", "activity": "/activity", "metrics": "/metrics", "report": "/report"}
+PATHS = {"now": "/", "activity": "/activity", "metrics": "/metrics", "report": "/report", "config": "/config"}
 VIEWS = {"desktop": {"width": 1280, "height": 800}, "phone": {"width": 390, "height": 844}}
 out = Path(sys.argv[1])
 pages = sys.argv[2:]

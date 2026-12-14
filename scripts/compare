@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Before/after screenshots of the dashboard: this worktree against origin's default branch,
 # both on synthetic demo data (scripts/demo_data.py) in a throwaway sqlite database.
-# usage: scripts/compare <n> <out-dir> [page...]    pages: now activity metrics report (default: all)
+# usage: scripts/compare <n> <out-dir> [page...]    pages: now activity metrics report config (default: all)
 # Writes <out-dir>/before/ and <out-dir>/after/. docs/agents/screenshots.md says more.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -ge 2 ] || { echo "usage: scripts/compare <n> <out-dir> [page...]" >&2; exit 2; }
 n=$1 out=$(mkdir -p "$2" && cd "$2" && pwd); shift 2
-pages=("$@"); [ ${#pages[@]} -gt 0 ] || pages=(now activity metrics report)
+pages=("$@"); [ ${#pages[@]} -gt 0 ] || pages=(now activity metrics report config)
 
 base=$(git -C "$here" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
 tmp=$(mktemp -d); server=""
