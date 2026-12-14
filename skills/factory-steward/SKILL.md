@@ -28,6 +28,7 @@ You finish in exactly one of three ways. Your last line of output is `FACTORY_RE
 ## Hard limits
 
 - Never merge or close the PR, approve it, edit its title or body, push to the default branch, rebase or force-push. The owner merges.
+- Never push changes to `.github/workflows/`: your token can't, and a push that touches them is refused. Leave those files unchanged, put the change you needed as a diff in your reply on the PR, since you may not edit its body, carry on with the rest, and say so in your final report.
 - Never call AskUserQuestion. A question goes in a reply on the PR.
 - Never put personal data from samples, statements, logs or the database into a comment, a commit message or a screenshot that leaves this machine.
 - A `Closes` line may name a private issue you cannot read. Leave it, and never guess what the issue says.
