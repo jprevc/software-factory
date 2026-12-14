@@ -14,13 +14,10 @@ from django.http import (
     Http404,
     HttpRequest,
     HttpResponse,
-    HttpResponseNotAllowed,
-    HttpResponseRedirect,
     JsonResponse,
 )
 from django.shortcuts import render
 from django.utils import timezone
-from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
 from . import model_setting, numbers
@@ -82,20 +79,6 @@ def _worktrees(request: HttpRequest) -> bool:
     """Whether this browser opted in to the open-in-worktree action."""
     return request.COOKIES.get(WORKTREE_COOKIE) == "1"
 
-
-def worktrees(request: HttpRequest) -> HttpResponse:
-    """The footer switch: POST `on=1` sets the long-lived cookie, anything else clears it."""
-    if request.method != "POST":
-        return HttpResponseNotAllowed(["POST"])
-    target = request.POST.get("next", "/")
-    if not url_has_allowed_host_and_scheme(target, allowed_hosts=None) or target.startswith("//"):
-        target = "/"
-    response = HttpResponseRedirect(target)
-    if request.POST.get("on") == "1":
-        response.set_cookie(WORKTREE_COOKIE, "1", max_age=10 * 365 * 86400, samesite="Lax", httponly=True)
-    else:
-        response.delete_cookie(WORKTREE_COOKIE, samesite="Lax")
-    return response
 
 
 def _context(key: str) -> dict[str, Any]:
@@ -367,47 +350,61 @@ def _runs_form(results: dict[str, str] | None = None) -> dict[str, Any]:
     return {"reading": model_setting.read(client), "choices": model_setting.CHOICES, "results": results}
 
 
-def config_model(request: HttpRequest) -> HttpResponse:
-    """Save the Model setting to every installed repo, then show the Config tab with each repo's result."""
-    if request.method != "POST":
-        return HttpResponse(status=405)
-    if not _same_origin(request):
-        return HttpResponse("Cross-site request refused", status=403)
-    value = request.POST.get("model", "")
-    if value not in dict(model_setting.CHOICES) or model_setting.missing_reason():
-        return config(request, runs=_runs_form(), status=422)
+def _apply_model(value: str | None) -> dict[str, Any]:
+    """Write the Model to every repo when `value` differs from the live reading; return the Runs form to show.
+
+    `None` (no field sent, as with a disabled or "Mixed" select) writes nothing; so does an unreadable or disabled form.
+    """
+    runs = _runs_form()
+    if "reading" not in runs or value is None or value not in dict(model_setting.CHOICES):
+        return runs
+    reading = runs["reading"]
+    if reading.error or value == reading.value:
+        return runs
     try:
         results = model_setting.save(model_setting.make_client(), value)
     except (OSError, subprocess.SubprocessError, GitHubError) as e:
-        return config(request, runs=_runs_form({"": str(e)}), status=502)
-    return config(request, runs=_runs_form(results))
+        results = {"": str(e)}
+    return _runs_form(results)
 
 
-def config(request: HttpRequest, runs: dict[str, Any] | None = None, status: int = 200) -> HttpResponse:
-    """The Config tab: GET shows the form, POST saves it or, with `reset`, restores the defaults."""
+def config(request: HttpRequest) -> HttpResponse:
+    """The Config tab: GET shows the one form; POST saves every group, or with `reset` restores every default."""
     form = ConfigForm(initial=model_to_dict(current()))
     saved = False
-    if request.method == "POST" and runs is None:
+    runs: dict[str, Any] | None = None
+    wt = _worktrees(request)
+    cookie: bool | None = None
+    if request.method == "POST":
         if not _same_origin(request):
             return HttpResponse("Cross-site request refused", status=403)
         if "reset" in request.POST:
             DisplaySettings.objects.filter(id=1).delete()
-            saved = True
             bump_stamp()
             form = ConfigForm(initial=model_to_dict(current()))
+            saved, cookie = True, False
+            runs = _apply_model(model_setting.ACCOUNT_DEFAULT)
         else:
             form = ConfigForm(request.POST)
             if form.is_valid():
                 with transaction.atomic():
                     form.save()
                     bump_stamp()
-                saved = True
+                saved, cookie = True, request.POST.get("worktrees") == "1"
+                runs = _apply_model(request.POST.get("model"))
+        if cookie is not None:
+            wt = cookie
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in SETTINGS:
         groups.setdefault(s.group, []).append({"setting": s, "field": form[s.name]})
-    context = _context("config") | {"groups": groups, "saved": saved, "worktrees": _worktrees(request),
-                                         "runs": runs if runs is not None else _runs_form()}
-    return render(request, "core/config.html", context, status=status if status != 200 else 422 if request.method == "POST" and form.errors else 200)
+    context = _context("config") | {"groups": groups, "saved": saved, "worktrees": wt,
+                                    "runs": runs if runs is not None else _runs_form()}
+    response = render(request, "core/config.html", context, status=422 if form.errors else 200)
+    if cookie:
+        response.set_cookie(WORKTREE_COOKIE, "1", max_age=10 * 365 * 86400, samesite="Lax", httponly=True)
+    elif cookie is False:
+        response.delete_cookie(WORKTREE_COOKIE, samesite="Lax")
+    return response
 
 
 def healthz(request: HttpRequest) -> HttpResponse:
