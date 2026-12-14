@@ -62,6 +62,19 @@ class Event(models.Model):
         return f"{self.work_item} {self.kind} {self.detail}"
 
 
+class UsageReading(models.Model):
+    """One Usage reading of the whole subscription, taken by `manage.py usage` on a timer."""
+
+    taken_at = models.DateTimeField(db_index=True)
+    windows = models.JSONField()  # unifiedWindows: {five_hour: {utilization, resets_at}, seven_day: {...}}
+
+    class Meta:
+        ordering = ["-taken_at"]
+
+    def __str__(self) -> str:
+        return f"usage {self.taken_at:%Y-%m-%d %H:%M}"
+
+
 class Run(models.Model):
     class Kind(models.TextChoices):
         TRIAGE = "triage"
@@ -87,7 +100,6 @@ class Run(models.Model):
     duration_s = models.FloatField(null=True)
     turns = models.PositiveIntegerField(null=True)
     cost_usd = models.FloatField(null=True)
-    usage = models.JSONField(null=True)  # {windows, taken_at} from the last rate_limit_event
     tools = models.JSONField(default=dict)
     skills = models.JSONField(default=list)
     fetched_at = models.DateTimeField(null=True)  # as on WorkItem
