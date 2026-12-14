@@ -11,11 +11,13 @@ from .config import current
 from .local import autodeploy_apps, deployed_at
 from .models import Event, Run, WorkItem
 
-STAGES = ("triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
-ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.SECURITY, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT)
+STAGES = ("pitched", "triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
+ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.SECURITY, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT, WorkItem.Kind.PITCH)
+# The kind labels a Pitch carries; the Pitch badge shows the one it has.
+PITCH_KINDS = ("bug", "documentation", "enhancement", "standards", "refactor", "naming", "dead-code", "slop")
 # The Kanban's four Columns, each folding in the pipeline stages it names.
 COLUMNS = (
-    ("Not started", ("triage", "queued")),
+    ("Not started", ("pitched", "triage", "queued")),
     ("Building", ("implementing",)),
     ("On the PR", ("PR open", "CI", "review", "steward")),
     ("Shipped", ("merged", "deployed")),
@@ -60,6 +62,13 @@ class Row:
         if self.origin.kind != WorkItem.Kind.SECURITY:
             return ""
         return next((lb.split(":", 1)[1] for lb in self.origin.labels if lb.startswith("severity:")), "")
+
+    @property
+    def pitch_kind(self) -> str:
+        """The kind label a Pitch carries (`naming`, `bug`, ...); empty for anything else."""
+        if self.origin.kind != WorkItem.Kind.PITCH:
+            return ""
+        return next((k for k in PITCH_KINDS if k in self.origin.labels), "")
 
     @property
     def other(self) -> bool:
@@ -205,9 +214,13 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.stage, row.since, row.job = "queued", _since(events, "ready-for-agent") or origin.created_at, "waiting for the factory"
             if row.since and now - row.since > not_started:
                 row.waiting, row.waiting_since = "Not started", row.since + not_started
+        elif origin.kind == WorkItem.Kind.PITCH:
+            # Undecided: the Owner approves it (ready-for-agent), sends it to triage (needs-triage) or parks it (later).
+            row.stage, row.since, row.job = "pitched", origin.created_at, "waiting on you"
+            row.waiting, row.waiting_since = "Needs your decision", origin.created_at
         else:
             row.stage, row.since = "triage", origin.updated_at or origin.created_at
-        if row.stage == "implementing" and origin.kind == WorkItem.Kind.ISSUE and not retried:
+        if row.stage == "implementing" and origin.kind in (WorkItem.Kind.ISSUE, WorkItem.Kind.PITCH) and not retried:
             row.entered = implement.started_at if implement is not None else _since(events, "agent-working")
     # The steward hands an Agent PR over with ready-for-human on the PR itself, not on its origin.
     asks = labels | (set(pr.labels) if pr is not None else set())

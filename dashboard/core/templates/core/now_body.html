@@ -2,7 +2,7 @@
   <section class="needs" aria-label="Needs you">
     {% if needs %}<h2 class="nh">Needs you · {{ needs|length }}</h2>
     {% for r in needs %}<article class="nd">
-      <p class="hd">{% if r.other %}{% kind_badge "pr" %}{% else %}{% kind_badge r.origin.kind r.severity %}{% endif %}<a class="ref" href="{{ r.origin.url }}">{{ r.origin|ref }}</a><span class="app">{{ r.app }} · {{ r.waiting_since|age }}</span></p>
+      <p class="hd">{% if r.other %}{% kind_badge "pr" %}{% else %}{% kind_badge r.origin.kind r.pitch_kind r.severity %}{% endif %}<a class="ref" href="{{ r.origin.url }}">{{ r.origin|ref }}</a><span class="app">{{ r.app }} · {{ r.waiting_since|age }}</span></p>
       <p class="ti">{{ r.item.title }}</p>
       <p class="ft"><span class="job"><b>You</b> · {{ r.waiting }}</span>{% if r.pr and r.pr.ci_state == "green" %}<span class="ci ci-passed">CI passed</span>{% elif r.pr and r.pr.ci_state == "red" %}<span class="ci ci-failed">CI failed</span>{% elif r.pr and r.pr.ci_state == "pending" %}<span class="ci ci-running">CI running</span>{% endif %}</p>
       <a class="go" href="{{ r.target.url }}">{{ r.target_label }} →</a>

@@ -6,13 +6,13 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0009_run_usage'),
+        ('core', '0010_workitem_pitch'),
     ]
 
     operations = [
         migrations.AlterField(
             model_name='workitem',
             name='kind',
-            field=models.CharField(choices=[('issue', 'Issue'), ('agent_pr', 'Agent Pr'), ('other_pr', 'Other Pr'), ('incident', 'Incident'), ('security', 'Security'), ('retro', 'Retro'), ('report', 'Report')], max_length=16),
+            field=models.CharField(choices=[('issue', 'Issue'), ('agent_pr', 'Agent Pr'), ('other_pr', 'Other Pr'), ('incident', 'Incident'), ('security', 'Security'), ('retro', 'Retro'), ('report', 'Report'), ('pitch', 'Pitch')], max_length=16),
         ),
     ]

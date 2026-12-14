@@ -26,7 +26,7 @@ BACKFILL_RUN_PAGES = 10
 
 # Issues that have ever carried one of these are tracked: the factory's labels, and the ones that ask the Owner.
 FACTORY_LABELS = frozenset(
-    {"needs-triage", "ready-for-agent", "agent-working", "needs-info", "ready-for-human", "grill", "human", "large", "close"}
+    {"needs-triage", "ready-for-agent", "agent-working", "needs-info", "ready-for-human", "grill", "human", "large", "close", "pitch"}
 )
 # Ordered by precedence: a Board issue carrying several kind labels takes the first (a Security finding stays one when `incident` is added).
 BOARD_KINDS = {"security": WorkItem.Kind.SECURITY, "incident": WorkItem.Kind.INCIDENT, "retro": WorkItem.Kind.RETRO, "report": WorkItem.Kind.REPORT}
@@ -189,7 +189,7 @@ class Collector:
             if kind is None:
                 return
         else:
-            kind = WorkItem.Kind.ISSUE
+            kind = WorkItem.Kind.PITCH if "pitch" in labels else WorkItem.Kind.ISSUE
         changed = self._changed(i["updated_at"]) and not self.low
         tracked = is_board or (repo, i["number"]) in self.known or bool(FACTORY_LABELS & set(labels))
         events: list[dict[str, Any]] = []

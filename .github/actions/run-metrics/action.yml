@@ -8,8 +8,14 @@ inputs:
   issue:
     required: true
   kind:
-    description: implement, triage, steward or audit
+    description: implement, triage, steward, audit or sweep
     required: true
+  repo:
+    description: The repo the run is credited to. Defaults to this one; a sweep credits the repo it swept.
+    default: ""
+  name:
+    description: Artifact name suffix. Defaults to the issue number; a sweep passes the repo name.
+    default: ""
 runs:
   using: composite
   steps:
@@ -18,17 +24,18 @@ runs:
         EXEC: ${{ inputs.execution-file }}
         ISSUE: ${{ inputs.issue }}
         KIND: ${{ inputs.kind }}
+        REPO: ${{ inputs.repo || github.repository }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         [[ -n ${EXEC:-} && -f $EXEC ]] || exit 0
         # host/factory-report is the one place that decides what a run's numbers are.
         python3 "$GITHUB_ACTION_PATH/../../../host/factory-report" execution "$EXEC" \
-          --repo "$GITHUB_REPOSITORY" --issue "$ISSUE" --kind "$KIND" --run "$RUN_URL" > factory-metrics.json \
+          --repo "$REPO" --issue "$ISSUE" --kind "$KIND" --run "$RUN_URL" > factory-metrics.json \
           || { echo "::warning::factory-report could not read the execution file"; rm -f factory-metrics.json; exit 0; }
         cat factory-metrics.json
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: factory-metrics-${{ inputs.kind }}-${{ inputs.issue }}
+        name: factory-metrics-${{ inputs.kind }}-${{ inputs.name || inputs.issue }}
         path: factory-metrics.json
         if-no-files-found: ignore
         retention-days: 90

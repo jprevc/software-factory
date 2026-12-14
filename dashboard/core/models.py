@@ -13,6 +13,7 @@ class WorkItem(models.Model):
         SECURITY = "security"
         RETRO = "retro"
         REPORT = "report"
+        PITCH = "pitch"
 
     kind = models.CharField(max_length=16, choices=Kind.choices)
     repo = models.CharField(max_length=100)
