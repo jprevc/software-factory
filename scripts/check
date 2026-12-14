@@ -95,6 +95,21 @@ else
   echo "shellcheck not installed: skipped here"
 fi
 
+echo "== actions pinned: every third-party uses: is a full commit SHA (or a docker sha256 digest)"
+# Own (jprevc/software-factory/...@main) and local (./) references are exempt.
+unpinned() {
+  grep -rnE '^\s*(-\s+)?uses:' "$@" \
+    | grep -vE 'uses:\s+(\./|jprevc/software-factory/)' \
+    | grep -vE 'uses:\s+[^@[:space:]]+@[0-9a-f]{40}(\s|$)|uses:\s+docker://[^@[:space:]]+@sha256:[0-9a-f]{64}(\s|$)' || true
+}
+out=$(unpinned .github skills --include='*.yml')
+[ -z "$out" ] || { echo "$out"; echo "unpinned third-party uses: above (pin to a 40-character SHA)"; exit 1; }
+# The check itself must catch a tag, a short SHA and an unpinned docker image.
+probe=$(mktemp -d)
+printf 'x:\n  - uses: actions/checkout@v4\n  - uses: a/b@0123abc\n  - uses: docker://x/y:1\n  - uses: ./local\n  - uses: jprevc/software-factory/.github/actions/z@main\n' > "$probe/w.yml"
+n=$(unpinned "$probe" --include='*.yml' | wc -l); rm -rf "$probe"
+[ "$n" = 3 ] || { echo "the pinning check misses an unpinned uses:"; exit 1; }
+
 echo "== json and yaml parse"
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
 import glob, json, sys, yaml
