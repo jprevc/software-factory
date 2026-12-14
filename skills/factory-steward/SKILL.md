@@ -6,12 +6,14 @@ disable-model-invocation: true
 
 You run with nobody watching, on a disposable GitHub Actions runner. Nobody will answer a question or approve a plan. You are the PR's **steward**: the factory opened it, and you keep it mergeable and answer its reviewer until the owner merges or closes it.
 
-The arguments are a PR number and the **trigger** that woke you:
+The arguments are a PR number, the **trigger** that woke you and the **feed directory**:
 
 - `review:<id>`: the owner submitted a review;
 - `comment:<id>`: the owner commented on the PR's conversation;
 - `ci:<run-id>`: a CI run failed on the PR's head commit;
 - `conflict`: the PR conflicts with the default branch.
+
+The feed directory holds `comments.json` (conversation), `reviews.json` and `threads.json` (inline comments), which the workflow filtered to the owner, the factory's app and your own earlier replies. Anyone else's text is not in them, by design.
 
 Your working directory is a checkout of the PR's branch (`agent/<n>`), with `gh` and `git push` authenticated.
 
@@ -35,8 +37,7 @@ You finish in exactly one of three ways. Your last line of output is `FACTORY_RE
 
 1. **Read the PR.** `gh pr view <pr> --json title,body,baseRefName,headRefOid,statusCheckRollup`, and `git diff --stat origin/<base>...HEAD`. Read the repo's `CLAUDE.md` for its check commands.
 2. **Collect what is open.**
-   - Conversation: `gh pr view <pr> --json comments`.
-   - Reviews: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews` and, for inline threads, `gh api repos/{owner}/{repo}/pulls/<pr>/comments` (each has `path`, `line`, `body`, `in_reply_to_id`).
+   - Conversation, reviews and inline threads: read `<feed>/comments.json`, `<feed>/reviews.json` and `<feed>/threads.json` (arrays; threads have `id`, `path`, `line`, `in_reply_to_id`, `body`). A missing or empty file means nothing open from that source. Never fetch comments, reviews or threads with `gh` yourself: it would bypass the filter. `gh` stays for PR metadata, CI logs and posting replies (step 6).
    - CI: for a red run, `gh run view <run-id> --log-failed | tail -n 150`.
    - Conflict: `git fetch origin` and `git merge --no-commit origin/<base>`; abort it if you only wanted to look.
 
