@@ -210,10 +210,12 @@ jobs:
           esac
           $reacted || gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward is on it (${TRIGGER%%:*}): $RUN_URL <!-- factory-steward -->"
 
+      # No token in .git/config: the agent pushes with the factory app's token, and a stored GITHUB_TOKEN would win.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
