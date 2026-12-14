@@ -49,7 +49,7 @@ A PR from an `agent/*` branch, opened by implement in loop 1 or loop 2.
 _Avoid_: bot PR, factory PR
 
 **Other PR**:
-A PR in a collected repo from any branch but `agent/*`, such as one the Owner or an interactive session opened. The dashboard shows it as a Card of its own so it waits for review where the Owner looks; it has no origin and no Steward, and the metrics leave it out.
+A PR in a collected repo from any branch but `agent/*`, such as one the Owner or an interactive session opened. The dashboard shows it as a Card of its own so it waits for review where the Owner looks; it has no origin, the Steward keeps it only when the Owner opened it, and the metrics leave it out.
 _Avoid_: human PR, manual PR
 
 **Steward**:

@@ -140,7 +140,7 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.stage, row.since, row.job = "PR open", pr.created_at, "waiting for CI to report"
         elif pr.ci_state in ("pending", "red"):
             row.stage, row.since = "CI", pr.ci_started_at or pr.created_at
-            row.job = "CI running" if pr.ci_state == "pending" else "CI red" if pr.kind == WorkItem.Kind.OTHER_PR else "CI red, waiting for a steward round"
+            row.job = "CI running" if pr.ci_state == "pending" else "CI red" if pr.kind == WorkItem.Kind.OTHER_PR else "CI red, waiting for a steward round"  # a bot's Other PR gets none
         else:
             row.stage, row.since, row.job = "review", pr.ci_completed_at or pr.created_at, "waiting for your review"
         row.entered = None if pr.kind == WorkItem.Kind.OTHER_PR else pr.created_at  # an Other PR starts On the PR

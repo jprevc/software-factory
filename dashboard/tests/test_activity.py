@@ -106,6 +106,12 @@ def test_a_single_round_keeps_its_name() -> None:
     assert labels(threads()[0])[-1] == "Round 1"
 
 
+def test_a_steward_run_on_an_other_pr_is_a_round() -> None:
+    pr = WorkItem.objects.create(kind="other_pr", repo=REPO, number=48, title="By hand", url="https://x/pull/48", created_at=at(hours=3), branch="fix")
+    run(pr, "steward", at(hours=2))
+    assert labels(threads()[0]) == ["PR opened", "Round 1"]
+
+
 def test_run_stops_never_use_a_kind_colour() -> None:
     journey()
     thread = threads()[0]

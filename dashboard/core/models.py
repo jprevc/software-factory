@@ -96,7 +96,7 @@ class Run(models.Model):
     @property
     def is_round(self) -> bool:
         item = self.work_item
-        return self.kind == self.Kind.STEWARD and item is not None and item.kind == WorkItem.Kind.AGENT_PR
+        return self.kind == self.Kind.STEWARD and item is not None and item.kind in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR)
 
     @property
     def is_stuck(self) -> bool:
