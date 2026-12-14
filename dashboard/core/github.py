@@ -21,8 +21,8 @@ class Response:
     body: bytes
 
 
-# (url, request headers) -> Response. It never raises on an HTTP status.
-Transport = Callable[[str, dict[str, str]], Response]
+# (url, request headers) -> Response; a write passes `method=` and `body=` too. It never raises on an HTTP status.
+Transport = Callable[..., Response]
 
 
 class GitHubError(Exception):
@@ -34,10 +34,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def urllib_transport(url: str, headers: dict[str, str]) -> Response:
+def urllib_transport(url: str, headers: dict[str, str], method: str = "GET", body: bytes | None = None) -> Response:
     opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with opener.open(urllib.request.Request(url, headers=headers), timeout=30) as resp:
+        with opener.open(urllib.request.Request(url, headers=headers, method=method, data=body), timeout=30) as resp:
             return Response(resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read())
     except urllib.error.HTTPError as e:
         return Response(e.code, {k.lower(): v for k, v in e.headers.items()}, e.read())
@@ -46,6 +46,12 @@ def urllib_transport(url: str, headers: dict[str, str]) -> Response:
 def mint_token() -> str:
     """The factory's GitHub App token, minted the way the host scripts do: host/factory-github-token."""
     script = Path(__file__).resolve().parents[2] / "host" / "factory-github-token"
+    return subprocess.run([str(script)], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+
+def mint_dashboard_token() -> str:
+    """The Dashboard app's token, which may only write repository variables: host/factory-dashboard-token."""
+    script = Path(__file__).resolve().parents[2] / "host" / "factory-dashboard-token"
     return subprocess.run([str(script)], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
 
 
@@ -102,6 +108,55 @@ class Client:
         if "etag" in resp_headers:
             self.cache[url] = (resp_headers["etag"], text)
         return json.loads(text)
+
+    def _write(self, method: str, path: str, body: dict[str, str] | None = None) -> int:
+        """A write: the HTTP status, never an exception."""
+        url = API + path
+        self.api_calls += 1
+        headers = self._headers() | {"Content-Type": "application/json"}
+        resp = self.transport(url, headers, method=method, body=json.dumps(body).encode() if body is not None else None)
+        self._note_rate(resp.headers)
+        return resp.status
+
+    def installation_repos(self) -> list[str]:
+        """Every repo (owner/name) the app is installed on."""
+        names: list[str] = []
+        page = 1
+        while True:
+            data = self.get(f"/installation/repositories?per_page=100&page={page}")
+            names += [r["full_name"] for r in data["repositories"]]
+            if len(data["repositories"]) < 100:
+                return names
+            page += 1
+
+    def get_variable(self, repo: str, name: str) -> str | None:
+        """A repository variable's value, or None when the repo has none."""
+        url = f"{API}/repos/{repo}/actions/variables/{name}"
+        self.api_calls += 1
+        resp = self.transport(url, self._headers())
+        self._note_rate(resp.headers)
+        if resp.status == 404:
+            return None
+        if resp.status != 200:
+            self.errors += 1
+            self.last_error = f"GET {url}: HTTP {resp.status}"
+            raise GitHubError(self.last_error)
+        return str(json.loads(resp.body)["value"])
+
+    def set_variable(self, repo: str, name: str, value: str) -> None:
+        """Update the variable, or create it when the repo has none."""
+        base = f"/repos/{repo}/actions/variables"
+        status = self._write("PATCH", f"{base}/{name}", {"name": name, "value": value})
+        if status == 404:
+            status = self._write("POST", base, {"name": name, "value": value})
+        if status not in (200, 201, 204):
+            raise GitHubError(f"HTTP {status}")
+
+    def delete_variable(self, repo: str, name: str) -> None:
+        """Delete the variable; a repo that has none is already as asked."""
+        status = self._write("DELETE", f"/repos/{repo}/actions/variables/{name}")
+        if status not in (200, 204, 404):
+            raise GitHubError(f"HTTP {status}")
 
     def get_zip(self, path: str) -> bytes | None:
         """An artifact's zip: GitHub redirects to blob storage, which must not see the token.

@@ -233,6 +233,6 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .cfg-row input,.cfg-row select{font:inherit;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--panel);border:1px solid var(--rule);padding:4px 8px}
 .cfg-row.bad input,.cfg-row.bad select{border-color:var(--bad)}
 .cfg-note{grid-column:1;color:var(--muted);font-size:13px}.cfg-err{grid-column:1/-1;color:var(--bad);font-size:13px}.cfg-err::before{content:"✕ "}
-.cfg-ok{color:var(--good)}.cfg-ok::before{content:"✓ "}
+.cfg-results{list-style:none;margin:.4rem 0;padding:0}.cfg-ok{color:var(--good)}.cfg-ok::before{content:"✓ "}
 .cfg-actions button,.cfg-row button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--rule);padding:6px 14px;cursor:pointer}
 @media(max-width:600px){.cfg-row{grid-template-columns:1fr}}
