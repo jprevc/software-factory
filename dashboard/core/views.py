@@ -14,13 +14,10 @@ from django.http import (
     Http404,
     HttpRequest,
     HttpResponse,
-    HttpResponseNotAllowed,
-    HttpResponseRedirect,
     JsonResponse,
 )
 from django.shortcuts import render
 from django.utils import timezone
-from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
 from . import model_setting, numbers
@@ -82,20 +79,6 @@ def _worktrees(request: HttpRequest) -> bool:
     """Whether this browser opted in to the open-in-worktree action."""
     return request.COOKIES.get(WORKTREE_COOKIE) == "1"
 
-
-def worktrees(request: HttpRequest) -> HttpResponse:
-    """The footer switch: POST `on=1` sets the long-lived cookie, anything else clears it."""
-    if request.method != "POST":
-        return HttpResponseNotAllowed(["POST"])
-    target = request.POST.get("next", "/")
-    if not url_has_allowed_host_and_scheme(target, allowed_hosts=None) or target.startswith("//"):
-        target = "/"
-    response = HttpResponseRedirect(target)
-    if request.POST.get("on") == "1":
-        response.set_cookie(WORKTREE_COOKIE, "1", max_age=10 * 365 * 86400, samesite="Lax", httponly=True)
-    else:
-        response.delete_cookie(WORKTREE_COOKIE, samesite="Lax")
-    return response
 
 
 def _context(key: str) -> dict[str, Any]:
