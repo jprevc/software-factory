@@ -55,6 +55,13 @@
       "checkout": "~/Documents/git/software-factory",
       "branch": "main",
       "deploy": "~/.local/bin/deploy-factory-dashboard"
+    },
+    {
+      "name": "factory-host",
+      "repo": "jprevc/software-factory",
+      "checkout": "~/Documents/git/software-factory",
+      "branch": "main",
+      "deploy": "~/.local/bin/deploy-factory-host"
     }
   ]
 }
