@@ -190,7 +190,7 @@ def test_pipeline_lists_open_origins_with_their_pr_and_leaves_out_parked_and_don
 
 
 def test_every_stage_maps_to_one_column() -> None:
-    assert [column_of(st) for st in STAGES] == [0, 0, 1, 2, 2, 2, 2, 3, 3]
+    assert [column_of(st) for st in STAGES] == [0, 0, 0, 1, 2, 2, 2, 2, 3, 3]
     assert [name for name, _ in COLUMNS] == ["Not started", "Building", "On the PR", "Shipped"]
 
 
@@ -379,3 +379,22 @@ def test_a_cell_folds_after_six_cards_and_waiting_cards_never_fold() -> None:
                                 created_at=NOW - timedelta(hours=5), updated_at=NOW - timedelta(hours=5))
     (k,) = kanban(pipeline(CFG, NOW), CFG, NOW)
     assert k.shown[0] == 9 and len(k.cells[0]) == 9
+
+
+def test_an_undecided_pitch_is_a_card_that_needs_the_owner() -> None:
+    row = derive(origin(kind="pitch", labels=["pitch", "naming"]), None, [], [], DEPLOYED, NOW)
+    assert row is not None
+    assert (row.stage, row.waiting, row.pitch_kind) == ("pitched", "Needs your decision", "naming")
+    assert column_of(row.stage) == 0
+
+
+@pytest.mark.parametrize(("label", "want"), [("needs-triage", "triage"), ("ready-for-agent", "queued")])
+def test_a_decided_pitch_moves_on_and_keeps_its_badge(label: str, want: str) -> None:
+    row = derive(origin(kind="pitch", labels=["pitch", "naming", label]), None, [], [], DEPLOYED, NOW)
+    assert row is not None
+    assert (row.stage, row.pitch_kind) == (want, "naming")
+
+
+def test_a_parked_or_closed_pitch_leaves_the_kanban() -> None:
+    assert derive(origin(kind="pitch", labels=["pitch", "later"]), None, [], [], DEPLOYED, NOW) is None
+    assert derive(origin(2, kind="pitch", labels=["pitch"], state="closed"), None, [], [], DEPLOYED, NOW) is None

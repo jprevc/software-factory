@@ -68,7 +68,7 @@ def test_an_other_pr_is_a_card_with_the_pr_badge_and_its_own_ref_once() -> None:
 def test_the_four_columns_name_the_stages_they_fold_in() -> None:
     html = body()
     heads = re.findall(r'<h2 class="chd">([^<]+)<span class="sub">([^<]+)<', html)
-    assert heads == [("Not started", "triage · queued"), ("Building", "implementing"),
+    assert heads == [("Not started", "pitched · triage · queued"), ("Building", "implementing"),
                      ("On the PR", "PR open · CI · review · steward"), ("Shipped", "merged · deployed")]
 
 
