@@ -15,7 +15,7 @@ TIMEOUT_S = 150
 
 
 def reading_script() -> Path:
-    return Path(os.environ.get("FACTORY_USAGE_READING") or Path(__file__).resolve().parents[5] / ".github/actions/usage-gate/usage-reading")
+    return Path(os.environ.get("FACTORY_USAGE_READING") or Path(__file__).resolve().parents[4] / ".github/actions/usage-gate/usage-reading")
 
 
 class Command(BaseCommand):

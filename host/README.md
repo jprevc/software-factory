@@ -57,7 +57,7 @@ Owner steps on bosgame:
 claude setup-token            # prints a subscription token
 install -m 600 /dev/null ~/.config/factory-dashboard/claude-token   # after mkdir -p ~/.config/factory-dashboard
 $EDITOR ~/.config/factory-dashboard/claude-token                    # paste the token, nothing else
-ln -sf ~/Documents/git/software-factory/host/systemd/factory-dashboard-usage.{service,timer} ~/.config/systemd/user/
+cp ~/Documents/git/software-factory/host/systemd/factory-dashboard-usage.{service,timer} ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now factory-dashboard-usage.timer
 ```
