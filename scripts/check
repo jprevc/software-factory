@@ -57,6 +57,9 @@ echo "== board-push: a booby-trapped clone runs nothing, and the commits still l
   [ "$rc" = 3 ] || { echo "no new commits should exit 3, got $rc"; exit 1; }
 )
 
+echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
+scripts/test-autodeploy
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do
