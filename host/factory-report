@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """factory-report: loop 4, the weekly efficiency report.
 
-  factory-report execution FILE --repo R --issue N --kind K --run URL
+  factory-report execution FILE --repo R [--issue N] --kind K --run URL
       Summarise one factory run's claude-code-action execution file into factory-metrics.json
       (numbers and tool names only: the artifact of a public repo is public). Used by
       .github/actions/run-metrics.
@@ -174,7 +174,7 @@ def execution(args):
     found = re.findall(r"FACTORY_RESULT: ([a-z-]+)", text)
     sizes = [s for _, _, s in t.big]
     out = {
-        "repo": args.repo, "issue": int(args.issue), "kind": args.kind, "run": args.run,
+        "repo": args.repo, "issue": int(args.issue) if args.issue else None, "kind": args.kind, "run": args.run,
         "result": found[-1] if found else "",
         "turns": r.get("num_turns"), "duration_ms": r.get("duration_ms"),
         "cost_estimate_usd": r.get("total_cost_usd"), "token_usage": r.get("usage"), "subtype": r.get("subtype"),
@@ -483,8 +483,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("execution")
     e.add_argument("file")
-    for a in ("--repo", "--issue", "--kind", "--run"):
+    for a in ("--repo", "--kind", "--run"):
         e.add_argument(a, required=True)
+    e.add_argument("--issue", default="")  # a Sweep has none: it names the swept repo with --repo
     s = sub.add_parser("sessions")
     s.add_argument("--days", type=int, default=8)
     s.add_argument("--root", default="~/.claude/projects")

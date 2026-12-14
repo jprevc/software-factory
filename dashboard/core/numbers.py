@@ -19,12 +19,12 @@ from .local import deployed_at
 from .models import Deploy, Run, WorkItem
 
 WINDOW_DAYS: dict[str, int | None] = {"7d": 7, "30d": 30, "90d": 90, "all": None}
-# The Run kinds the Runs chart stacks, bottom first. Audit and retro share the last ramp step.
+# The Run kinds the Runs chart stacks, bottom first. Audit, retro and the Sweeps share the last ramp step.
 RUN_KIND_GROUPS: list[tuple[str, tuple[str, ...]]] = [
     ("Triage", (Run.Kind.TRIAGE,)),
     ("Implement", (Run.Kind.IMPLEMENT,)),
     ("Steward", (Run.Kind.STEWARD,)),
-    ("Audit & retro", (Run.Kind.AUDIT, Run.Kind.RETRO)),
+    ("Audit, retro & sweep", (Run.Kind.AUDIT, Run.Kind.RETRO, Run.Kind.SWEEP, Run.Kind.SECURITY_SWEEP)),
 ]
 # A steward stops after this many Rounds (ADR 0011); the Rounds histogram has a bucket per count up to ROUNDS_TOP.
 ROUND_LIMIT = 2
@@ -271,7 +271,7 @@ def _deploys(window: Window, repos: Collection[str], apps: dict[str, str]) -> De
 
 # What the Owner is asked for: these labels on an open issue or Incident, or any open Agent PR (waiting to be merged).
 WAITING_LABELS = frozenset({"needs-info", "ready-for-human", "grill", "human", "large", "close"})
-KIND_ORDER = ("implement", "triage", "steward", "audit", "retro")
+KIND_ORDER = ("implement", "triage", "steward", "audit", "retro", "sweep", "security-sweep")
 
 
 def _hours(a: datetime, b: datetime) -> float:

@@ -1,5 +1,7 @@
+import io
 import json
 import re
+import zipfile
 from datetime import timedelta
 from pathlib import Path
 
@@ -462,3 +464,39 @@ def test_a_runs_usage_is_stored_from_its_metrics_and_absent_when_it_has_none() -
     without = RunData("o/a", 2, "j", "implement", 1, base, {"turns": 1})
     assert _run_fields(with_usage, None)["usage"] == usage
     assert _run_fields(without, None)["usage"] is None
+
+
+# -- sweeps
+
+SWEPT = "jprevc/listing-watch"
+
+
+@pytest.mark.parametrize(("name", "parsed"), [
+    ("sweep (jprevc/listing-watch)", ("sweep", SWEPT)),
+    ("factory / sweep / sweep (jprevc/listing-watch)", ("sweep", SWEPT)),
+    ("factory / security-sweep / security-sweep (jprevc/listing-watch)", ("security-sweep", SWEPT)),
+    ("factory / sweep / route", None),
+    ("sweep (12)", None),
+])
+def test_parse_job_reads_a_sweeps_swept_repo(name: str, parsed: tuple[str, str] | None) -> None:
+    assert parse_job(name) == parsed
+
+
+@pytest.mark.parametrize(("workflow_repo", "kind"), [(APP_REPO, "sweep"), (BOARD, "security-sweep")])
+def test_a_sweep_run_is_credited_to_the_swept_repo_with_its_artifact(fake: FakeGitHub, workflow_repo: str, kind: str) -> None:
+    run_id, artifact_id = 7001, 7002
+    job = {"name": f"factory / {kind} / {kind} ({SWEPT})", "status": "completed", "conclusion": "success",
+           "html_url": f"https://github.com/{workflow_repo}/actions/runs/{run_id}/job/1",
+           "started_at": "2026-12-11T17:00:00Z", "completed_at": "2026-12-11T17:05:00Z"}
+    fake.route(f"/repos/{workflow_repo}/actions/runs?status=completed", {"workflow_runs": [{"id": run_id, "name": "factory", "updated_at": "2026-12-11T17:05:00Z"}]})
+    fake.route(f"/repos/{workflow_repo}/actions/runs/{run_id}/jobs", {"jobs": [job]})
+    fake.route(f"/repos/{workflow_repo}/actions/artifacts", {"artifacts": [
+        {"id": artifact_id, "name": f"factory-metrics-{kind}-listing-watch", "expired": False, "workflow_run": {"id": run_id}}]})
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("factory-metrics.json", json.dumps({"result": "pitched" if kind == "sweep" else "filed", "turns": 7, "duration_ms": 300000, "cost_estimate_usd": 1.25}))
+    fake.zips[f"/repos/{workflow_repo}/actions/artifacts/{artifact_id}/zip"] = buf.getvalue()
+    collect(fake)
+    swept = Run.objects.get(run_id=run_id)
+    assert (swept.repo, swept.kind, swept.work_item, swept.cost_usd, swept.turns) == (SWEPT, kind, None, 1.25, 7)
+    assert swept.result == ("pitched" if kind == "sweep" else "filed")

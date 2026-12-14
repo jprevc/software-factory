@@ -69,11 +69,13 @@ class Run(models.Model):
         STEWARD = "steward"
         AUDIT = "audit"
         RETRO = "retro"
+        SWEEP = "sweep"
+        SECURITY_SWEEP = "security-sweep"
 
     repo = models.CharField(max_length=100)
     run_id = models.BigIntegerField()
     job = models.CharField(max_length=200)
-    kind = models.CharField(max_length=12, choices=Kind.choices)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
     work_item = models.ForeignKey(WorkItem, on_delete=models.SET_NULL, null=True, related_name="runs")
     status = models.CharField(max_length=20, default="")  # queued, in_progress or completed
     conclusion = models.CharField(max_length=20, default="", blank=True)

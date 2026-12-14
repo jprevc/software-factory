@@ -14,8 +14,8 @@
   --kind-report-bg:#ffc20e;--kind-report-fg:#1a1300;
   --kind-retro-bg:#8f9bd0;--kind-retro-fg:#0b1230;
   --kind-pitch-bg:#c58bff;--kind-pitch-fg:#1a0b30;
-  --kind-host-bg:#34437e;--kind-host-fg:#f4f6fb;
-  /* Run kinds: Triage, Implement, Steward, Audit & retro. */
+  --kind-host-bg:#34437e;--kind-host-fg:#f4f6fb;--kind-sweep-bg:#34437e;--kind-sweep-fg:#f4f6fb;
+  /* Run kinds: Triage, Implement, Steward, Audit, retro & sweep. */
   --run-triage:#b5ecf3;--run-implement:#5fcbdc;--run-steward:#2a9bb4;--run-audit:#1d6f8a;
   --f-body:Barlow,system-ui,sans-serif;--f-label:"Barlow Condensed",Barlow,system-ui,sans-serif;
   --gutter:36px;
@@ -31,7 +31,7 @@
   --kind-report-bg:#ffc20e;--kind-report-fg:#1a1300;
   --kind-retro-bg:#5a66a0;--kind-retro-fg:#f3f5fa;
   --kind-pitch-bg:#7a35c9;--kind-pitch-fg:#ffffff;
-  --kind-host-bg:#b9c3e3;--kind-host-fg:#0b1230;
+  --kind-host-bg:#b9c3e3;--kind-host-fg:#0b1230;--kind-sweep-bg:#b9c3e3;--kind-sweep-fg:#0b1230;
   --run-triage:#5fc3d4;--run-implement:#2a9bb4;--run-steward:#177a92;--run-audit:#0d5468;
   color-scheme:light;
 }}
