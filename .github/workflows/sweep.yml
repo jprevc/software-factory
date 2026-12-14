@@ -66,7 +66,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "FACTORY_SWEEP=$RUNNER_TEMP/factory-sweep" >> "$GITHUB_ENV"
-          echo "slug=${REPO//\//-}" >> "$GITHUB_OUTPUT"
           echo "name=${REPO#*/}" >> "$GITHUB_OUTPUT"
           # This repo's config, from its default branch: the workspace stays free for the swept repo.
           gh api "repos/$GITHUB_REPOSITORY/contents/config/sweep.json" --jq .content | base64 -d > "$RUNNER_TEMP/sweep.json"
@@ -231,4 +230,4 @@ jobs:
           issue: "0"
           kind: sweep
           repo: ${{ matrix.repo }}
-          name: ${{ steps.prep.outputs.slug }}
+          name: ${{ steps.prep.outputs.name }}
