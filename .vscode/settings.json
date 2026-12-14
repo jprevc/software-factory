@@ -1,5 +1,6 @@
 {
     // The only Python environment is the dashboard's (the root pyproject.toml holds lint settings, not a project).
     // Without this, a new worktree gets an empty root .venv as its interpreter.
+    // `wt` (~/git/home/bin/wt) reads this path, so it runs uv sync in dashboard/ and opens VS Code with that .venv.
     "python.defaultInterpreterPath": "${workspaceFolder}/dashboard/.venv/bin/python"
 }
