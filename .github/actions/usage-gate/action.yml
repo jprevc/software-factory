@@ -1,0 +1,24 @@
+# Skips a Sweep's agent when a Usage window runs high (ADR 0018). Call it after the cap gate and before the agent:
+# the reading is one tool-less Haiku call, so a repo at its cap costs none. Fails open: no reading means go=true.
+name: usage gate
+description: Output go=false when the five-hour or seven-day Usage window is at or above the threshold.
+inputs:
+  oauth_token:
+    description: CLAUDE_CODE_OAUTH_TOKEN.
+    required: true
+  threshold:
+    description: Percent; usage_threshold from config/sweep.json.
+    required: true
+outputs:
+  go:
+    description: "`false` when a window is at or above the threshold, else `true`."
+    value: ${{ steps.gate.outputs.go }}
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: bash
+      env:
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.oauth_token }}
+        THRESHOLD: ${{ inputs.threshold }}
+      run: '"$GITHUB_ACTION_PATH/gate" "$THRESHOLD"'
