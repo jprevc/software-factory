@@ -164,6 +164,8 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .card .via .ref{font-weight:400;color:var(--muted)}
 .card .ti{margin-top:5px;font-size:14px;line-height:1.35;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .card .ft{margin-top:7px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;color:var(--muted)}
+.card .deps{margin-top:5px;font-size:13px;color:var(--muted)}
+.card .deps .bl{color:var(--ink);font-weight:600}
 .card .job{color:var(--ink)}
 .card .wtc{margin-left:auto}.card .wt{margin-left:0}
 .i{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-right:4px}

@@ -35,6 +35,12 @@ for repo in REPOS:
 # A Card that moved into On the PR 3 min ago: the Kanban shows a ghost for it in Building.
 fresh = WorkItem.objects.create(kind="issue", repo="demo/blog", number=20, title="Demo fresh PR", url="https://example.invalid/demo/blog/20",
                                 labels=["agent-working"], created_at=now - timedelta(hours=2), updated_at=now - timedelta(hours=1))
+# Dependency lines on Now cards: one blocked issue, one blocking issue, one both. The base side predates the fields.
+has_deps = any(f.name == "blocked_by" for f in WorkItem._meta.fields)
+for number, by, blocks in ((22, 2, 0), (23, 0, 1), (24, 1, 3)):
+    WorkItem.objects.create(kind="issue", repo="demo/blog", number=number, title=f"Demo dependency {number}", url=f"https://example.invalid/demo/blog/{number}",
+                            labels=["ready-for-agent"], created_at=now - timedelta(hours=5), updated_at=now - timedelta(hours=4),
+                            **({"blocked_by": by, "blocking": blocks} if has_deps else {}))
 WorkItem.objects.create(kind="agent_pr", repo="demo/blog", number=21, title="Demo fresh PR", url="https://example.invalid/demo/blog/21",
                         state="open", origin_repo=fresh.repo, origin_number=fresh.number, ci_state="pending", created_at=now - timedelta(minutes=3))
 
