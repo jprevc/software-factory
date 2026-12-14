@@ -232,6 +232,23 @@ def test_a_ghost_sits_below_the_live_cards_and_is_not_a_card_or_a_need() -> None
     assert len(cards(html)) == 2 and "need" not in kanban(html)
 
 
+def test_a_long_cell_shows_six_cards_and_a_button_for_the_rest() -> None:
+    for n in range(1, 10):
+        item(n + 100, [], kind="agent_pr", state="merged", closed_at=NOW - timedelta(hours=n), origin_repo=REPO, origin_number=n)
+        item(n, ["x"], state="closed")
+    cell = kanban(body()).split('<div class="cell"')[4]
+    assert cell.count("<article") == 9 and cell.count(" hidden data-folded") == 3
+    assert 'aria-expanded="false" aria-controls="cell-0-3" data-fold="app|Shipped">Show 3 more</button>' in cell
+    assert 'id="cell-0-3"' in kanban(body())
+
+
+def test_a_cell_of_six_has_no_button() -> None:
+    for n in range(1, 7):
+        item(n, ["needs-triage"])
+    html = kanban(body())
+    assert "data-fold=" not in html and "data-folded" not in html
+
+
 def test_a_card_says_what_blocks_it_and_what_it_blocks() -> None:
     item(1, ["ready-for-agent"], blocked_by=2)
     item(2, ["ready-for-agent"], blocking=1)

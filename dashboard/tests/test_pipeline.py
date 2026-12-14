@@ -323,3 +323,27 @@ def test_a_two_column_jump_leaves_one_ghost_in_the_previous_column() -> None:
     agent_pr(o, state="merged", closed_at=NOW - timedelta(minutes=2), created_at=NOW - timedelta(minutes=3))
     run(o, "implement", status="completed", minutes=3)
     assert [ghosts_of(c) for c in range(3)] == [[], [], ["t1"]]
+
+
+def plain_cells() -> list[list[WorkItem]]:
+    (k,) = [k for k in kanban(pipeline(CFG, NOW), CFG, NOW) if k.app == "plain"]
+    return [[r.origin for r in c] for c in k.cells]
+
+
+def test_shipped_lists_the_card_that_reached_its_end_stage_last_first() -> None:
+    for number, hours in [(1, 10), (2, 2), (3, 20)]:
+        plain_merge(number, hours)
+    assert [o.number for o in plain_cells()[3]] == [2, 1, 3]
+
+
+def test_a_cell_folds_after_six_cards_and_waiting_cards_never_fold() -> None:
+    for number in range(1, 9):
+        plain_merge(number, number)
+    (k,) = kanban(pipeline(CFG, NOW), CFG, NOW)
+    assert k.shown == [6, 6, 6, 6] and len(k.cells[3]) == 8
+
+    for number in range(20, 29):  # nine items queued long enough to need the Owner
+        WorkItem.objects.create(kind="issue", repo="o/plain", number=number, title="q", url="https://x/q", labels=["ready-for-agent"],
+                                created_at=NOW - timedelta(hours=5), updated_at=NOW - timedelta(hours=5))
+    (k,) = kanban(pipeline(CFG, NOW), CFG, NOW)
+    assert k.shown[0] == 9 and len(k.cells[0]) == 9

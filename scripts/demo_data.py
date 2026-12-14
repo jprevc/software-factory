@@ -44,6 +44,14 @@ for number, by, blocks in ((22, 2, 0), (23, 0, 1), (24, 1, 3)):
 WorkItem.objects.create(kind="agent_pr", repo="demo/blog", number=21, title="Demo fresh PR", url="https://example.invalid/demo/blog/21",
                         state="open", origin_repo=fresh.repo, origin_number=fresh.number, ci_state="pending", created_at=now - timedelta(minutes=3))
 
+# An app whose Shipped cell overflows: nine PRs merged in the last day, so the cell folds behind "Show 3 more".
+for i in range(1, 10):
+    shipped = now - timedelta(hours=i)
+    WorkItem.objects.create(kind="issue", repo="demo/busy", number=i, title=f"Demo shipped change {i}", url=f"https://example.invalid/demo/busy/{i}",
+                            state="closed", created_at=shipped - timedelta(hours=3), updated_at=shipped, closed_at=shipped)
+    WorkItem.objects.create(kind="agent_pr", repo="demo/busy", number=100 + i, title=f"Demo shipped change {i}", url=f"https://example.invalid/demo/busy/{100 + i}",
+                            state="merged", origin_repo="demo/busy", origin_number=i, created_at=shipped - timedelta(hours=1), closed_at=shipped)
+
 for run_id in range(1, 160):
     started = now - timedelta(days=rng.random() * 85, hours=rng.random() * 24)
     kind = rng.choice(KINDS)
