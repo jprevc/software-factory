@@ -40,8 +40,11 @@ WorkItem.objects.create(kind="agent_pr", repo="demo/blog", number=21, title="Dem
 
 # An app whose Shipped cell overflows: nine PRs merged in the last day, so the cell folds behind "Show 3 more".
 for i in range(1, 10):
-    WorkItem.objects.create(kind="agent_pr", repo="demo/busy", number=i, title=f"Demo shipped change {i}", url=f"https://example.invalid/demo/busy/{i}",
-                            state="merged", created_at=now - timedelta(hours=i + 2), updated_at=now - timedelta(hours=i), closed_at=now - timedelta(hours=i))
+    shipped = now - timedelta(hours=i)
+    WorkItem.objects.create(kind="issue", repo="demo/busy", number=i, title=f"Demo shipped change {i}", url=f"https://example.invalid/demo/busy/{i}",
+                            state="closed", created_at=shipped - timedelta(hours=3), updated_at=shipped, closed_at=shipped)
+    WorkItem.objects.create(kind="agent_pr", repo="demo/busy", number=100 + i, title=f"Demo shipped change {i}", url=f"https://example.invalid/demo/busy/{100 + i}",
+                            state="merged", origin_repo="demo/busy", origin_number=i, created_at=shipped - timedelta(hours=1), closed_at=shipped)
 
 for run_id in range(1, 160):
     started = now - timedelta(days=rng.random() * 85, hours=rng.random() * 24)
