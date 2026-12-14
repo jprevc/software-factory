@@ -147,8 +147,9 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
         else:
             row.stage, row.since, row.job = "review", pr.ci_completed_at or pr.created_at, "waiting for your review"
         row.entered = None if pr.kind == WorkItem.Kind.OTHER_PR else pr.created_at  # an Other PR starts On the PR
-        if pr.conflict:
-            row.waiting, row.waiting_since = "Merge conflict", row.since
+        # A conflict is the steward's to merge: it reaches the Owner only as ready-for-human, when the steward gives up.
+        if pr.conflict and steward is None:
+            row.job = "merge conflict" if pr.kind == WorkItem.Kind.OTHER_PR else "merge conflict, waiting for a steward round"
     else:
         if origin.state != "open":
             return None
@@ -176,8 +177,10 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.stage, row.since = "triage", origin.updated_at or origin.created_at
         if row.stage == "implementing" and origin.kind == WorkItem.Kind.ISSUE and not retried:
             row.entered = implement.started_at if implement is not None else _since(events, "agent-working")
+    # The steward hands an Agent PR over with ready-for-human on the PR itself, not on its origin.
+    asks = labels | (set(pr.labels) if pr is not None else set())
     for label, why in WAITING_LABELS.items():
-        if label in labels:
+        if label in asks:
             row.waiting, row.waiting_since = why, _since(events, label) or origin.updated_at
             if not row.running:
                 row.job = "waiting on you"

@@ -1,0 +1,40 @@
+# After an agent pushes to a PR, hands a conflict with the default branch to the steward. The steward's gate
+# otherwise sees conflicts only on a push to the default branch, so it misses one that the agent's own push
+# makes, or a push that lands on the default branch while the agent works.
+# With the factory app's token it posts the marked comment that starts a conflict round (steward.yml's gate
+# caps those rounds). Without it the PR is labelled ready-for-human, as the gate's push branch does.
+name: factory conflict handoff
+description: Start a steward conflict round if the PR now conflicts with its base.
+inputs:
+  pr:
+    description: The PR's number or URL.
+    required: true
+  app-token:
+    description: The factory app's token, or empty.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PR: ${{ inputs.pr }}
+        APP_TOKEN: ${{ inputs.app-token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        [[ -n $PR ]] || exit 0
+        # GitHub works out mergeability lazily after a push: ask until it stops saying UNKNOWN.
+        for _ in 1 2 3 4 5 6; do
+          read -r state mergeable base held < <(gh pr view "$PR" --json state,mergeable,baseRefName,labels \
+            -q '"\(.state) \(.mergeable) \(.baseRefName) \(.labels | any(.name == "ready-for-human"))"')
+          [[ $mergeable == UNKNOWN ]] || break
+          sleep 10
+        done
+        echo "#$PR: $state, $mergeable"
+        [[ $state == OPEN && $mergeable == CONFLICTING && $held == false ]] || exit 0
+        if [[ -n $APP_TOKEN ]]; then
+          GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "🏭 This PR now conflicts with \`$base\`, so the steward will merge it in. <!-- factory-conflict -->"
+        else
+          gh pr edit "$PR" --add-label ready-for-human
+          gh pr comment "$PR" --body "🏭 This PR conflicts with \`$base\`. Without the factory app's secrets (\`factory-token\`) the steward can't start on its own, so it's yours: a comment hands it back."
+        fi
