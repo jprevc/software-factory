@@ -106,7 +106,8 @@ def extract(comment):
 def main(argv):
     if len(argv) >= 3 and argv[1] == "check":
         found = check(argv[2])
-        print("\n".join(found))
+        if found:  # nothing at all on a pass: audit-check treats any output as a problem
+            print("\n".join(found))
         return 1 if found else 0
     if len(argv) >= 3 and argv[1] == "embed":
         audit = json.loads((Path(argv[2]) / "audit.json").read_text())

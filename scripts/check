@@ -173,6 +173,15 @@ want = json.loads(json.dumps(tricky))
 want["changed"][0]["pr"] = pr_url
 if fac.extract("prose\n\n" + block + "\nPR: x") != want:
     print("embed does not round-trip"); bad += 1
+
+import contextlib, io, pathlib, tempfile
+with tempfile.TemporaryDirectory() as d:  # audit-check reads any output, even a newline, as a problem
+    pathlib.Path(d, "audit.json").write_text('{"summary": "s"}')
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = fac.main(["factory-audit-check", "check", d])
+    if code != 0 or out.getvalue():
+        print(f"check of a good audit.json: exit {code}, printed {out.getvalue()!r}"); bad += 1
 sys.exit(bad and 1)
 PY
 
