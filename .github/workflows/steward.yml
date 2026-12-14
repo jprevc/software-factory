@@ -69,6 +69,7 @@ jobs:
 
           # The PRs the steward keeps: open, from a branch of this repo (never a fork's), and either the
           # factory's (agent/*) or the owner's own. Not a bot's: Dependabot stops updating a PR someone else pushed to.
+          # shellcheck disable=SC2016 # $o is a jq variable, not a shell one
           kept='select((.isCrossRepository | not) and ((.headRefName | startswith("agent/")) or .author.login == $o))'
           # One open PR the steward keeps: prints its branch, head sha and whether it is a draft.
           kept_pr() {
