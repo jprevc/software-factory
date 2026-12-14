@@ -118,11 +118,11 @@ _Avoid_: vulnerability Pitch, security Incident
 ## The dashboard
 
 **Work item**:
-Anything the dashboard shows the factory working on: an App repo issue, an Agent PR, an Other PR, an Incident, a Retro or a Report. An Agent PR comes from one of the others, its origin; an Other PR has none. Each kind has its own badge, so the kinds are never confused.
+Anything the dashboard shows the factory working on: an App repo issue, a Pitch, an Agent PR, an Other PR, an Incident, a Security finding, a Retro or a Report. An Agent PR comes from one of the others, its origin; an Other PR has none. Each kind has its own badge, so the kinds are never confused. A Pitch's badge also shows its kind label (`bug`, `naming`, …), and a Security finding's badge shows its severity.
 _Avoid_: ticket, item, link
 
 **Run**:
-One execution of a factory skill (triage, implement, steward, audit or retro) on one Work item, with its duration, turns, cost estimate and result.
+One execution of a factory skill (triage, implement, steward, audit or retro) on one Work item, with its duration, turns, cost estimate and result. A Sweep or a security Sweep is a Run on a whole App repo instead: it has no Work item, it is credited to the swept repo, and it never appears on the Kanban.
 _Avoid_: job, session
 
 **Deploy**:
@@ -138,7 +138,7 @@ The view on Now of every origin Work item in flight, as Cards in Columns by pipe
 _Avoid_: board (that is the Board), line map
 
 **Card**:
-One origin Work item on the Kanban (an App repo issue, Incident, Retro or Report), with its Agent PR shown inside it, or one Other PR on its own. A Card that needs the Owner looks different from the rest.
+One origin Work item on the Kanban (an App repo issue, Pitch, Incident, Security finding, Retro or Report), with its Agent PR shown inside it, or one Other PR on its own. A Card that needs the Owner looks different from the rest. An undecided Pitch and an open Security finding wait in Not started as Cards that need the Owner. An approved Pitch moves on like any issue and keeps its badge. A parked Pitch leaves the Kanban.
 _Avoid_: ticket, train, tile
 
 **Column**:
