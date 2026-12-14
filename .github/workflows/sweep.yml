@@ -40,6 +40,8 @@ jobs:
         with:
           token: ${{ steps.app.outputs.token }}
           only: ${{ inputs.repo }}
+          # This repo's Actions logs are public: a private App repo is left to the Board's security Sweep.
+          public-only: "true"
 
   sweep:
     name: sweep (${{ matrix.repo }})

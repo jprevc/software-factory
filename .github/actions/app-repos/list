@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The App repos, as a JSON array in repos= on $GITHUB_OUTPUT (or stdout). See action.yml.
+# Env: GH_TOKEN (a Factory app installation token), ONLY (keep one owner/name), PUBLIC_ONLY (true leaves private repos out).
+set -euo pipefail
+out=${GITHUB_OUTPUT:-/dev/stdout}
+ONLY=${ONLY:-}; PUBLIC_ONLY=${PUBLIC_ONLY:-false}
+skip=$(jq -c '.skip // []' "$(dirname "$0")/../../../config/sweep.json")
+repos=()
+while read -r r private <&3; do
+  # Before anything logs its name: a public Sweep's log never names a private repo.
+  if [[ $PUBLIC_ONLY == true && $private == true ]]; then
+    echo "a private repo: not swept in public Actions"; continue
+  fi
+  if jq -e --arg r "$r" 'index($r)' <<<"$skip" >/dev/null; then
+    echo "$r: in skip, not swept"; continue
+  fi
+  if [[ -n $ONLY && $r != "$ONLY" ]]; then continue; fi
+  calls=false
+  for f in factory.yml self.yml; do
+    if gh api "repos/$r/contents/.github/workflows/$f" --jq .content 2>/dev/null | base64 -d 2>/dev/null \
+         | grep -q 'jprevc/software-factory/.github/workflows/factory.yml'; then calls=true; break; fi
+  done
+  if [[ $calls == true ]]; then repos+=("$r"); else echo "$r: no factory caller, not an App repo"; fi
+done 3< <(gh api --paginate /installation/repositories --jq '.repositories[] | select(.archived | not) | "\(.full_name) \(.private)"' | sort)
+json=$(printf '%s\n' "${repos[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')
+echo "App repos: $json"
+echo "repos=$json" >> "$out"
