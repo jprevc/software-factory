@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# The dashboard on synthetic demo data, for factory-shots compare (.factory/shots.toml's serve).
+# usage: scripts/demo-server <port> <db>   <db> is a throwaway sqlite path; run from a checkout's root.
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: scripts/demo-server <port> <db>" >&2; exit 2; }
+port=$1
+export FACTORY_DASHBOARD_DB=$2 FACTORY_DASHBOARD_DEBUG=1
+cd "$(dirname "$0")/../dashboard"
+uv run --quiet --project . python manage.py migrate --noinput >/dev/null
+uv run --quiet --project . python manage.py shell -c "exec(open('../scripts/demo_data.py').read())"
+exec uv run --quiet --project . python manage.py runserver "$port" --noreload

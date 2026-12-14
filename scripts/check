@@ -23,6 +23,10 @@ dash ruff check dashboard
 (cd dashboard && dash python manage.py check)
 (cd dashboard && dash python manage.py makemigrations --check --dry-run)
 
+echo "== tools: ruff, mypy and the factory-shots fixture tests (no browser)"
+tool() { uv run --quiet --locked --project tools "$@"; }
+(cd tools && tool ruff check . && tool mypy . && tool pytest -q)
+
 echo "== bash: scripts parse"
 for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); do
   bash -n "$f"
