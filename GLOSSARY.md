@@ -127,6 +127,14 @@ _Avoid_: ticket, train, tile
 One step of the Kanban (Not started, Building, On the PR or Shipped) that groups one or more pipeline stages; a Card sits in exactly one.
 _Avoid_: lane, station
 
+**Usage window**:
+One of the Claude subscription's allowances that every Run and all of the Owner's own Claude use draw on: the five-hour window or the weekly one. Each resets at a fixed time.
+_Avoid_: quota, rate limit, budget (that is a Run's cost cap)
+
+**Usage reading**:
+How much of each Usage window was used at one moment, with when each resets.
+_Avoid_: usage stats, utilization
+
 **Ping**:
 A signal that a Work item, or one of its Runs, changed on GitHub. It only starts a collection for that Work item or Run; its content is never stored.
 _Avoid_: webhook (that is one way a Ping arrives), notification
