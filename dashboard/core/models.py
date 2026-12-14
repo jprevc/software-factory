@@ -31,6 +31,9 @@ class WorkItem(models.Model):
     ci_started_at = models.DateTimeField(null=True)
     ci_completed_at = models.DateTimeField(null=True)  # the last check run's, once CI is green or red
     conflict = models.BooleanField(default=False)
+    # Issues only: open dependency counts (GitHub's issue_dependencies_summary), overwritten on every collection.
+    blocked_by = models.PositiveIntegerField(default=0)
+    blocking = models.PositiveIntegerField(default=0)
     # When the collector fetched this row's data; a write from an earlier fetch never replaces it. Null: always written.
     fetched_at = models.DateTimeField(null=True)
 
