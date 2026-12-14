@@ -63,11 +63,14 @@ def test_activity_threads_link_open_agent_prs_only() -> None:
     assert [unquote(h.split('"', 1)[0]) for h in html.split('href="wt:')[1:]] == [PR_URL]
 
 
-def test_the_footer_switch_sets_and_clears_the_cookie() -> None:
+def test_the_config_switch_sets_and_clears_the_cookie() -> None:
     client = Client()
     on = client.post("/worktrees", {"on": "1", "next": "/activity?window=7d"}, HTTP_HOST=HOST)
     assert on.status_code == 302 and on["Location"] == "/activity?window=7d"
     assert on.cookies["worktrees"].value == "1" and on.cookies["worktrees"]["max-age"] > 86400 * 300
     off = client.post("/worktrees", {"next": "//evil.example"}, HTTP_HOST=HOST)
     assert off["Location"] == "/" and off.cookies["worktrees"]["max-age"] == 0
-    assert "worktrees: off" in get("/", cookie=False) and "worktrees: on" in get("/", cookie=True)
+    off_page, on_page = get("/config", cookie=False), get("/config", cookie=True)
+    assert 'name="on" value="1"><button type="submit">Off</button>' in off_page
+    assert '<button type="submit">On</button>' in on_page and 'name="on"' not in on_page.split('action="/worktrees"', 1)[1]
+    assert 'action="/worktrees"' not in get("/", cookie=True)
