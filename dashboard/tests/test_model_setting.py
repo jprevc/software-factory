@@ -1,5 +1,6 @@
 """The Runs form on the Config tab: the Model setting, read from and written to every repo through the fake GitHub."""
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,21 @@ def test_saving_writes_every_repo_and_reports_each(gh: FakeGitHub) -> None:
     assert all(f"{r}: saved" in html for r in REPOS)
     assert ("POST", "/repos/o/b/actions/variables") in gh.writes  # created where missing
     assert ("PATCH", "/repos/o/a/actions/variables/FACTORY_MODEL") in gh.writes  # updated where present
+
+
+def test_a_failing_token_script_shows_its_stderr_not_the_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "dashboard-app.json").write_text("{}")
+    (tmp_path / "dashboard-app-key.pem").write_text("")
+    monkeypatch.setenv("FACTORY_RELAY_CONFIG", str(tmp_path))
+
+    def boom(cmd: list[str], **kw: Any) -> None:
+        raise subprocess.CalledProcessError(22, cmd, "", "factory-dashboard-token: looking up the installation failed (HTTP 404): the app is not installed on o.\n")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    html = page()
+    assert "the app is not installed on o" in html and "HTTP 404" in html
+    assert "host/factory-dashboard-token" not in html and "non-zero exit status" not in html
+    assert "<select id=\"model\" name=\"model\" disabled>" in html
 
 
 def test_one_repo_failing_does_not_stop_the_others_and_leaves_mixed(gh: FakeGitHub) -> None:

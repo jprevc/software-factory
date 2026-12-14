@@ -58,6 +58,14 @@ Two files in `~/.config/factory-relay/` (mode 600), made by the Owner:
 
 With either missing the script fails (it has no fallback token), and the Runs form is disabled with a one-line reason.
 
+### Dashboard app token fails
+
+The Runs form's reason, and the script's stderr, name the call that failed and its HTTP status:
+
+- looking up the installation, 404: the app isn't installed on `owner`. Install it on that account, or fix `owner` in `dashboard-app.json`.
+- looking up the installation, 401: the app id or the key is wrong. Check `dashboard-app.json` and `dashboard-app-key.pem`.
+- minting the token, 422: the app lacks the Variables (write) permission, or it was added and the installation hasn't accepted it yet. Add it in the app's settings, then accept it on the installation.
+
 ## factory-autodeploy: only the Owner's merged PRs deploy
 
 Before it deploys, `factory-autodeploy` lists the first-parent commits between the last deployed sha and the new head, for the app's repo and each `deploy_also` repo. Each must be the merge commit of a PR whose `merged_by` is `owner` from `~/.config/factory-relay/app.json` (squash and rebase merges count). Otherwise it deploys nothing, marks the target failed so it isn't retried, writes an `unreviewed` line to `deploys.jsonl` and sends one urgent ntfy naming the repo and short shas. A PR lookup error waits for the next run; with no `owner` it deploys nothing. `--dry-run` prints the verdict per repo and writes nothing.
