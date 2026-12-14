@@ -19,6 +19,7 @@ class Line:
 
 
 def _unit(key: str, value: dict[str, Any], paused: set[str]) -> Line:
+    """Returns the line for one systemd unit: down when its last result was not success, partial when paused or its timer is not active, else good."""
     name = key.removeprefix("unit:")
     if value.get("result") != "success":
         return Line(name, f"last result {value.get('result') or 'unknown'}", DOWN, "down")
@@ -37,6 +38,7 @@ def _push(row: HostState | None) -> Line:
 
 
 def _app(name: str, paused: set[str]) -> Line:
+    """Returns the line for one app: partial when its autodeploy is paused, down when its last deploy failed, else good with the last deploy named."""
     last = Deploy.objects.filter(app=name).order_by("-at").first()
     note = f"{last.sha[:7]} {last.result}" if last else "no deploys yet"
     if f"autodeploy-paused-{name}" in paused or "autodeploy-paused" in paused:
@@ -47,6 +49,7 @@ def _app(name: str, paused: set[str]) -> Line:
 
 
 def line_status(cfg: dict[str, Any]) -> list[Line]:
+    """Returns the status lines of the factory's host: its units, the Push receiver, each deploying app, open Incidents and the latest Report."""
     host = {h.key: h for h in HostState.objects.all()}
     paused = {k.removeprefix("paused:") for k in host if k.startswith("paused:")}
     lines = [_unit(k, h.value, paused) for k, h in sorted(host.items()) if k.startswith("unit:")]
