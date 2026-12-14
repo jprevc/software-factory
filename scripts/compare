@@ -23,6 +23,10 @@ echo "compare #$n: before = $base, after = this worktree"
 # One at a time: the dashboard only answers to bosgame:8600.
 shoot() { # <side> <checkout>
   local side=$1 dir=$2/dashboard
+  # Another server on 8600 (a second compare, a dev dashboard) would be shot in place of ours.
+  if (exec 3<>/dev/tcp/127.0.0.1/8600) 2>/dev/null; then
+    echo "scripts/compare: port 8600 is in use, so the $side shots would show another server; stop it and retry" >&2; exit 1
+  fi
   export FACTORY_DASHBOARD_DB="$tmp/$side.sqlite3" FACTORY_DASHBOARD_DEBUG=1
   rm -rf "${out:?}/$side"
   (cd "$dir" && uv run --quiet --project . python manage.py migrate --noinput >/dev/null \
@@ -30,6 +34,7 @@ shoot() { # <side> <checkout>
   (cd "$dir" && exec uv run --quiet --project . python manage.py runserver 8600 --noreload >"$tmp/$side.log" 2>&1) &
   server=$!
   for _ in $(seq 60); do curl -sf http://127.0.0.1:8600/healthz >/dev/null && break; sleep 0.5; done
+  kill -0 "$server" 2>/dev/null || { echo "scripts/compare: the $side server exited:" >&2; tail -20 "$tmp/$side.log" >&2; exit 1; }
   "$here/scripts/playwright" "$here/scripts/shoot.py" "$out/$side" "${pages[@]}"
   kill "$server"; wait "$server" 2>/dev/null || true; server=""
 }
