@@ -6,7 +6,7 @@
       {% for cell in krow.cells %}{% with shown=krow.shown|nth:forloop.counter0 col=columns|nth:forloop.counter0 %}<div class="cell" role="group" aria-label="{{ krow.app }}, {{ col.0 }}" id="cell-{{ forloop.parentloop.counter0 }}-{{ forloop.counter0 }}">
         {% for r in cell %}{% include "core/now_card.html" with folded=forloop.counter0|fold:shown %}{% endfor %}
         {% for g in krow.ghosts|nth:forloop.counter0 %}<p class="ghost"><svg class="i" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h9M8 4l3 3-3 3"/></svg>{{ g.row.origin|ref }} moved on to {{ g.to }} · {{ g.at|age }} ago</p>{% endfor %}
-        {% if cell|length > shown %}<button class="more fold" type="button" aria-expanded="false" aria-controls="cell-{{ forloop.parentloop.counter0 }}-{{ forloop.counter0 }}" data-fold="{{ krow.app }}|{{ col.0 }}"-0" }}">Show {{ cell|length|sub:shown }} more</button>{% endif %}
+        {% if cell|length > shown %}<button class="more fold" type="button" aria-expanded="false" aria-controls="cell-{{ forloop.parentloop.counter0 }}-{{ forloop.counter0 }}" data-fold="{{ krow.app }}|{{ col.0 }}">Show {{ cell|length|sub:shown }} more</button>{% endif %}
       </div>{% endwith %}{% endfor %}
     {% empty %}<p class="all-empty">Nothing in flight.</p>
     {% endfor %}

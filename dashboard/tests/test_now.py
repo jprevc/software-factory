@@ -238,7 +238,7 @@ def test_a_long_cell_shows_six_cards_and_a_button_for_the_rest() -> None:
         item(n, ["x"], state="closed")
     cell = kanban(body()).split('<div class="cell"')[4]
     assert cell.count("<article") == 9 and cell.count(" hidden data-folded") == 3
-    assert 'aria-expanded="false" aria-controls="cell-0-3"' in cell and ">Show 3 more</button>" in cell
+    assert 'aria-expanded="false" aria-controls="cell-0-3" data-fold="app|Shipped">Show 3 more</button>' in cell
     assert 'id="cell-0-3"' in kanban(body())
 
 
