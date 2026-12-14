@@ -87,6 +87,18 @@ main{padding:0 var(--gutter)}
 .line .dot{width:8px;height:8px;border-radius:50%;background:var(--good)}
 .line-part .dot{background:var(--ink)}.line-down .dot{background:var(--bad)}
 .line .state{font:600 14px/1 var(--f-label);text-transform:uppercase;letter-spacing:.07em}
+.usage{border:1px solid var(--rule);border-radius:4px;padding:12px 16px;margin:8px 0 14px;background:var(--panel)}
+.u-head{margin:0 0 10px}
+.u-tag{font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--bad);border:1px solid var(--bad);border-radius:3px;padding:1px 6px;margin-left:8px}
+.u-gauges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px var(--gutter)}
+.u-row{display:flex;justify-content:space-between;align-items:baseline}.u-lbl{font:600 14px var(--f-label);letter-spacing:.07em;text-transform:uppercase}
+.u-pct{font:600 22px/1 var(--f-label)}
+.u-track{position:relative;height:8px;background:var(--track);border-radius:4px;margin:6px 0 4px;overflow:hidden}
+.u-track span{position:absolute;inset:0 auto 0 0;background:var(--good);border-radius:4px}
+.u-track i{position:absolute;top:0;bottom:0;width:2px;background:var(--ground)}
+.u-hot .u-track span{background:var(--bad)}.u-hot .u-pct{color:var(--bad)}
+.usage-stale .u-track span{background:repeating-linear-gradient(45deg,var(--muted) 0 4px,transparent 4px 8px)}
+.usage-stale .u-hot .u-track span{background:repeating-linear-gradient(45deg,var(--bad) 0 4px,transparent 4px 8px)}
 .stale{margin:10px 0;color:var(--ink);border-left:3px solid var(--bad);padding-left:10px;font-size:13px}
 /* Metrics: filter row, chart wall, chart kit. */
 .filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;padding:14px 0;border-bottom:1px solid var(--rule)}
