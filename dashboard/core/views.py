@@ -41,6 +41,7 @@ from .charts import (
 from .collect import bump_stamp, current_stamp
 from .config import SETTINGS, ConfigForm, current
 from .linestatus import line_status, stale_error
+from .usage_prototype import usage_context  # PROTOTYPE #155
 from .local import configured_apps
 from .models import Collection, DisplaySettings, Report, WorkItem
 from .pipeline import COLUMNS, kanban, left_today, pipeline
@@ -117,7 +118,7 @@ def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> H
 
 
 def now(request: HttpRequest) -> HttpResponse:
-    return render(request, "core/now.html", _context("now") | {"worktrees": _worktrees(request), "stamp": current_stamp()})
+    return render(request, "core/now.html", _context("now") | usage_context(request) | {"worktrees": _worktrees(request), "stamp": current_stamp()})
 
 
 def now_body(request: HttpRequest) -> HttpResponse:
@@ -125,7 +126,7 @@ def now_body(request: HttpRequest) -> HttpResponse:
     stamp = current_stamp()
     if request.GET.get("stamp") == str(stamp):
         return HttpResponse(status=204)
-    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp})
+    return render(request, "core/now_body.html", _context("now") | usage_context(request) | {"worktrees": _worktrees(request), "stamp": stamp})
 
 
 def activity(request: HttpRequest) -> HttpResponse:

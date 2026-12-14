@@ -1,0 +1,56 @@
+{# PROTOTYPE for #155: the Usage reading in the Status band. Throwaway; never merge. #}
+{% if u_variant == "A" %}
+{# A · Lines: each window is one more Status line, like a host unit. The reading's age rides in the note. #}
+<ul class="up-lines">{% if usage %}{% for w in usage.windows %}
+  <li class="line {% if w.reset_since %}line-part up-old{% elif w.hot %}line-down up-hotl{% else %}line-good{% endif %}"><span class="dot"></span>
+    <span class="name">{{ w.label }} usage <span class="m">{% if w.reset_since %}reset since the reading{% else %}resets {{ w.resets_when }}, in {{ w.resets_in }}{% endif %} · read {{ usage.age }} ago{% if usage.stale %} <b class="up-stalew">stale</b>{% endif %}</span></span>
+    <span class="state">{% if w.reset_since %}–{% else %}{{ w.pct }} %{% endif %}</span></li>
+  {% endfor %}{% else %}
+  <li class="line line-part"><span class="dot"></span><span class="name">Usage <span class="m">no Run has sent a reading yet</span></span><span class="state">–</span></li>
+{% endif %}</ul>
+
+{% elif u_variant == "B" %}
+{# B · Gauges: a block of its own above the Status lines, one bar per window. #}
+<div class="up-gauges{% if usage.stale %} up-is-stale{% endif %}">
+  <p class="up-head"><b>Usage</b> {% if usage %}<span class="m">read {{ usage.age }} ago, when a Run finished</span>{% if usage.stale %}<span class="up-tag">stale</span>{% endif %}{% else %}<span class="m">no Run has sent a reading yet</span>{% endif %}</p>
+  {% if usage %}<div class="up-bars">{% for w in usage.windows %}
+    <div class="up-bar{% if w.hot and not w.reset_since %} up-hot{% endif %}{% if w.reset_since %} up-old{% endif %}">
+      <div class="up-row"><span class="up-lbl">{{ w.label }}</span><span class="up-pct">{% if w.reset_since %}reset{% else %}{{ w.pct }} %{% endif %}</span></div>
+      <div class="up-track" role="meter" aria-valuenow="{{ w.pct }}" aria-valuemin="0" aria-valuemax="100" aria-label="{{ w.label }} usage"><span style="width:{% if w.reset_since %}0{% else %}{{ w.pct }}{% endif %}%"></span><i style="left:{{ u_hot }}%"></i></div>
+      <div class="m">{% if w.reset_since %}reset since the reading; wait for the next Run{% else %}resets {{ w.resets_when }} · in {{ w.resets_in }}{% endif %}</div>
+    </div>{% endfor %}</div>
+  {% else %}<div class="up-bars">
+    <div class="up-bar up-old"><div class="up-row"><span class="up-lbl">Five-hour</span><span class="up-pct">–</span></div><div class="up-track"></div></div>
+    <div class="up-bar up-old"><div class="up-row"><span class="up-lbl">Weekly</span><span class="up-pct">–</span></div><div class="up-track"></div></div>
+  </div>{% endif %}
+</div>
+
+{% else %}
+{# C · Headline: one sentence at the top of the band; a warning line only when something needs the Owner. #}
+<p class="up-sentence">{% if usage %}<b>Usage</b>
+  {% for w in usage.windows %}{% if w.reset_since %}<span class="up-old">{{ w.label|lower }} window reset since</span>{% else %}<span class="{% if w.hot %}up-hotw{% endif %}"><b>{{ w.pct }} %</b> of the {{ w.label|lower }} window</span> <span class="m">(resets {{ w.resets_when }})</span>{% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}
+  <span class="m"> · as of {{ usage.age }} ago</span>
+{% else %}<b>Usage</b> <span class="m">unknown until a Run finishes</span>{% endif %}</p>
+{% if usage.hot %}<p class="stale" role="status">⚠ {% for w in usage.windows %}{% if w.hot and not w.reset_since %}{{ w.label }} window at {{ w.pct }} %, resets in {{ w.resets_in }}. {% endif %}{% endfor %}</p>{% endif %}
+{% if usage.stale %}<p class="up-stalep">This reading is {{ usage.age }} old{% if usage.windows.0.reset_since %} and the five-hour window has reset since{% endif %}; the next Run to finish refreshes it.</p>{% endif %}
+{% endif %}
+
+<style>
+.up-lines{margin-bottom:0!important}.up-stalew{font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--bad)}
+.up-old{opacity:.55}.up-hotl .state{color:var(--bad)}
+.up-gauges{border:1px solid var(--rule);border-radius:4px;padding:12px 16px;margin:8px 0 14px;background:var(--panel)}
+.up-head{margin:0 0 10px}.up-head .m{margin-left:8px}
+.up-tag{font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--bad);border:1px solid var(--bad);border-radius:3px;padding:1px 6px;margin-left:8px}
+.up-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px var(--gutter)}
+.up-row{display:flex;justify-content:space-between;align-items:baseline}.up-lbl{font:600 14px var(--f-label);letter-spacing:.07em;text-transform:uppercase}
+.up-pct{font:600 22px/1 var(--f-label)}
+.up-track{position:relative;height:8px;background:var(--track);border-radius:4px;margin:6px 0 4px;overflow:hidden}
+.up-track span{position:absolute;inset:0 auto 0 0;background:var(--good);border-radius:4px}
+.up-track i{position:absolute;top:0;bottom:0;width:2px;background:var(--ground)}
+.up-hot .up-track span{background:var(--bad)}.up-hot .up-pct{color:var(--bad)}
+.up-is-stale .up-track span{background:repeating-linear-gradient(45deg,var(--muted) 0 4px,transparent 4px 8px)}
+.up-sentence{margin:6px 0 10px;font-size:15px}.up-hotw b{color:var(--bad)}
+.up-stalep{margin:0 0 10px;color:var(--muted);font-size:13px;border-left:3px solid var(--track);padding-left:10px}
+.up-switch{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99;display:flex;gap:10px;align-items:center;background:#ff00aa;color:#fff;padding:8px 14px;border-radius:22px;box-shadow:0 4px 16px #0008;font:600 13px system-ui}
+.up-switch button{all:unset;cursor:pointer;padding:0 6px;font-size:16px}.up-switch a{color:#fff;opacity:.6}.up-switch a[aria-current]{opacity:1;text-decoration:underline}
+</style>

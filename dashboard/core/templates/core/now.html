@@ -1,2 +1,8 @@
 {% extends "core/base.html" %}
-{% block content %}{% include "core/now_body.html" %}{% endblock %}
+{% block content %}{% include "core/now_body.html" %}
+<nav class="up-switch" aria-label="PROTOTYPE switcher (#155)"><button data-d="-1" aria-label="Previous variant">←</button><span>{{ u_variant }} ({{ u_names }})</span><button data-d="1" aria-label="Next variant">→</button>
+  ·  <a href="?variant={{ u_variant }}&usage=fresh"{% if u_scenario == "fresh" %} aria-current="true"{% endif %}>fresh</a><a href="?variant={{ u_variant }}&usage=hot"{% if u_scenario == "hot" %} aria-current="true"{% endif %}>hot</a><a href="?variant={{ u_variant }}&usage=stale"{% if u_scenario == "stale" %} aria-current="true"{% endif %}>stale</a><a href="?variant={{ u_variant }}&usage=extra"{% if u_scenario == "extra" %} aria-current="true"{% endif %}>extra</a><a href="?variant={{ u_variant }}&usage=none"{% if u_scenario == "none" %} aria-current="true"{% endif %}>none</a></nav>
+<script>(()=>{const V="ABC",go=d=>{const u=new URL(location),i=V.indexOf(u.searchParams.get("variant")||"A");u.searchParams.set("variant",V[(i+d+3)%3]);location.replace(u)};
+document.querySelectorAll(".up-switch button").forEach(b=>b.onclick=()=>go(+b.dataset.d));
+addEventListener("keydown",e=>{if(e.target.closest("input,textarea,[contenteditable]"))return;if(e.key==="ArrowLeft")go(-1);if(e.key==="ArrowRight")go(1)})})()</script>
+{% endblock %}
