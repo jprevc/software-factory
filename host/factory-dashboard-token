@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# factory-dashboard-token: print a GitHub token for the dashboard's Dashboard app, which may only write repository
+# variables (the Model setting). Minted like factory-github-token, from its own app; installation tokens
+# live 1 h, and this one is cached in its own file and reused until 10 min before it expires.
+#
+# Config in ~/.config/factory-relay/ (mode 600):
+#   dashboard-app.json      {"app_id": <id>, "owner": "<account the app is installed on>"}
+#   dashboard-app-key.pem   the app's private key
+# Without these files it fails: there is no fallback, so the dashboard can tell the Dashboard app is missing.
+set -euo pipefail
+
+CFG=$HOME/.config/factory-relay
+STATE=$HOME/.local/state/factory-relay
+CACHE=$STATE/dashboard-app-token.json
+# Write repository variables, and nothing else.
+PERMISSIONS='{"actions_variables":"write","metadata":"read"}'
+
+if [[ ! -f $CFG/dashboard-app.json ]]; then
+  echo "factory-dashboard-token: $CFG/dashboard-app.json is missing" >&2
+  exit 1
+fi
+
+mkdir -p "$STATE"
+exec 9>"$STATE/dashboard-app-token.lock"
+flock 9
+
+if [[ -f $CACHE ]] && jq -e --arg t "$(date -u -d '+10 min' +%FT%TZ)" '.expires_at > $t' "$CACHE" >/dev/null 2>&1; then
+  jq -r .token "$CACHE"
+  exit 0
+fi
+
+app_id=$(jq -r .app_id "$CFG/dashboard-app.json")
+owner=$(jq -r .owner "$CFG/dashboard-app.json")
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+now=$(date +%s)
+header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
+sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$CFG/dashboard-app-key.pem" | b64url)
+jwt="$header.$payload.$sig"
+
+api() { curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" "$@"; }
+installation=$(api "https://api.github.com/users/$owner/installation" | jq -r .id)
+umask 077
+api -X POST -d "{\"permissions\":$PERMISSIONS}" \
+  "https://api.github.com/app/installations/$installation/access_tokens" | jq '{token, expires_at}' >"$CACHE.tmp"
+mv "$CACHE.tmp" "$CACHE"
+jq -r .token "$CACHE"

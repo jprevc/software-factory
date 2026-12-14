@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -22,7 +23,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
-from . import numbers
+from . import model_setting, numbers
 from . import report as rep
 from .charts import (
     Lane,
@@ -40,6 +41,7 @@ from .charts import (
 )
 from .collect import bump_stamp, current_stamp
 from .config import SETTINGS, ConfigForm, current
+from .github import GitHubError
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import Collection, DisplaySettings, Report, WorkItem
@@ -352,11 +354,39 @@ def _same_origin(request: HttpRequest) -> bool:
     return urlsplit(sent).netloc == settings.CANONICAL_HOST and urlsplit(sent).scheme in ("http", "https")
 
 
-def config(request: HttpRequest) -> HttpResponse:
+def _runs_form(results: dict[str, str] | None = None) -> dict[str, Any]:
+    """The Runs form's state: disabled with a reason, or the live reading and, after a save, each repo's result."""
+    reason = model_setting.missing_reason()
+    if reason:
+        return {"disabled": reason}
+    try:
+        client = model_setting.make_client()
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"disabled": f"The Dashboard app's token could not be minted: {e}"}
+    return {"reading": model_setting.read(client), "choices": model_setting.CHOICES, "results": results}
+
+
+def config_model(request: HttpRequest) -> HttpResponse:
+    """Save the Model setting to every installed repo, then show the Config tab with each repo's result."""
+    if request.method != "POST":
+        return HttpResponse(status=405)
+    if not _same_origin(request):
+        return HttpResponse("Cross-site request refused", status=403)
+    value = request.POST.get("model", "")
+    if value not in dict(model_setting.CHOICES) or model_setting.missing_reason():
+        return config(request, runs=_runs_form(), status=422)
+    try:
+        results = model_setting.save(model_setting.make_client(), value)
+    except (OSError, subprocess.SubprocessError, GitHubError) as e:
+        return config(request, runs=_runs_form({"": str(e)}), status=502)
+    return config(request, runs=_runs_form(results))
+
+
+def config(request: HttpRequest, runs: dict[str, Any] | None = None, status: int = 200) -> HttpResponse:
     """The Config tab: GET shows the form, POST saves it or, with `reset`, restores the defaults."""
     form = ConfigForm(initial=model_to_dict(current()))
     saved = False
-    if request.method == "POST":
+    if request.method == "POST" and runs is None:
         if not _same_origin(request):
             return HttpResponse("Cross-site request refused", status=403)
         if "reset" in request.POST:
@@ -374,8 +404,9 @@ def config(request: HttpRequest) -> HttpResponse:
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in SETTINGS:
         groups.setdefault(s.group, []).append({"setting": s, "field": form[s.name]})
-    context = _context("config") | {"groups": groups, "saved": saved, "worktrees": _worktrees(request)}
-    return render(request, "core/config.html", context, status=422 if request.method == "POST" and form.errors else 200)
+    context = _context("config") | {"groups": groups, "saved": saved, "worktrees": _worktrees(request),
+                                         "runs": runs if runs is not None else _runs_form()}
+    return render(request, "core/config.html", context, status=status if status != 200 else 422 if request.method == "POST" and form.errors else 200)
 
 
 def healthz(request: HttpRequest) -> HttpResponse:

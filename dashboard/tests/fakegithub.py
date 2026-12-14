@@ -36,15 +36,48 @@ class FakeGitHub:
         self.remaining = 5000
         self.limit = 5000
         self.statuses: dict[str, int] = {}
+        self.installed: list[str] = []  # repos the Dashboard app is installed on
+        self.variables: dict[str, str] = {}  # repo -> FACTORY_MODEL
+        self.refuse_writes: set[str] = set()  # repos whose variable writes get a 403
+        self.writes: list[tuple[str, str]] = []  # (method, path)
 
     def route(self, path: str, body: Any) -> None:
         self.routes[_normal(path)] = body
 
-    def __call__(self, url: str, headers: dict[str, str]) -> Response:
+    def _variables(self, method: str, path: str, body: bytes | None) -> Response | None:
+        """The installation's repos and the repository variables API; None for any other path."""
+        if path == "/installation/repositories":
+            return Response(200, {}, json.dumps({"repositories": [{"full_name": r} for r in self.installed]}).encode())
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/actions/variables(?:/(\w+))?", path)
+        if not m:
+            return None
+        repo, name = m.groups()
+        if method != "GET":
+            self.writes.append((method, path))
+            if repo in self.refuse_writes:
+                return Response(403, {}, b"{}")
+        have = repo in self.variables
+        if method == "GET":
+            return Response(200, {}, json.dumps({"name": name, "value": self.variables[repo]}).encode()) if have else Response(404, {}, b"{}")
+        if method == "DELETE":
+            self.variables.pop(repo, None)
+            return Response(204 if have else 404, {}, b"")
+        value = json.loads(body or b"{}")["value"]
+        if method == "PATCH":
+            if not have:
+                return Response(404, {}, b"{}")
+            self.variables[repo] = value
+            return Response(204, {}, b"")
+        self.variables[repo] = value  # POST creates
+        return Response(201, {}, b"{}")
+
+    def __call__(self, url: str, headers: dict[str, str], method: str = "GET", body: bytes | None = None) -> Response:
         if url == BLOB:
             self.blob_headers.append(headers)
             return Response(200, {}, self.zips[url])
         path = _normal(url)
+        if (resp := self._variables(method, path, body)) is not None:
+            return resp
         self.calls.append(path)
         rate = {"x-ratelimit-remaining": str(self.remaining), "x-ratelimit-limit": str(self.limit)}
         if path in self.statuses:

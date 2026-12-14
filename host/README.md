@@ -47,6 +47,17 @@ systemctl --user enable --now factory-dashboard-collect-item.path
 - Funnel is in beta, and GitHub never redelivers a failed delivery on its own. A lost Ping costs at most the 60 s `collect` timer, which stays as the safety net.
 - Any new public endpoint on bosgame needs a new ADR.
 
+## factory-dashboard-token: the Dashboard app's token
+
+`factory-dashboard-token` mints an installation token for the Dashboard app, which the Config tab's Runs form uses to read and write the `FACTORY_MODEL` repository variable on every installed repo. It asks only for `{"actions_variables":"write","metadata":"read"}` and caches the token in its own file (`~/.local/state/factory-relay/dashboard-app-token.json`) until 10 min before it expires. The Factory app's token (`factory-github-token`) and its permissions are unchanged.
+
+Two files in `~/.config/factory-relay/` (mode 600), made by the Owner:
+
+- `dashboard-app.json`: `{"app_id": <id>, "owner": "<account the app is installed on>"}`
+- `dashboard-app-key.pem`: the app's private key
+
+With either missing the script fails (it has no fallback token), and the Runs form is disabled with a one-line reason.
+
 ## factory-autodeploy: only the Owner's merged PRs deploy
 
 Before it deploys, `factory-autodeploy` lists the first-parent commits between the last deployed sha and the new head, for the app's repo and each `deploy_also` repo. Each must be the merge commit of a PR whose `merged_by` is `owner` from `~/.config/factory-relay/app.json` (squash and rebase merges count). Otherwise it deploys nothing, marks the target failed so it isn't retried, writes an `unreviewed` line to `deploys.jsonl` and sends one urgent ntfy naming the repo and short shas. A PR lookup error waits for the next run; with no `owner` it deploys nothing. `--dry-run` prints the verdict per repo and writes nothing.
