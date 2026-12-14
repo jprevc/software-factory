@@ -35,6 +35,9 @@ for repo in REPOS:
 # A Card that moved into On the PR 3 min ago: the Kanban shows a ghost for it in Building.
 fresh = WorkItem.objects.create(kind="issue", repo="demo/blog", number=20, title="Demo fresh PR", url="https://example.invalid/demo/blog/20",
                                 labels=["agent-working"], created_at=now - timedelta(hours=2), updated_at=now - timedelta(hours=1))
+# An undecided Pitch: it needs the Owner. The base side has no such kind, so it shows only after.
+WorkItem.objects.create(kind="pitch", repo="demo/blog", number=30, title="Demo pitch: rename the helper", url="https://example.invalid/demo/blog/30",
+                        labels=["pitch", "naming"], created_at=now - timedelta(hours=3), updated_at=now - timedelta(hours=3))
 # Dependency lines on Now cards: one blocked issue, one blocking issue, one both. The base side predates the fields.
 has_deps = any(f.name == "blocked_by" for f in WorkItem._meta.fields)
 for number, by, blocks in ((22, 2, 0), (23, 0, 1), (24, 1, 3)):
@@ -79,3 +82,7 @@ Report.objects.create(
     audit_markdown="Demo audit: nothing real here.",
 )
 print(f"demo data: {WorkItem.objects.count()} work items, {Run.objects.count()} runs")
+
+# A Security finding on the Board, attributed to an app by label; the base side doesn't know the kind and shows nothing.
+WorkItem.objects.create(kind="security", repo="demo/board", number=3, title="Demo unescaped input in search", url="https://example.invalid/demo/board/3",
+                        state="open", labels=["security", "app:shop", "severity:high"], created_at=now - timedelta(hours=6), updated_at=now - timedelta(hours=6))

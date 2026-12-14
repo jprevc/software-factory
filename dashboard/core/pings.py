@@ -10,7 +10,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
-from .collect import Collector, _run_fields, bump_stamp, store
+from .collect import Collector, _run_fields, bump_stamp, linked_item, store
 from .github import Client, GitHubError
 from .models import EtagCache, Event, Run, WorkItem
 
@@ -55,7 +55,7 @@ def write_item(collector: Collector) -> bool:
             Event.objects.bulk_create([Event(work_item=items[(d.repo, d.number)], **e) for e in d.events], ignore_conflicts=True)
             changed |= Event.objects.count() != before
         for r in collector.runs:
-            linked = items.get((r.repo, r.number)) or WorkItem.objects.filter(repo=r.repo, number=r.number).first()
+            linked = linked_item(r, items)
             existing = Run.objects.filter(run_id=r.run_id, job=r.job).first()
             defaults = {"repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)}
             changed |= _store(Run, {"run_id": r.run_id, "job": r.job}, defaults, r.fetched_at)

@@ -292,3 +292,15 @@ def test_step_chips_show_done_failed_you_and_a_plain_kind_square() -> None:
     assert any("wait" in cls.split() and "<circle" in body for cls, body in chips(html))
     filed = [(cls, body) for cls, body in chips(html) if "<b>Filed</b>" in body]
     assert filed and all('class="sq"' in body and "s-issue" in cls and "<svg" not in body for cls, body in filed)
+
+
+def test_sweep_runs_are_a_thread_under_the_swept_repo_and_not_on_the_kanban() -> None:
+    from core.pipeline import pipeline
+
+    for n, kind in enumerate(("sweep", "security-sweep")):
+        Run.objects.create(repo=REPO, run_id=900 + n, job=f"{kind} ({REPO})", kind=kind, status="completed", conclusion="success",
+                           started_at=at(hours=2 - n), finished_at=at(hours=1), result="none", duration_s=60, turns=3, cost_usd=0.5)
+    (thread,) = build_threads(timezone.now(), APPS)
+    assert (thread.kind, thread.ref, thread.repos, thread.cost) == ("sweep", "web", {REPO}, 1.0)
+    assert [e.label for e in thread.entries] == ["Sweep", "Security sweep"]
+    assert pipeline({}, timezone.now()) == []

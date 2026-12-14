@@ -21,13 +21,13 @@ from .local import autodeploy_apps
 from .models import Deploy, Event, Run, WorkItem
 
 WINDOWS = {"1d": ("24 h", 1), "7d": ("7 d", 7), "14d": ("14 d", 14), "30d": ("30 d", 30)}
-KINDS = ("issue", "pr", "incident", "report", "retro", "host")
+KINDS = ("issue", "pr", "incident", "security", "report", "retro", "pitch", "sweep", "host")
 HUMAN_LABELS = frozenset({"needs-info", "needs-grilling", "ready-for-human"})
 GOOD_RESULTS = frozenset({"pr", "fix", "done", "pushed", "ready", "replied", "deployed", "merged"})
 # A Deploy that closes the loop: autodeploy's results, in the words the table shows.
 DEPLOY_WORDS = {"deployed": "Deployed", "failed": "Deploy failed", "ci-red": "Not deployed: CI red"}
-FILED_WORDS = {"issue": "Filed", "incident": "Incident opened", "report": "Report filed", "retro": "Retro opened"}
-RUN_WORDS = {"triage": "Triage", "implement": "Implement", "steward": "Steward", "audit": "Audit", "retro": "Retro"}
+FILED_WORDS = {"issue": "Filed", "incident": "Incident opened", "security": "Security finding filed", "report": "Report filed", "retro": "Retro opened", "pitch": "Pitched"}
+RUN_WORDS = {"triage": "Triage", "implement": "Implement", "steward": "Steward", "audit": "Audit", "retro": "Retro", "sweep": "Sweep", "security-sweep": "Security sweep"}
 # An origin closed this soon after its PR merged was closed by the merge.
 MERGE_CLOSE_SLACK = timedelta(minutes=3)
 # Colour class of a Run stop: the neutral muted colour, never a kind's.
@@ -248,6 +248,15 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
         if origin and origin.closed_at and origin.kind != WorkItem.Kind.OTHER_PR and not any(abs(origin.closed_at - m) < MERGE_CLOSE_SLACK for m in merges):
             thread.entries.append(Entry(origin.closed_at, "Closed", origin.kind if origin.kind != WorkItem.Kind.AGENT_PR else "pr", "closed", url=origin.url))
 
+    # A Sweep Run has no Work item: the swept repo's Sweeps make one thread under its app.
+    sweeps: dict[str, Thread] = {}
+    for run in Run.objects.filter(work_item=None, kind__in=(Run.Kind.SWEEP, Run.Kind.SECURITY_SWEEP)).order_by("started_at", "pk"):
+        entry = _run_entry(run, 0)
+        if entry:
+            thread = sweeps.setdefault(run.repo, Thread(
+                key=f"sweeps-{short(run.repo)}", kind="sweep", title="Sweeps", url="", ref=short(run.repo), pr=None, repos={run.repo}))
+            thread.entries.append(entry)
+
     runs = Run.objects.exclude(work_item=None).select_related("work_item").order_by("started_at", "pk")
     rounds: dict[int, int] = {}
     for run in runs:
@@ -272,7 +281,7 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
         thread = host.setdefault(day, Thread(key=f"host-{day}", kind="host", title="Deploys not tied to a Work item", url="", ref=day, pr=None))
         thread.entries.append(Entry(d.at, DEPLOY_WORDS.get(d.result, d.result), "host", "deploy", f"{d.app} {d.sha[:7]} · {d.subject}", "", d.result,
                                     "good" if d.result == "deployed" else "bad"))
-    out = [finish(t, now) for t in [*threads.values(), *host.values()] if t.entries]
+    out = [finish(t, now) for t in [*threads.values(), *sweeps.values(), *host.values()] if t.entries]
     out.sort(key=lambda t: t.last, reverse=True)
     return out
 

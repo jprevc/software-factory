@@ -190,7 +190,7 @@ def test_pipeline_lists_open_origins_with_their_pr_and_leaves_out_parked_and_don
 
 
 def test_every_stage_maps_to_one_column() -> None:
-    assert [column_of(st) for st in STAGES] == [0, 0, 1, 2, 2, 2, 2, 3, 3]
+    assert [column_of(st) for st in STAGES] == [0, 0, 0, 1, 2, 2, 2, 2, 3, 3]
     assert [name for name, _ in COLUMNS] == ["Not started", "Building", "On the PR", "Shipped"]
 
 
@@ -379,3 +379,65 @@ def test_a_cell_folds_after_six_cards_and_waiting_cards_never_fold() -> None:
                                 created_at=NOW - timedelta(hours=5), updated_at=NOW - timedelta(hours=5))
     (k,) = kanban(pipeline(CFG, NOW), CFG, NOW)
     assert k.shown[0] == 9 and len(k.cells[0]) == 9
+
+
+# -- Security findings
+
+
+SEC_CFG: dict[str, Any] = {**CFG, "apps": [*CFG["apps"], {"name": "listing-watch", "repo": "o/listing-watch"}]}
+
+
+def finding(number: int = 7, labels: list[str] | None = None, state: str = "open") -> WorkItem:
+    return origin(number, labels or ["security", "app:listing-watch", "severity:high"], kind="security", repo=BOARD, state=state)
+
+
+def test_a_security_finding_waits_in_not_started_for_the_owner_under_its_app() -> None:
+    finding()
+    [row] = pipeline(SEC_CFG, NOW)
+    assert (row.app, row.kind, row.severity, row.waiting, column_of(row.stage)) == ("listing-watch", "security", "high", "Needs your decision", 0)
+    [krow] = kanban([row], SEC_CFG, NOW)
+    assert (krow.app, krow.needs_you, len(krow.cells[0])) == ("listing-watch", 1, 1)
+
+
+def test_a_security_finding_with_incident_added_still_waits_for_the_owner() -> None:
+    f = finding(labels=["security", "incident", "app:listing-watch"])
+    assert stage(f).waiting == "Needs your decision"
+
+
+def test_a_security_finding_with_an_agent_pr_moves_on_like_an_incident() -> None:
+    finding()
+    WorkItem.objects.create(kind="agent_pr", repo="o/listing-watch", number=9, url="https://x/9", state="open", origin_repo=BOARD,
+                            origin_number=7, ci_state="green", created_at=NOW - timedelta(hours=1), branch="agent/incident-7")
+    [row] = pipeline(SEC_CFG, NOW)
+    assert row.pr is not None
+    assert (row.app, row.stage, row.pr.number, row.waiting) == ("listing-watch", "review", 9, "")
+
+
+def test_a_closed_security_finding_leaves_the_kanban() -> None:
+    finding(state="closed")
+    assert pipeline(SEC_CFG, NOW) == []
+
+
+def test_an_unconfigured_app_label_still_gets_its_own_row() -> None:
+    finding(labels=["security", "app:elsewhere"])
+    [krow] = kanban(pipeline(SEC_CFG, NOW), SEC_CFG, NOW)
+    assert krow.app == "elsewhere"
+
+
+def test_an_undecided_pitch_is_a_card_that_needs_the_owner() -> None:
+    row = derive(origin(kind="pitch", labels=["pitch", "naming"]), None, [], [], DEPLOYED, NOW)
+    assert row is not None
+    assert (row.stage, row.waiting, row.pitch_kind) == ("pitched", "Needs your decision", "naming")
+    assert column_of(row.stage) == 0
+
+
+@pytest.mark.parametrize(("label", "want"), [("needs-triage", "triage"), ("ready-for-agent", "queued")])
+def test_a_decided_pitch_moves_on_and_keeps_its_badge(label: str, want: str) -> None:
+    row = derive(origin(kind="pitch", labels=["pitch", "naming", label]), None, [], [], DEPLOYED, NOW)
+    assert row is not None
+    assert (row.stage, row.pitch_kind) == (want, "naming")
+
+
+def test_a_parked_or_closed_pitch_leaves_the_kanban() -> None:
+    assert derive(origin(kind="pitch", labels=["pitch", "later"]), None, [], [], DEPLOYED, NOW) is None
+    assert derive(origin(2, kind="pitch", labels=["pitch"], state="closed"), None, [], [], DEPLOYED, NOW) is None

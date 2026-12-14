@@ -27,14 +27,18 @@ BACKFILL_RUN_PAGES = 10
 
 # Issues that have ever carried one of these are tracked: the factory's labels, and the ones that ask the Owner.
 FACTORY_LABELS = frozenset(
-    {"needs-triage", "ready-for-agent", "agent-working", "needs-info", "ready-for-human", "grill", "human", "large", "close"}
+    {"needs-triage", "ready-for-agent", "agent-working", "needs-info", "ready-for-human", "grill", "human", "large", "close", "pitch"}
 )
-BOARD_KINDS = {"incident": WorkItem.Kind.INCIDENT, "retro": WorkItem.Kind.RETRO, "report": WorkItem.Kind.REPORT}
+# Ordered by precedence: a Board issue carrying several kind labels takes the first (a Security finding stays one when `incident` is added).
+BOARD_KINDS = {"security": WorkItem.Kind.SECURITY, "incident": WorkItem.Kind.INCIDENT, "retro": WorkItem.Kind.RETRO, "report": WorkItem.Kind.REPORT}
+SWEEP_KINDS = frozenset({"sweep", "security-sweep"})
 EVENT_KINDS = frozenset({"labeled", "unlabeled", "closed", "merged", "reopened"})
 
 _BRANCH = re.compile(r"^agent/(?:(incident|retro|report)-)?(\d+)$")
 _JOB = re.compile(r"^(triage|implement|audit|retro) \((\d+)\)$")
 # The steward's job is a matrix job: `steward (<pr>, <trigger>, <branch>)`.
+# A Sweep's job names the swept repo, not a Work item: `sweep (<owner/repo>)`, `security-sweep (<owner/repo>)`.
+_SWEEP_JOB = re.compile(r"^(sweep|security-sweep) \(([\w.-]+/[\w.-]+)\)$")
 _STEWARD_JOB = re.compile(r"^steward \((\d+)(?:, [^)]*)?\)$")
 
 
@@ -46,15 +50,19 @@ def origin_of(branch: str, repo: str, board: str) -> tuple[str, int] | None:
     return (board if m.group(1) else repo, int(m.group(2)))
 
 
-def parse_job(name: str) -> tuple[str, int] | None:
+def parse_job(name: str) -> tuple[str, int | str] | None:
     """(kind, number) of a factory agent job, or None for route, gate, explain and the callers' placeholders.
 
     The names are `[factory / <caller job> / ]<kind> (<number>)`; the steward's number is the PR's.
+    A Sweep has no number: it is `(kind, <owner/repo>)`, the repo it swept.
     """
     parts = name.split(" / ")
     m = _JOB.match(parts[-1])
     if m:
         return m.group(1), int(m.group(2))
+    m = _SWEEP_JOB.match(parts[-1])
+    if m:
+        return m.group(1), m.group(2)
     m = _STEWARD_JOB.match(parts[-1])
     if m:
         return "steward", int(m.group(1))
@@ -120,7 +128,7 @@ class RunData:
     run_id: int
     job: str
     kind: str
-    number: int
+    number: int | str  # the Work item's number; a Sweep's is the swept repo
     fields: dict[str, Any]
     metrics: dict[str, Any] | None = None  # None: no artifact (yet)
     fetched_at: datetime = field(default_factory=timezone.now)
@@ -198,11 +206,11 @@ class Collector:
         labels = [lb["name"] for lb in i["labels"]]
         if is_board:
             # A tracked one stripped of its kind label keeps its kind, so it still updates (closed, relabelled).
-            kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), self.known.get((repo, i["number"])))
+            kind = next((k for lb, k in BOARD_KINDS.items() if lb in labels), self.known.get((repo, i["number"])))
             if kind is None:
                 return
         else:
-            kind = WorkItem.Kind.ISSUE
+            kind = WorkItem.Kind.PITCH if "pitch" in labels else WorkItem.Kind.ISSUE
         changed = self._changed(i["updated_at"]) and not self.low
         tracked = is_board or (repo, i["number"]) in self.known or bool(FACTORY_LABELS & set(labels))
         events: list[dict[str, Any]] = []
@@ -256,9 +264,10 @@ class Collector:
                 by_run.setdefault(a["workflow_run"]["id"], []).append(a)
         return by_run
 
-    def _metrics(self, repo: str, artifacts: list[dict[str, Any]], kind: str, number: int) -> dict[str, Any] | None:
+    def _metrics(self, repo: str, artifacts: list[dict[str, Any]], kind: str, number: int | str) -> dict[str, Any] | None:
         """Returns the run metrics from the artifact named for this job kind and number, or None when there is none or it cannot be read."""
-        name = f"factory-metrics-{kind}-{number}"
+        # A Sweep's artifact is named for the swept repo's name, without its owner.
+        name = f"factory-metrics-{kind}-{str(number).rsplit('/', 1)[-1]}"
         for a in artifacts:
             if a["name"] == name:
                 data = self.client.get_zip(f"/repos/{repo}/actions/artifacts/{a['id']}/zip")
@@ -297,10 +306,11 @@ class Collector:
             if parsed is None or job.get("conclusion") == "skipped":
                 continue
             kind, number = parsed
+            credited = number if isinstance(number, str) else repo  # a Sweep is credited to the repo it swept
             metrics = None
             if job["status"] == "completed" and not self.low:
                 metrics = self._metrics(repo, artifacts_of(run["id"]), kind, number)
-            self.runs.append(RunData(repo, run["id"], job["name"], kind, number, {
+            self.runs.append(RunData(credited, run["id"], job["name"], kind, number, {
                 "status": job["status"], "conclusion": job.get("conclusion") or "", "url": job["html_url"],
                 "started_at": ts(job.get("started_at")), "finished_at": ts(job.get("completed_at")),
             }, metrics))
@@ -385,6 +395,13 @@ def store(model: type[WorkItem] | type[Run], lookup: dict[str, Any], defaults: d
     return row
 
 
+def linked_item(r: RunData, items: dict[tuple[str, int], WorkItem]) -> WorkItem | None:
+    """The Work item a Run is on; a Sweep Run has none."""
+    if not isinstance(r.number, int):
+        return None
+    return items.get((r.repo, r.number)) or WorkItem.objects.filter(repo=r.repo, number=r.number).first()
+
+
 def write(collector: Collector, started: datetime, duration: float) -> Collection:
     client = collector.client
     with transaction.atomic():
@@ -394,7 +411,7 @@ def write(collector: Collector, started: datetime, duration: float) -> Collectio
             items[(d.repo, d.number)] = item
             Event.objects.bulk_create([Event(work_item=item, **e) for e in d.events], ignore_conflicts=True)
         for r in collector.runs:
-            linked = items.get((r.repo, r.number)) or WorkItem.objects.filter(repo=r.repo, number=r.number).first()
+            linked = linked_item(r, items)
             existing = Run.objects.filter(run_id=r.run_id, job=r.job).first()
             store(Run, {"run_id": r.run_id, "job": r.job}, {
                 "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)}, r.fetched_at)

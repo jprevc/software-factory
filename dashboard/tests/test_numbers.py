@@ -44,7 +44,7 @@ def test_runs_are_counted_by_kind_and_day() -> None:
     nums = factory_numbers(make_window("7d", TODAY, None))
     assert nums.runs.by_kind["Triage"] == [0, 0, 0, 0, 0, 1, 0]
     assert nums.runs.by_kind["Implement"][5] == 1
-    assert nums.runs.by_kind["Audit & retro"][6] == 2
+    assert nums.runs.by_kind["Audit, retro & sweep"][6] == 2
     assert nums.runs.by_kind["Steward"] == [0] * 7
     assert nums.runs.total == 4
 
@@ -173,3 +173,15 @@ def test_latest_usage_is_the_newest_taken_at_not_the_newest_run() -> None:
     older_run.save()
     run("o/a", "triage", 6, n=3)  # newest Run, no reading
     assert latest_usage() == older_run.usage
+
+
+def test_sweep_runs_count_in_runs_cost_and_the_reports_outcomes() -> None:
+    from core.numbers import report_numbers
+
+    Run.objects.filter(pk=run("o/listing-watch", "sweep", 10, result="pitched").pk).update(cost_usd=1.5)
+    run("o/listing-watch", "security-sweep", 11, result="none")
+    window = make_window("7d", TODAY, None)
+    nums = factory_numbers(window)
+    assert nums.runs.by_kind["Audit, retro & sweep"] == [0, 0, 0, 0, 0, 1, 1]
+    assert sum(nums.cost["Audit, retro & sweep"]) == 1.5
+    assert {o["kind"]: o["results"] for o in report_numbers(window)["outcomes"]} == {"sweep": {"pitched": 1}, "security-sweep": {"none": 1}}
