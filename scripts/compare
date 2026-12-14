@@ -40,6 +40,8 @@ shoot() { # <side> <checkout>
   for _ in $(seq 60); do curl -sf http://127.0.0.1:$port/healthz >/dev/null && break; sleep 0.5; done
   kill -0 "$server" 2>/dev/null || { echo "scripts/compare: the $side server exited:" >&2; tail -20 "$tmp/$side.log" >&2; exit 1; }
   "$here/scripts/playwright" "$here/scripts/shoot.py" "$out/$side" "${pages[@]}"
+  # Still running means it held the port throughout: a server that lost the port to another exits.
+  kill -0 "$server" 2>/dev/null || { echo "scripts/compare: the $side server lost port $port to another server; shots discarded" >&2; rm -rf "${out:?}/$side"; exit 1; }
   kill "$server"; wait "$server" 2>/dev/null || true; server=""
 }
 shoot before "$tmp/base"
