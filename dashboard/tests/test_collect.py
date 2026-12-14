@@ -46,6 +46,24 @@ def test_an_agent_pr_is_linked_to_its_origin_issue(fake: FakeGitHub) -> None:
     assert (pr.kind, pr.state, pr.origin_repo, pr.origin_number) == ("agent_pr", "merged", APP_REPO, 28)
 
 
+def test_a_pr_from_any_other_branch_is_an_other_pr_with_its_ci_and_no_origin(fake: FakeGitHub) -> None:
+    fake.open_pr(ci="green")
+    pr = fixture("pulls")[0]
+    pr.update(number=48, state="open", merged_at=None, closed_at=None, html_url="https://github.com/x/pull/48")
+    pr["head"]["ref"] = "host-autodeploy"
+    agent = fake.routes[f"/repos/{APP_REPO}/pulls?state=open&sort=updated&direction=desc"][0]
+    for state in ("open", "all"):
+        fake.route(f"/repos/{APP_REPO}/pulls?state={state}&sort=updated&direction=desc", [agent, pr])
+    fake.route(f"/repos/{APP_REPO}/pulls/48", {"number": 48, "mergeable_state": "dirty"})
+    fake.route(f"/repos/{APP_REPO}/issues/48/events", [])
+    fake.route(f"/repos/{APP_REPO}/issues/48/comments", [])
+    collect(fake)
+    other = WorkItem.objects.get(repo=APP_REPO, number=48)
+    assert (other.kind, other.state, other.branch, other.origin_repo, other.origin_number) == ("other_pr", "open", "host-autodeploy", "", None)
+    assert (other.ci_state, other.conflict) == ("green", True)
+    assert WorkItem.objects.get(number=47).kind == "agent_pr"
+
+
 # -- job names
 
 def test_parse_job_for_every_recorded_factory_job() -> None:
