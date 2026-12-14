@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# The extra claude flags for the Owner's FACTORY_MODEL setting.
+#   args <value> <repo>
+# Prints nothing for an empty value (the account default), `--model <alias>` for opus, sonnet or haiku,
+# and exits 1 with an error naming the value and the repo for anything else. The value is only ever
+# matched, never expanded into a command, and only the printed output may reach claude_args.
+set -euo pipefail
+value=${1-} repo=${2-}
+case $value in
+  "") ;;
+  opus|sonnet|haiku) printf -- '--model %s\n' "$value" ;;
+  *)
+    printf 'FACTORY_MODEL must be opus, sonnet or haiku (or unset), but %s has "%s"\n' "$repo" "${value//$'\n'/ }" >&2
+    exit 1 ;;
+esac

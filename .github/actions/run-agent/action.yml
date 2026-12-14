@@ -13,6 +13,9 @@ inputs:
     required: true
   budget-usd:
     required: true
+  model:
+    description: The repo's vars.FACTORY_MODEL (opus, sonnet, haiku or empty for the account default).
+    default: ""
   allowed-bots:
     description: Bots whose events may start the run (the factory's own app files incidents and reports).
     default: ""
@@ -29,6 +32,10 @@ runs:
     - name: Repo setup
       shell: bash
       run: if [[ -x .github/factory-setup.sh ]]; then .github/factory-setup.sh; fi
+    - id: model
+      uses: jprevc/software-factory/.github/actions/factory-model@main
+      with:
+        model: ${{ inputs.model }}
     - id: claude
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
       with:
@@ -43,7 +50,7 @@ runs:
           mattpocock-skills@claude-plugins-official
           software-factory@software-factory
         claude_args: >-
-          --max-budget-usd ${{ inputs.budget-usd }}
+          --max-budget-usd ${{ inputs.budget-usd }} ${{ steps.model.outputs.args }}
           --allowedTools Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch
         # The agent only commits. The workflow pushes, opens the PR and posts on the board.
         # No background tasks: a headless session that ends its turn with a subagent or shell still running

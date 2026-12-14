@@ -401,6 +401,59 @@ for f, jobs in agents.items():
 sys.exit(bad and 1)
 PY
 
+echo "== factory-model: the alias check, and factory-dispatch's four cases with stubbed gh and claude"
+(
+  args=$PWD/.github/actions/factory-model/args
+  [[ -z $("$args" "" o/r) ]] || { echo "empty value must give no flags"; exit 1; }
+  for m in opus sonnet haiku; do
+    [[ $("$args" "$m" o/r) == "--model $m" ]] || { echo "$m must give --model $m"; exit 1; }
+  done
+  for bad in "opus --foo" gpt Opus "opus
+--foo"; do
+    if err=$("$args" "$bad" o/r 2>&1); then echo "'$bad' must fail"; exit 1; fi
+    [[ $err == *o/r* && $err == *"${bad%%$'\n'*}"* ]] || { echo "error must name value and repo: $err"; exit 1; }
+  done
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  git init -q --bare -b main "$tmp/origin.git"
+  git clone -q "$tmp/origin.git" "$tmp/app" 2>/dev/null
+  git -C "$tmp/app" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+  git -C "$tmp/app" push -q origin HEAD:main
+  git -C "$tmp/app" remote set-head origin main >/dev/null
+  mkdir "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "variable get") [[ $VAR == "@err" ]] && { echo "HTTP 500: boom" >&2; exit 1; }
+                  [[ $VAR == "@404" ]] && { echo "HTTP 404: Not Found" >&2; exit 1; }
+                  printf '%s\n' "$VAR" ;;
+  "repo view") echo o/app ;;
+  "issue list") echo 7 ;;
+  *) echo "gh $*" >>"$GH_LOG" ;;
+esac
+STUB
+  cat >"$tmp/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo "claude $*" >>"$CLAUDE_LOG"
+echo "FACTORY_RESULT: stuck"
+STUB
+  chmod +x "$tmp/bin/gh" "$tmp/bin/claude"
+  echo "$tmp/app" >"$tmp/repos"
+  dispatch() { # <VAR> → claude args line, or "not started"
+    : >"$tmp/claude.log"; : >"$tmp/gh.log"
+    rm -rf "$tmp/app-agent-7"; git -C "$tmp/app" worktree prune; git -C "$tmp/app" branch -q -D agent/7 2>/dev/null || true
+    VAR=$1 PATH=$tmp/bin:$PATH CLAUDE_LOG=$tmp/claude.log GH_LOG=$tmp/gh.log FACTORY_REPOS=$tmp/repos \
+      XDG_STATE_HOME=$tmp/state bin/factory-dispatch >/dev/null || true
+    if [[ -s $tmp/claude.log ]]; then cat "$tmp/claude.log"; else echo "not started"; fi
+  }
+  out=$(dispatch "") ; [[ $out != *--model* && $out == claude* ]] || { echo "unset: $out"; exit 1; }
+  out=$(dispatch "@404"); [[ $out != *--model* && $out == claude* ]] || { echo "not found: $out"; exit 1; }
+  out=$(dispatch sonnet); [[ $out == *"--model sonnet"* ]] || { echo "sonnet: $out"; exit 1; }
+  out=$(dispatch "gpt");  [[ $out == "not started" ]] || { echo "invalid: $out"; exit 1; }
+  grep -q 'gpt' "$tmp/gh.log" || { echo "invalid value must reach the issue comment"; exit 1; }
+  out=$(dispatch "@err"); [[ $out == "not started" ]] || { echo "gh error: $out"; exit 1; }
+)
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint

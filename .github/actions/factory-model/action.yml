@@ -1,0 +1,22 @@
+# The Owner's model setting as claude_args. Pass vars.FACTORY_MODEL as `model`; add the `args` output to
+# claude_args. Empty gives nothing (the account default). Anything but opus, sonnet or haiku fails the step
+# before Claude starts, so only a validated alias can reach the flag splitter.
+name: factory model
+description: Validate FACTORY_MODEL and output the matching claude_args.
+inputs:
+  model:
+    description: The repo's vars.FACTORY_MODEL.
+    default: ""
+outputs:
+  args:
+    description: "`--model <alias>`, or empty for the account default."
+    value: ${{ steps.model.outputs.args }}
+runs:
+  using: composite
+  steps:
+    - id: model
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        REPO: ${{ github.repository }}
+      run: echo "args=$("$GITHUB_ACTION_PATH/args" "$MODEL" "$REPO")" >> "$GITHUB_OUTPUT"
