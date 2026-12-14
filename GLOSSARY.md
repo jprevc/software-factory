@@ -28,6 +28,10 @@ _Avoid_: user, maintainer
 The GitHub App `<owner>-factory`. The host and the workflows mint 1-hour tokens from it, and its pushes start CI.
 _Avoid_: bot, PAT
 
+**Dashboard app**:
+The dashboard's own GitHub App. It can only write repository variables, and its key never leaves bosgame.
+_Avoid_: second Factory app
+
 **Claude app**:
 The Claude GitHub App that `claude-code-action` uses when no token is passed. It may not change workflow files.
 
@@ -126,6 +130,10 @@ _Avoid_: ticket, train, tile
 **Column**:
 One step of the Kanban (Not started, Building, On the PR or Shipped) that groups one or more pipeline stages; a Card sits in exactly one.
 _Avoid_: lane, station
+
+**Model setting**:
+The one model choice every Run started after a change uses: Opus, Sonnet, Haiku or the account default. The Owner changes it on the Config tab.
+_Avoid_: model config, default model (that means the account default)
 
 **Usage window**:
 One of the Claude subscription's allowances that every Run and all of the Owner's own Claude use draw on: the five-hour window or the weekly one. Each resets at a fixed time.
