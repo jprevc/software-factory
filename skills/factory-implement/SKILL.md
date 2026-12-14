@@ -67,4 +67,5 @@ These sessions are audited for token use.
 - Your working directory is the checkout. Run commands in it directly, without `cd <path> &&`. For another directory use `git -C` or an absolute path.
 - Before reading a screenshot, shrink it to at most 1280 px wide: `python3 -c "import sys;from PIL import Image as I;i=I.open(sys.argv[1]);i.thumbnail((1280,4000));i.save(sys.argv[2])" in.png out.png`. Read each image once.
 - Search with `grep -n`. Read line ranges with `sed -n 'a,bp'`. Don't `cat` a large file or full logs. Trim command output with `tail` or `grep`.
+- Size before you print: `git diff --stat` first, then `git diff -- <file>` for the files you need; `wc -l` one file at a time, never `wc` over a glob. Any output that may pass 20k characters goes through `| head -200` or `| tail -50`.
 - Run single test files while iterating. Run the full suite at step 3's end and after step 4's fixes, not in between.
