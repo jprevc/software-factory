@@ -99,3 +99,14 @@ A test function returns `-> None`; a fixture's parameters and return carry real 
     **Clear function names:** a function is named for what it does or returns, in full words, private functions (`_name`) too: `format_time_of_day`, not `clock`; `build_run_entry`, not `_run`. A short or cryptic name (`when`, `_kind_of`) that the reader must look up is a finding.
 
 **Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897088396
+
+## Private module-level functions, not inline ones
+
+**Kind:** standard
+**Rule:** A helper lives at module level as a private function (`_name`), not defined inside another function. Every function that does real work has a docstring saying what it does, private ones too.
+**How:** in `CODING_STANDARDS.md`:
+
+    - **Private functions, not inline ones:** a helper is a module-level `_name` function that takes what it needs as arguments, not a function defined inside another function. A nested `def` holding more than a line or two is a finding.
+    - **Functions that do real work have a docstring:** private ones too. A function with several steps, a loop, a retry or process handling, and no docstring, is a finding.
+
+**Source:** https://github.com/jprevc/software-factory/pull/188#discussion_r4920565935, https://github.com/jprevc/software-factory/pull/188#discussion_r4920409502
