@@ -42,7 +42,9 @@ def test_the_headlines_say_the_counts() -> None:
 
 def test_every_chart_has_a_label_and_one_column_per_bin() -> None:
     seed()
-    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", 13)):
+    first = timezone.localdate() - timedelta(days=89)
+    weeks = ((timezone.localdate() - first).days + first.weekday()) // 7 + 1  # Monday-start week bins
+    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", weeks)):
         body = get(query)
         found = charts(body)
         assert len(found) == 6
