@@ -163,6 +163,16 @@ jobs:
           app-id: ${{ secrets.FACTORY_APP_ID }}
           app-key: ${{ secrets.FACTORY_APP_KEY }}
 
+      # The workflow, not the agent, decides which comments it reads: the owner's and the factory's only.
+      - name: Context for the agent
+        uses: jprevc/software-factory/.github/actions/issue-context@main
+        with:
+          number: ${{ env.N }}
+          dir: ${{ runner.temp }}/factory-implement
+
+      - name: Tell the agent where it is
+        run: echo "FACTORY_IMPLEMENT=$RUNNER_TEMP/factory-implement" >> "$GITHUB_ENV"
+
       - name: factory-implement
         id: claude
         uses: anthropics/claude-code-action@v1

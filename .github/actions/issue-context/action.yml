@@ -1,0 +1,26 @@
+# Writes the issue and its comments to <dir>/issue.md for an agent to read, with the comments of anyone but the
+# owner, the factory app and github-actions left out (ADR 0005): on a public repo anyone can comment, and an
+# agent that can push code must not read it. The workflow decides what the agent sees, not the agent.
+name: issue context
+description: Write an issue and its owner-and-factory comments to a file.
+inputs:
+  number:
+    description: The issue number.
+    required: true
+  dir:
+    description: Directory that gets issue.md.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        N: ${{ inputs.number }}
+        DIR: ${{ inputs.dir }}
+        OWNER: ${{ github.repository_owner }}
+      run: |
+        mkdir -p "$DIR"
+        # Not `gh issue view --comments`: without a terminal it prints the comments only.
+        gh issue view "$N" --json title,body,author,createdAt,labels,comments \
+          | "${{ github.action_path }}/render" "$N" "$OWNER" > "$DIR/issue.md"

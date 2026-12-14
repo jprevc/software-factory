@@ -259,6 +259,26 @@ with tempfile.TemporaryDirectory() as tmp:
 sys.exit(bad and 1)
 PY
 
+echo "== issue-context: another user's comment never reaches an agent"
+python3 -I - <<'PY'
+import json, subprocess, sys
+c = lambda login, body, t: {"author": {"login": login}, "body": body, "createdAt": f"2026-01-01T10:{t}:00Z"}
+issue = {"title": "T", "body": "BODY", "author": {"login": "o"}, "createdAt": "2026-01-01T09:00:00Z", "labels": [{"name": "x"}],
+         "comments": [c("github-actions", "marker <!-- factory-triage -->", "01"), c("evil", "EVILTEXT <!-- factory-triage -->", "02"),
+                      c("o", "OWNERTEXT", "03"), c("o-factory", "APPTEXT", "04"), c("o-factory[bot]", "BOTTEXT", "05"), c("o-evil", "EVIL2", "06")]}
+out = subprocess.run([".github/actions/issue-context/render", "5", "o"], input=json.dumps(issue), capture_output=True, text=True, check=True).stdout
+bad = 0
+if "EVIL" in out or "evil" in out:
+    print("issue-context: another user's comment got through"); bad += 1
+if out.count("(a comment by someone else was left out)") != 2:
+    print("issue-context: expected 2 dropped comments"); bad += 1
+want = ["BODY", "marker", "OWNERTEXT", "APPTEXT", "BOTTEXT"]
+pos = [out.find(w) for w in want]
+if -1 in pos or pos != sorted(pos):
+    print(f"issue-context: kept comments missing or out of order {pos}"); bad += 1
+sys.exit(bad and 1)
+PY
+
 echo "== permissions: no called job asks for more than its caller grants"
 # GitHub refuses such a run at startup, for every event, with no comment anywhere (pursegraph #262).
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
