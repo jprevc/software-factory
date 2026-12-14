@@ -115,6 +115,9 @@ jobs:
                 && jq -e '.comment.body | contains("<!-- factory-conflict -->")' "$ev" >/dev/null; then
                 pr=$(jq .issue.number "$ev")
                 read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
+                # The handoff after an agent's push (conflict-handoff) counts here, so a round whose push
+                # conflicts again can't start rounds forever.
+                auto_ok "$pr" || finish
                 add "$pr" conflict "$branch"
                 finish
               fi
@@ -309,6 +312,14 @@ jobs:
               gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward's round ended without a result, so this PR is yours now: $RUN_URL"
               gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label ready-for-human ;;
           esac
+
+      # The default branch may have moved while the round ran: a conflict now gets its own round.
+      - name: Hand a conflict back to the steward
+        if: always()
+        uses: jprevc/software-factory/.github/actions/conflict-handoff@main
+        with:
+          pr: ${{ matrix.pr }}
+          app-token: ${{ steps.app.outputs.token }}
 
       - uses: jprevc/software-factory/.github/actions/run-metrics@main
         if: always()
