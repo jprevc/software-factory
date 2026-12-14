@@ -10,7 +10,7 @@ from django.utils import timezone
 from core.collect import origin_of, parse_job, run_collection
 from core.github import Client
 from core.models import Collection, EtagCache, Event, Run, WorkItem
-from tests.fakegithub import APP_REPO, BOARD, FakeGitHub, fixture
+from tests.fakegithub import APP_REPO, BOARD, FakeGitHub, _normal, fixture
 
 pytestmark = pytest.mark.django_db
 
@@ -415,3 +415,29 @@ def test_a_row_without_fetched_at_is_always_written_and_a_run_is_guarded_too(fak
     store(Run, lookup, {"repo": APP_REPO, "kind": "implement", "status": "completed"}, now)
     store(Run, lookup, {"repo": APP_REPO, "kind": "implement", "status": "in_progress"}, now - timedelta(seconds=1))
     assert Run.objects.get(**lookup).status == "completed"
+
+
+# -- issue dependencies
+
+def with_deps(fake: FakeGitHub, number: int, blocked_by: int, blocking: int) -> None:
+    for state in ("open", "all"):
+        path = f"/repos/{APP_REPO}/issues?state={state}&sort=updated&direction=desc"
+        issues = fake.routes[_normal(path)]
+        for i in issues:
+            if i["number"] == number:
+                i["issue_dependencies_summary"] = {"blocked_by": blocked_by, "blocking": blocking, "total_blocked_by": blocked_by + 5, "total_blocking": blocking + 5}
+
+
+def test_an_issues_open_dependency_counts_are_stored_and_one_without_stores_zero(fake: FakeGitHub) -> None:
+    with_deps(fake, 29, 2, 1)
+    collect(fake)
+    assert WorkItem.objects.filter(number=29).values_list("blocked_by", "blocking").get() == (2, 1)  # open counts, not total_*
+    assert WorkItem.objects.filter(number=28).values_list("blocked_by", "blocking").get() == (0, 0)
+
+
+def test_a_count_drops_when_a_blocker_closes_even_though_the_issue_did_not_change(fake: FakeGitHub) -> None:
+    with_deps(fake, 29, 2, 0)
+    collect(fake)
+    with_deps(fake, 29, 1, 0)  # same updated_at
+    collect(fake)
+    assert WorkItem.objects.get(number=29).blocked_by == 1

@@ -200,7 +200,9 @@ class Collector:
             events = self._events(repo, i["number"])
         if not tracked:
             return
+        deps = i.get("issue_dependencies_summary") or {}
         self.items.append(ItemData(kind, repo, i["number"], {
+            "blocked_by": deps.get("blocked_by", 0), "blocking": deps.get("blocking", 0),
             "title": i["title"], "url": i["html_url"], "state": i["state"], "labels": labels,
             "created_at": ts(i["created_at"]), "updated_at": ts(i["updated_at"]), "closed_at": ts(i.get("closed_at")),
         }, changed, events))

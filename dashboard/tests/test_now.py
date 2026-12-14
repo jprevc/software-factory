@@ -237,3 +237,23 @@ def test_a_ghost_sits_below_the_live_cards_and_is_not_a_card_or_a_need() -> None
     html = body()
     assert re.search(r'class="ghost">.*app#3 moved on to On the PR · 4 min ago', html, re.S)
     assert len(cards(html)) == 2 and "need" not in kanban(html)
+
+
+def test_a_card_says_what_blocks_it_and_what_it_blocks() -> None:
+    item(1, ["ready-for-agent"], blocked_by=2)
+    item(2, ["ready-for-agent"], blocking=1)
+    item(3, ["ready-for-agent"], blocked_by=2, blocking=1)
+    item(4, ["ready-for-agent"])
+    by_ref = {n: next(c for c in cards(body()) if f"#{n}" in c) for n in (1, 2, 3, 4)}
+
+    def line(card: str) -> str:
+        found = re.search(r'<p class="deps">(.*?)</p>', card, re.S)
+        assert found
+        return re.sub(r"<[^>]+>", "", found.group(1))
+
+    assert line(by_ref[1]) == "Blocked by 2"
+    assert line(by_ref[2]) == "Blocks 1"
+    assert line(by_ref[3]) == "Blocked by 2 · Blocks 1"
+    assert 'class="deps"' not in by_ref[4]
+    assert "blocked by 2, blocks 1" in by_ref[3]
+    assert "blocked by" not in by_ref[4] and "blocks" not in by_ref[4]
