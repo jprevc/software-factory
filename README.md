@@ -56,13 +56,15 @@ Your comment on an issue waiting for you (`needs-info` or `ready-for-human`, not
 
 Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
 
-### The steward: the factory owns its PR until merge
+### The steward: it keeps a PR until merge
 
-`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from an `agent/*` branch (loop 1's and loop 2's alike) when:
+`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from a branch of the repo itself, never a fork's, that is either an Agent PR (`agent/*`, loop 1's and loop 2's alike) or your own PR, such as one a local session opened (ADR 0015). Bots' PRs, such as Dependabot's, are left alone. It runs when:
 
 - you submit a review or comment on it;
 - the repo's CI fails on its head commit;
 - a push to the default branch leaves it conflicting.
+
+Your draft PRs get rounds only from your own reviews and comments: CI and conflicts leave them to you.
 
 A round handles everything open on the PR: unanswered comments and threads, red CI, a conflict. It pushes a fix (with the Claude app's token, so CI runs again) and replies where each item lives, or answers without a commit. It never merges, approves, rebases or force-pushes.
 

@@ -1,4 +1,5 @@
-# The PR steward: the factory owns its PRs (branches agent/*) until the owner merges or closes them.
+# The PR steward: it keeps the factory's PRs (branches agent/*) and the owner's own PRs from this repo's
+# branches until the owner merges or closes them (ADR 0015).
 # It wakes on the owner's review or comment, a red CI run, or a conflict with the default branch,
 # and pushes a fix or replies. It never merges.
 #
@@ -66,11 +67,13 @@ jobs:
           finish() { echo "work=$work" >> "$GITHUB_OUTPUT"; echo "work: $work"; exit 0; }
           skip() { echo "skip: $*"; finish; }
 
-          # An open PR from an agent/ branch of this repo: prints its branch and head sha.
-          agent_pr() {
-            gh pr view "$1" --json state,headRefName,headRefOid,isCrossRepository -q \
-              'select(.state == "OPEN" and (.headRefName | startswith("agent/")) and (.isCrossRepository | not))
-               | "\(.headRefName) \(.headRefOid)"'
+          # The PRs the steward keeps: open, from a branch of this repo (never a fork's), and either the
+          # factory's (agent/*) or the owner's own. Not a bot's: Dependabot stops updating a PR someone else pushed to.
+          kept='select((.isCrossRepository | not) and ((.headRefName | startswith("agent/")) or .author.login == $o))'
+          # One open PR the steward keeps: prints its branch, head sha and whether it is a draft.
+          kept_pr() {
+            gh pr view "$1" --json state,headRefName,headRefOid,isCrossRepository,author,isDraft \
+              | jq -r --arg o "$OWNER" "select(.state == \"OPEN\") | $kept | \"\\(.headRefName) \\(.headRefOid) \\(.isDraft)\""
           }
 
           # CI and conflicts are automatic: they stop after MAX_AUTO rounds with no word from the owner.
@@ -100,7 +103,7 @@ jobs:
             pull_request_review)
               pr=$(jq .pull_request.number "$ev"); id=$(jq .review.id "$ev")
               [[ $(jq -r .review.user.login "$ev") == "$OWNER" ]] || skip "review not by the owner"
-              read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+              read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
               text=$(jq -r '.review.body // ""' "$ev"; gh api "repos/$GH_REPO/pulls/$pr/reviews/$id/comments" --jq '.[].body')
               for_steward "$text" || skip "nothing in the review for the steward"
               add "$pr" "review:$id" "$branch" ;;
@@ -110,32 +113,33 @@ jobs:
               if [[ $(jq -r .comment.user.login "$ev") == "$OWNER-factory[bot]" ]] \
                 && jq -e '.comment.body | contains("<!-- factory-conflict -->")' "$ev" >/dev/null; then
                 pr=$(jq .issue.number "$ev")
-                read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+                read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
                 add "$pr" conflict "$branch"
                 finish
               fi
               [[ $(jq -r .comment.user.login "$ev") == "$OWNER" ]] || skip "comment not by the owner"
               pr=$(jq .issue.number "$ev")
-              read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+              read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
               for_steward "$(jq -r .comment.body "$ev")" || skip "nothing in the comment for the steward"
               add "$pr" "comment:$(jq .comment.id "$ev")" "$branch" ;;
             workflow_run)
               [[ $(jq -r .workflow_run.conclusion "$ev") == failure ]] || skip "CI did not fail"
               [[ $(jq -r .workflow_run.head_repository.full_name "$ev") == "$GH_REPO" ]] || skip "CI ran a fork"
               run_branch=$(jq -r .workflow_run.head_branch "$ev")
-              [[ $run_branch == agent/* ]] || skip "not an agent branch"
+              [[ $run_branch != "$DEFAULT_BRANCH" ]] || skip "CI on the default branch"
               pr=$(gh pr list --head "$run_branch" --state open --json number -q '.[0].number // empty')
               [[ $pr ]] || skip "no open PR for $run_branch"
-              read -r branch sha < <(agent_pr "$pr") || skip "#$pr is not an open agent PR"
+              read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
               [[ $sha == $(jq -r .workflow_run.head_sha "$ev") ]] || skip "CI failed on an older commit"
+              [[ $draft == false ]] || skip "#$pr is a draft: the owner is still at it"
               auto_ok "$pr" || finish
               add "$pr" "ci:$(jq .workflow_run.id "$ev")" "$branch" ;;
             push)
               [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]] || skip "push to another branch"
               # GitHub works out mergeability lazily after a push: ask until it stops saying UNKNOWN.
               for _ in 1 2 3 4 5 6; do
-                prs=$(gh pr list --state open --json number,headRefName,isCrossRepository,mergeable -q \
-                  '[.[] | select((.headRefName | startswith("agent/")) and (.isCrossRepository | not))]')
+                prs=$(gh pr list --state open --json number,headRefName,isCrossRepository,author,isDraft,mergeable \
+                  | jq -c --arg o "$OWNER" "[.[] | $kept | select(.isDraft | not)]")
                 jq -e 'any(.mergeable == "UNKNOWN")' <<<"$prs" >/dev/null || break
                 sleep 10
               done
@@ -242,7 +246,8 @@ jobs:
           allowed_bots: ${{ format('claude,{0}-factory', github.repository_owner) }}
           # The action denies running the checkout's code (uv, docker, npm, the tests) on a PR whose author
           # it can't confirm has write access, and the Claude app is such an author. The gate only lets
-          # through agent/* branches of this repo, never a fork's, so the code is the factory's own.
+          # through branches of this repo, never a fork's, that are agent/* or the owner's own PR, so the
+          # code is the factory's or the owner's.
           restrict_untrusted_prs: "false"
           prompt: /software-factory:factory-steward ${{ matrix.pr }} ${{ matrix.trigger }} ${{ steps.feed.outputs.dir }}
           plugin_marketplaces: |
