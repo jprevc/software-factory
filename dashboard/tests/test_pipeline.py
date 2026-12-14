@@ -194,6 +194,32 @@ def test_every_stage_maps_to_one_column() -> None:
     assert [name for name, _ in COLUMNS] == ["Not started", "Building", "On the PR", "Shipped"]
 
 
+def other_pr(number: int = 200, repo: str = REPO, **fields: Any) -> WorkItem:
+    return WorkItem.objects.create(kind="other_pr", repo=repo, number=number, title="hand-made", url=f"https://x/pull/{number}", branch="fix",
+                                   **{"state": "open", "created_at": NOW - timedelta(hours=1), **fields})
+
+
+@pytest.mark.parametrize(("fields", "stage", "job"), [
+    ({}, "PR open", "waiting for CI to report"),
+    ({"ci_state": "pending"}, "CI", "CI running"),
+    ({"ci_state": "red"}, "CI", "CI red"),
+    ({"ci_state": "green"}, "review", "waiting for your review"),
+])
+def test_an_other_pr_is_a_card_of_its_own_at_its_prs_stage(fields: dict[str, Any], stage: str, job: str) -> None:
+    other_pr(**fields)
+    (row,) = pipeline(CFG, NOW)
+    assert (row.other, row.origin.number, row.pr and row.pr.number, row.stage, row.job, row.app) == (True, 200, 200, stage, job, "app")
+    assert row.entered is None  # it was never in Building, so it leaves no ghost there
+
+
+def test_an_other_pr_is_shipped_for_24_h_after_its_end_stage_and_a_closed_one_is_gone() -> None:
+    other_pr(201, state="merged", closed_at=NOW - timedelta(hours=3))
+    other_pr(202, repo="o/plain", state="merged", closed_at=NOW - timedelta(hours=30))
+    Deploy.objects.create(at=NOW - timedelta(hours=2), app="app", sha="s", result="deployed")
+    other_pr(203, state="closed", closed_at=NOW - timedelta(hours=1))
+    assert [(r.origin.number, r.stage) for r in pipeline(CFG, NOW)] == [(201, "deployed")]
+
+
 def test_kanban_counts_the_cards_that_need_you_per_app() -> None:
     for number, hours in ((1, 1), (2, 9)):
         o = origin(number, ["needs-info"])

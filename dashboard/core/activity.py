@@ -186,7 +186,7 @@ def _run_entry(run: Run, round_no: int) -> Entry | None:
 
 
 def _kind_of(item: WorkItem) -> str:
-    return "pr" if item.kind == WorkItem.Kind.AGENT_PR else item.kind
+    return "pr" if item.kind in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR) else item.kind
 
 
 def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]:
@@ -206,7 +206,7 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
                 key=f"{short(origin_key[0])}-{origin_key[1]}", kind=_kind_of(head), title=head.title or "(title unknown)", url=head.url,
                 ref=f"{short(origin_key[0])}#{origin_key[1]}", pr=None, labels=list(head.labels))
             found.repos.add(origin_key[0])
-            if origin and origin.created_at:
+            if origin and origin.created_at and origin.kind != WorkItem.Kind.OTHER_PR:  # its "PR opened" says it
                 found.entries.append(Entry(origin.created_at, FILED_WORDS.get(origin.kind, "Filed"), origin.kind, "filed", url=origin.url))
         return found
 
@@ -215,10 +215,10 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
     claimed: set[int] = set()
     deploys = list(Deploy.objects.order_by("at"))
     # Oldest merge first, so each Deploy goes to the earliest PR it could have carried.
-    prs = sorted((i for i in items.values() if i.kind == WorkItem.Kind.AGENT_PR), key=lambda i: i.closed_at or now)
+    prs = sorted((i for i in items.values() if i.kind in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR)), key=lambda i: i.closed_at or now)
     for pr in prs:
         thread = threads[key_of[pr.pk]]
-        if thread.pr is None or (pr.created_at or now) > (thread.pr.created_at or now):
+        if pr.kind == WorkItem.Kind.AGENT_PR and (thread.pr is None or (pr.created_at or now) > (thread.pr.created_at or now)):
             thread.pr = pr
         thread.repos.add(pr.repo)
         if pr.created_at:
@@ -235,7 +235,7 @@ def build_threads(now: datetime, apps: Mapping[str, str] | None) -> list[Thread]
     for origin_key, thread in threads.items():
         origin = items.get(origin_key)
         merges = [e.at for e in thread.entries if e.typ == "merged"]
-        if origin and origin.closed_at and not any(abs(origin.closed_at - m) < MERGE_CLOSE_SLACK for m in merges):
+        if origin and origin.closed_at and origin.kind != WorkItem.Kind.OTHER_PR and not any(abs(origin.closed_at - m) < MERGE_CLOSE_SLACK for m in merges):
             thread.entries.append(Entry(origin.closed_at, "Closed", origin.kind if origin.kind != WorkItem.Kind.AGENT_PR else "pr", "closed", url=origin.url))
 
     runs = Run.objects.exclude(work_item=None).select_related("work_item").order_by("started_at", "pk")
@@ -290,7 +290,7 @@ def finish(thread: Thread, now: datetime) -> Thread:
         thread.state = "Merged"
     elif "closed" in typs:
         thread.state = "Closed"
-    elif thread.pr:
+    elif thread.pr or thread.kind == "pr":  # an Other PR is its own thread
         thread.state = "PR open"
     elif thread.waiting:
         thread.state = "Waiting on you"

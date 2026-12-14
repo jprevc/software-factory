@@ -62,6 +62,11 @@ class Row:
         return "pr" if self.pr else self.origin.kind
 
     @property
+    def other(self) -> bool:
+        """An Other PR: the PR is its own Card, with no origin behind it."""
+        return self.origin.kind == WorkItem.Kind.OTHER_PR
+
+    @property
     def done(self) -> bool:
         """At its end stage: shipped, and on its 24 h clock."""
         return self.leaves is not None
@@ -99,7 +104,10 @@ def _minutes(since: datetime | None, now: datetime) -> str:
 
 def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[Event], deployed: dict[str, str],
            now: datetime) -> Row | None:
-    """The Row for an origin and its Agent PR, or None when it isn't on the pipeline (parked, closed, nothing to do)."""
+    """The Row for an origin and its Agent PR, or None when it isn't on the pipeline (parked, closed, nothing to do).
+
+    An Other PR is passed as both: it is its own origin.
+    """
     labels = set(origin.labels)
     if "later" in labels:
         return None
@@ -135,13 +143,13 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.stage, row.since, row.job = "PR open", pr.created_at, "waiting for CI to report"
         elif pr.ci_state in ("pending", "red"):
             row.stage, row.since = "CI", pr.ci_started_at or pr.created_at
-            row.job = "CI running" if pr.ci_state == "pending" else "CI red, waiting for a steward round"
+            row.job = "CI running" if pr.ci_state == "pending" else "CI red" if pr.kind == WorkItem.Kind.OTHER_PR else "CI red, waiting for a steward round"  # a bot's Other PR gets none
         else:
             row.stage, row.since, row.job = "review", pr.ci_completed_at or pr.created_at, "waiting for your review"
-        row.entered = pr.created_at
+        row.entered = None if pr.kind == WorkItem.Kind.OTHER_PR else pr.created_at  # an Other PR starts On the PR
         # A conflict is the steward's to merge: it reaches the Owner only as ready-for-human, when the steward gives up.
         if pr.conflict and steward is None:
-            row.job = "merge conflict, waiting for a steward round"
+            row.job = "merge conflict" if pr.kind == WorkItem.Kind.OTHER_PR else "merge conflict, waiting for a steward round"
     else:
         if origin.state != "open":
             return None
@@ -201,12 +209,18 @@ def left_today(now: datetime) -> list[WorkItem]:
 
 
 def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
-    """Every Row still on the Kanban: the open origins, open Agent PRs, and merged ones for 24 h after their end stage."""
+    """Every Row still on the Kanban: the open origins, open Agent PRs, and merged ones for 24 h after their end stage.
+
+    Other PRs are Cards of their own, on the same terms.
+    """
     deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
     prs = _agent_prs()
     origins = {(o.repo, o.number): o for o in WorkItem.objects.filter(kind__in=ORIGINS)}
     keys = {k for k, o in origins.items() if o.state == "open"}
     keys |= {k for k, p in prs.items() if p.state in ("open", "merged") and k in origins}
+    for p in WorkItem.objects.filter(kind=WorkItem.Kind.OTHER_PR, state__in=("open", "merged")):
+        origins[(p.repo, p.number)] = prs[(p.repo, p.number)] = p
+        keys.add((p.repo, p.number))
     ids = [i.pk for k in keys for i in (origins[k], prs.get(k)) if i is not None]
     runs: dict[int, list[Run]] = defaultdict(list)
     for r in Run.objects.filter(work_item__in=ids):
@@ -217,7 +231,7 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
     rows: list[Row] = []
     for k in keys:
         o, pr = origins[k], prs.get(k)
-        merged_run_ids = [i.pk for i in (o, pr) if i is not None]
+        merged_run_ids = list({i.pk for i in (o, pr) if i is not None})
         row = derive(o, pr, [r for i in merged_run_ids for r in runs[i]], [e for i in merged_run_ids for e in events[i]], deployed, now)
         if row is None or (row.leaves is not None and row.leaves <= now):
             continue

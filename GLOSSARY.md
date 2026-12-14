@@ -48,6 +48,10 @@ The first thing a run does on its issue or PR: a label or 👀 reaction, and a h
 A PR from an `agent/*` branch, opened by implement in loop 1 or loop 2.
 _Avoid_: bot PR, factory PR
 
+**Other PR**:
+A PR in a collected repo from any branch but `agent/*`, such as one the Owner or an interactive session opened. The dashboard shows it as a Card of its own so it waits for review where the Owner looks; it has no origin, the Steward keeps it only when the Owner opened it, and the metrics leave it out.
+_Avoid_: human PR, manual PR
+
 **Steward**:
 The agent that keeps a PR until it is merged or closed: an Agent PR, or the Owner's own PR from a branch of the repo. It answers the Owner, fixes red CI and resolves conflicts.
 _Avoid_: babysitter, reviewer
@@ -96,7 +100,7 @@ The run that reads a Report and changes at most two lines in this repo where a n
 ## The dashboard
 
 **Work item**:
-Anything the dashboard shows the factory working on: an App repo issue, an Agent PR, an Incident, a Retro or a Report. An Agent PR comes from one of the others, its origin. Each kind has its own badge, so the kinds are never confused.
+Anything the dashboard shows the factory working on: an App repo issue, an Agent PR, an Other PR, an Incident, a Retro or a Report. An Agent PR comes from one of the others, its origin; an Other PR has none. Each kind has its own badge, so the kinds are never confused.
 _Avoid_: ticket, item, link
 
 **Run**:
@@ -116,7 +120,7 @@ The view on Now of every origin Work item in flight, as Cards in Columns by pipe
 _Avoid_: board (that is the Board), line map
 
 **Card**:
-One origin Work item on the Kanban (an App repo issue, Incident, Retro or Report), with its Agent PR shown inside it. A Card that needs the Owner looks different from the rest.
+One origin Work item on the Kanban (an App repo issue, Incident, Retro or Report), with its Agent PR shown inside it, or one Other PR on its own. A Card that needs the Owner looks different from the rest.
 _Avoid_: ticket, train, tile
 
 **Column**:
