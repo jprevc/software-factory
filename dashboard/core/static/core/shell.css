@@ -166,7 +166,7 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .card .deps{margin-top:5px;font-size:13px;color:var(--muted)}
 .card .deps .bl{color:var(--ink);font-weight:600}
 .card .job{color:var(--ink)}
-.card .wtc{margin-left:auto}.card .wt{margin-left:0}
+.card .age{display:none}.card .wtc{margin-left:auto}.card .wt{margin-left:0}
 .i{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-right:4px}
 .ci-passed{color:var(--good)}.ci-failed{color:var(--bad)}.ci-running{color:var(--ink)}
 .card .ask{font:600 12px/1 var(--f-label);letter-spacing:.07em;text-transform:uppercase}
@@ -201,6 +201,18 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .needs .go{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;margin-top:10px;border-radius:4px;background:var(--you);color:var(--ground);font-weight:600;text-decoration:none}
 .needs .none{margin:12px 0;color:var(--muted)}
 .grid .card.you{display:none}
+.grid .card{display:flex;flex-wrap:wrap;align-items:center;gap:0 7px;background:none;border:0;border-top:1px solid var(--rule);border-radius:0;padding:7px 0;margin:0}
+.grid .card::after{content:"";order:2;flex:0 0 100%;height:0}
+.grid .card .hd,.grid .card .ft{display:contents}
+.grid .card .hd>*,.grid .card .ti,.grid .card .age{order:1}
+.grid .card .kind{font-size:0;gap:0;padding:0;background:none;color:var(--ink)}
+.grid .card .via .kind{padding:0}
+.grid .card .ti{flex:1 1 0;min-width:0;margin:0;display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.grid .card .age{display:block;flex:none;font-size:13px;color:var(--muted)}
+.grid .card .job,.grid .card .deps,.grid .card .ci{order:3;min-width:0;max-width:100%;margin:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grid .card .deps{text-transform:lowercase}.grid .card .deps .w,.grid .card .ago,.grid .card .wtc{display:none}
+.grid .card .deps .i{width:12px;height:12px;vertical-align:-2px;margin-right:3px}
+.grid .card .deps::before,.grid .card .ci::before{content:"· ";color:var(--muted)}
 .grid .cell:not(:has(article:not(.you),.ghost)){display:none}
 .tabs{gap:18px;overflow-x:auto;scrollbar-width:none}.tabs a,.tabs .stamp,.mark{flex:0 0 auto;white-space:nowrap}.mark{margin-right:0}
 .grid{display:block;overflow-x:visible}
