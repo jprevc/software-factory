@@ -27,10 +27,18 @@ runs:
       env:
         REPOS: ${{ inputs.repos }}
         APP_TOKEN: ${{ inputs.app-token }}
+        GH_TOKEN: ${{ github.token }}
         BRANCH: ${{ inputs.branch }}
         N: ${{ inputs.issue }}
       run: |
         set -euo pipefail
+        # What publish runs after the agent: copied now, into a read-only dir outside the board and the clones,
+        # so nothing the agent writes can replace it (the factory's checkout under _actions is writable).
+        safe=$RUNNER_TEMP/factory-safe
+        mkdir -p "$safe"
+        cp "$GITHUB_ACTION_PATH/../../../scripts/board-push" "$GITHUB_ACTION_PATH/../../../host/factory-audit-check" "$safe/"
+        chmod -R a-w "$safe"
+        echo "FACTORY_SAFE=$safe" >> "$GITHUB_ENV"
         auth="Authorization: Basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
         out='[]'
         mkdir -p "$FACTORY_BOARD"
