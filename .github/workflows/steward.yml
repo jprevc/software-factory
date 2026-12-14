@@ -202,13 +202,13 @@ jobs:
           esac
           $reacted || gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "🏭 The steward is on it (${TRIGGER%%:*}): $RUN_URL <!-- factory-steward -->"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -222,10 +222,19 @@ jobs:
           app-id: ${{ secrets.FACTORY_APP_ID }}
           app-key: ${{ secrets.FACTORY_APP_KEY }}
 
+      # Only the owner's and the factory's apps' text reaches the agent (ADR 0005): it reads these files, not the PR.
+      - name: Steward feed
+        id: feed
+        uses: jprevc/software-factory/.github/actions/steward-feed@main
+        with:
+          pr: ${{ matrix.pr }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       # The factory app's token pushes, or without it the Claude GitHub App's: either push starts CI.
       - name: factory-steward
         id: claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app.outputs.token }}
@@ -235,7 +244,7 @@ jobs:
           # it can't confirm has write access, and the Claude app is such an author. The gate only lets
           # through agent/* branches of this repo, never a fork's, so the code is the factory's own.
           restrict_untrusted_prs: "false"
-          prompt: /software-factory:factory-steward ${{ matrix.pr }} ${{ matrix.trigger }}
+          prompt: /software-factory:factory-steward ${{ matrix.pr }} ${{ matrix.trigger }} ${{ steps.feed.outputs.dir }}
           plugin_marketplaces: |
             https://github.com/anthropics/claude-plugins-official.git
             https://github.com/jprevc/software-factory.git

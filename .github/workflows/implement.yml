@@ -131,7 +131,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -148,8 +148,8 @@ jobs:
             git switch -c "agent/$N"
           fi
 
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -163,9 +163,19 @@ jobs:
           app-id: ${{ secrets.FACTORY_APP_ID }}
           app-key: ${{ secrets.FACTORY_APP_KEY }}
 
+      # The workflow, not the agent, decides which comments it reads: the owner's and the factory's only.
+      - name: Context for the agent
+        uses: jprevc/software-factory/.github/actions/issue-context@main
+        with:
+          number: ${{ env.N }}
+          dir: ${{ runner.temp }}/factory-implement
+
+      - name: Tell the agent where it is
+        run: echo "FACTORY_IMPLEMENT=$RUNNER_TEMP/factory-implement" >> "$GITHUB_ENV"
+
       - name: factory-implement
         id: claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Empty without the app: the Claude GitHub App's token.

@@ -3,7 +3,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# LAN only, one Owner: no auth app, no login. The canonical-host middleware is the only gate on Host.
+# LAN/Tailscale only (docs/adr/0013), one Owner: no auth app, no login. The canonical-host middleware is the only gate on Host.
 SECRET_KEY = "factory-dashboard-lan-only-no-sessions-no-secrets"
 DEBUG = os.environ.get("FACTORY_DASHBOARD_DEBUG") == "1"
 ALLOWED_HOSTS = ["*"]

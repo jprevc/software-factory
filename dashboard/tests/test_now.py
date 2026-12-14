@@ -7,6 +7,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 
+from core.collect import bump_stamp, current_stamp
 from core.models import Collection, Deploy, Event, HostState, Report, Run, WorkItem
 
 pytestmark = pytest.mark.django_db
@@ -24,7 +25,7 @@ def apps_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def item(number: int, labels: list[str], kind: str = "issue", repo: str = REPO, **fields: object) -> WorkItem:
     return WorkItem.objects.create(kind=kind, repo=repo, number=number, title=f"title {number}", url=f"https://gh/{number}", labels=labels,
-                                   created_at=NOW - timedelta(days=1), **fields)
+                                   **{"created_at": NOW - timedelta(days=1), **fields})
 
 
 def asked(work_item: WorkItem, label: str, hours: int) -> None:
@@ -37,54 +38,112 @@ def body(path: str = "/") -> str:
     return response.content.decode()
 
 
-def section(html: str, table: str) -> str:
-    return html.split(f'id="{table}"', 1)[1].split("</table>", 1)[0]
+def kanban(html: str) -> str:
+    return html.split('aria-label="Kanban"', 1)[1].split("</section>", 1)[0]
 
 
-def test_every_row_has_a_kind_badge() -> None:
+def cards(html: str) -> list[str]:
+    return re.findall(r"<article .*?</article>", kanban(html), re.S)
+
+
+def test_every_card_has_a_kind_badge_and_the_agent_prs_badge_and_number() -> None:
     asked(item(1, ["needs-info"]), "needs-info", 3)
     asked(item(2, ["needs-info"], kind="incident", repo="o/board"), "needs-info", 2)
     pr = item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=3)
     item(3, ["agent-working"])
+    found = cards(body())
+    assert len(found) == 3
+    assert all('class="kind kind-' in c for c in found)
+    with_pr = next(c for c in found if "app#3" in c)
+    assert "kind-pr" in with_pr and f'href="{pr.url}">#30<' in with_pr and "CI passed" in with_pr
+
+
+def test_the_four_columns_name_the_stages_they_fold_in() -> None:
     html = body()
-    for table, rows in (("waiting", 2), ("flight", 3)):
-        part = section(html, table)
-        assert part.count("<tr data-stage") == rows
-        assert part.count('class="kind kind-') == rows
-    assert "kind-pr" in section(html, "flight") and pr.url in section(html, "flight")
+    heads = re.findall(r'<h2 class="chd">([^<]+)<span class="sub">([^<]+)<', html)
+    assert heads == [("Not started", "triage · queued"), ("Building", "implementing"),
+                     ("On the PR", "PR open · CI · review · steward"), ("Shipped", "merged · deployed")]
 
 
-def test_waiting_on_you_is_oldest_first_and_counts_in_the_shell() -> None:
-    for number, hours in ((1, 2), (2, 30), (3, 10)):
-        asked(item(number, ["needs-info"]), "needs-info", hours)
+def test_cards_land_in_the_column_of_their_stage() -> None:
+    item(1, ["needs-triage"])
+    item(2, ["agent-working"])
+    pr_origin = item(3, ["agent-working"])
+    item(30, [], kind="agent_pr", state="open", ci_state="pending", origin_repo=REPO, origin_number=pr_origin.number)
+    item(4, ["ready-for-agent"])
+    cells = kanban(body()).split('<div class="cell"')[1:]
+    assert [re.findall(r"<article [^>]*aria-label=\"app#(\d)", c) for c in cells] == [["4", "1"], ["2"], ["3"], []]
+
+
+def test_rows_are_per_app_in_apps_json_order_then_the_board_and_empty_apps_get_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "apps2.json"
+    path.write_text(json.dumps({"board": "o/board", "apps": [{"name": "app", "repo": REPO, "deploy": "x"}, {"name": "quiet", "repo": "o/quiet"},
+                                                              {"name": "zed", "repo": "o/zed", "repos": ["o/zed-api"]}]}))
+    monkeypatch.setenv("FACTORY_APPS_JSON", str(path))
+    item(1, ["needs-triage"], repo="o/board", kind="incident")
+    item(2, ["needs-triage"], repo="o/zed-api")
+    item(3, ["needs-triage"])
+    assert re.findall(r'<h3 class="rh">([^<]+)', body()) == ["app", "zed", "Board"]
+
+
+def test_within_a_cell_needs_you_first_then_the_later_stage_then_the_oldest() -> None:
+    item(1, ["needs-triage"])
+    item(2, ["ready-for-agent"])
+    item(3, ["ready-for-agent"])
+    for number, label, minutes in ((3, "ready-for-agent", 20), (2, "ready-for-agent", 10), (1, "needs-triage", 5)):
+        Event.objects.create(work_item=WorkItem.objects.get(number=number), source_id=f"{number}-m", kind="labeled", detail=label,
+                             at=NOW - timedelta(minutes=minutes))
+    item(4, ["needs-triage", "needs-info"])
+    asked(WorkItem.objects.get(number=4), "needs-info", 1)
+    asked(WorkItem.objects.get(number=4), "needs-triage", 1)
+    first = cards(body())
+    # 4 needs you; then the queued (later stage) ones, oldest first; then triage.
+    assert [re.search(r"app#(\d)", c).group(1) for c in first] == ["4", "3", "2", "1"]  # type: ignore[union-attr]
+
+
+def test_a_card_that_needs_you_keeps_its_column_and_carries_the_tab_and_the_row_counts() -> None:
+    asked(item(1, ["needs-info"]), "needs-info", 3)
+    asked(item(2, ["needs-info"]), "needs-info", 2)
+    item(3, ["agent-working"])
     html = body()
-    assert re.findall(r"title (\d)", section(html, "waiting")) == ["2", "3", "1"]
-    assert "Waiting on you (3)" in html
-    assert re.search(r"<title>[^<]*\(3\)[^<]*</title>", html)
-    assert "Needs your answer" in section(html, "waiting")
+    found = [c for c in cards(html) if "class=\"card you\"" in c]
+    assert len(found) == 2 and all("<b>You</b> · Needs your answer" in c for c in found)
+    assert "2 need you" in html
+    assert re.search(r"<title>[^<]*\(2\)[^<]*</title>", html)
+    assert "waiting on you · " in found[0]
 
 
-def test_in_flight_is_in_station_order() -> None:
-    item(1, ["ready-for-agent"], repo="o/zeta")
-    item(2, ["needs-triage"], repo=REPO)
-    item(3, ["agent-working"], repo=REPO)
-    html = section(body(), "flight")
-    assert re.findall(r'data-stage="([^"]+)"', html) == ["triage", "implementing", "queued"]
-    assert re.findall(r'class="plate">([^<]+)<', html) == ["app", "app", "zeta"]
+def test_one_card_needing_you_reads_singular() -> None:
+    asked(item(1, ["needs-info"]), "needs-info", 3)
+    assert "1 needs you" in body()
 
 
-def test_the_job_column_shows_a_running_run() -> None:
+def test_a_running_card_shows_the_job_behind_the_spinning_arc() -> None:
     o = item(1, ["ready-for-agent"])
     Run.objects.create(repo=REPO, run_id=1, job="implement (1)", kind="implement", work_item=o, status="in_progress", started_at=NOW - timedelta(minutes=4))
-    html = section(body(), "flight")
-    assert "implement run · 4 min" in html
-    assert 'class="dot pulse"' in html
+    html = body()
+    assert 'class="spin"' in html and "implement run · 4 min" in html
+    assert "pulse" not in html and "halo" not in html
 
 
-def test_the_job_column_names_what_a_queued_item_waits_on() -> None:
+def test_a_queued_card_names_what_it_waits_on_without_the_arc() -> None:
     item(1, ["ready-for-agent"])
-    html = section(body(), "flight")
-    assert "waiting for the factory" in html and "pulse" not in html
+    html = cards(body())[0]
+    assert "waiting for the factory · " in html and "spin" not in html
+
+
+def test_ci_states_each_have_an_icon_and_a_word() -> None:
+    for number, state in ((1, "green"), (2, "red"), (3, "pending")):
+        item(number, ["agent-working"])
+        item(30 + number, [], kind="agent_pr", state="open", ci_state=state, origin_repo=REPO, origin_number=number)
+    html = kanban(body())
+    assert "CI passed" in html and "CI failed" in html and "CI running" in html
+    assert html.count('class="i"') >= 3
+
+
+def test_the_empty_state_keeps_the_column_headings() -> None:
+    html = body()
+    assert html.count('class="chd"') == 4 and "Nothing in flight." in html and "<article" not in html
 
 
 def test_the_staleness_line_appears_after_five_minutes() -> None:
@@ -104,16 +163,27 @@ def test_line_status_has_a_row_for_units_apps_incidents_and_the_report() -> None
     item(7, [], kind="incident", repo="o/board", state="open")
     Report.objects.create(week="2026-12-07")
     html = body().split('id="h-lines"', 1)[1]
+    assert html.startswith(">Status</h2>") and "Line status" not in body()
     found = re.findall(r'class="line line-(\w+)">.*?class="name">([^<]+).*?class="state">([^<]+)<', html, re.S)
     rows = {name.strip(): f"{level}:{state}" for level, name, state in found}
-    assert rows == {"factory-relay": "good:Good service", "factory-autodeploy": "down:Down", "app": "part:Part suspended",
-                    "Incidents": "down:1 open", "Report": "good:Good service"}
+    assert rows == {"factory-relay": "good:Healthy", "factory-autodeploy": "down:Down", "app": "part:Impaired",
+                    "Push": "down:Down", "Incidents": "down:1 open", "Report": "good:Healthy"}
+
+
+@pytest.mark.parametrize("active,state,note", [
+    ("active", "Healthy", "receiver up"), ("inactive", "Down", "Cards update every 60 s"),
+    ("failed", "Down", "Cards update every 60 s"), ("unknown (OSError)", "Down", "Cards update every 60 s")])
+def test_push_row_follows_the_ping_unit(active: str, state: str, note: str) -> None:
+    HostState.objects.create(key="push", value={"active": active}, updated_at=NOW)
+    html = body().split('id="h-lines"', 1)[1]
+    row = re.search(r'class="name">Push <span class="m">([^<]+)</span></span><span class="state">([^<]+)<', html, re.S)
+    assert row and (row[2], row[1]) == (state, note)
 
 
 def test_the_body_partial_is_the_polled_fragment() -> None:
     html = body("/now/body")
     assert "<html" not in html
-    assert 'hx-get="/now/body"' in html and "every 15s" in html and "visibilityState" in html
+    assert 'hx-get="/now/body"' in html and "every 1s" in html and "visibilityState" in html
 
 
 def test_the_staleness_line_ignores_errors_older_than_the_last_success() -> None:
@@ -123,13 +193,77 @@ def test_the_staleness_line_ignores_errors_older_than_the_last_success() -> None
     assert "Collection is behind" in html and "old failure" not in html
 
 
-def test_an_open_pr_whose_issue_was_closed_by_hand_leaves_the_pipeline() -> None:
+def test_an_open_pr_whose_issue_was_closed_by_hand_stays_on_the_kanban() -> None:
     item(1, [], state="closed")
     item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=1)
-    assert "<tr data-stage" not in body()
+    assert "<article" in body()
 
 
-def test_other_tabs_carry_the_waiting_count_without_the_now_tables() -> None:
+def test_an_origin_closed_today_is_named_under_left_today() -> None:
+    item(1, [], state="closed", closed_at=timezone.now())
+    html = body()
+    assert "Left today" in html and "<article" not in html
+
+
+def test_other_tabs_carry_the_waiting_count_without_the_kanban() -> None:
     asked(item(1, ["needs-info"]), "needs-info", 3)
     html = body("/metrics")
-    assert re.search(r"<title>[^<]*\(1\)[^<]*</title>", html) and 'id="waiting"' not in html
+    assert re.search(r"<title>[^<]*\(1\)[^<]*</title>", html) and "Kanban" not in html
+
+
+def test_an_unchanged_stamp_gets_204_and_a_moved_stamp_gets_the_body_with_the_new_stamp() -> None:
+    bump_stamp()
+    stamp = current_stamp()
+    same = Client().get(f"/now/body?stamp={stamp}", HTTP_HOST=HOST)
+    assert same.status_code == 204 and same.content == b""
+    bump_stamp()
+    moved = Client().get(f"/now/body?stamp={stamp}", HTTP_HOST=HOST)
+    assert moved.status_code == 200 and f'"stamp": {stamp + 1}' in moved.content.decode()
+    assert f'"stamp": {stamp + 1}' in body("/")  # the full page carries the current stamp too
+
+
+def test_a_ghost_sits_below_the_live_cards_and_is_not_a_card_or_a_need() -> None:
+    o = item(3, ["agent-working"])
+    item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=o.number,
+         created_at=timezone.now() - timedelta(minutes=4))
+    item(4, ["agent-working"])
+    html = body()
+    assert re.search(r'class="ghost">.*app#3 moved on to On the PR · 4 min ago', html, re.S)
+    assert len(cards(html)) == 2 and "need" not in kanban(html)
+
+
+def test_a_long_cell_shows_six_cards_and_a_button_for_the_rest() -> None:
+    for n in range(1, 10):
+        item(n + 100, [], kind="agent_pr", state="merged", closed_at=NOW - timedelta(hours=n), origin_repo=REPO, origin_number=n)
+        item(n, ["x"], state="closed")
+    cell = kanban(body()).split('<div class="cell"')[4]
+    assert cell.count("<article") == 9 and cell.count(" hidden data-folded") == 3
+    assert 'aria-expanded="false" aria-controls="cell-0-3" data-fold="app|Shipped">Show 3 more</button>' in cell
+    assert 'id="cell-0-3"' in kanban(body())
+
+
+def test_a_cell_of_six_has_no_button() -> None:
+    for n in range(1, 7):
+        item(n, ["needs-triage"])
+    html = kanban(body())
+    assert "data-fold=" not in html and "data-folded" not in html
+
+
+def test_a_card_says_what_blocks_it_and_what_it_blocks() -> None:
+    item(1, ["ready-for-agent"], blocked_by=2)
+    item(2, ["ready-for-agent"], blocking=1)
+    item(3, ["ready-for-agent"], blocked_by=2, blocking=1)
+    item(4, ["ready-for-agent"])
+    by_ref = {n: next(c for c in cards(body()) if f"#{n}" in c) for n in (1, 2, 3, 4)}
+
+    def line(card: str) -> str:
+        found = re.search(r'<p class="deps">(.*?)</p>', card, re.S)
+        assert found
+        return re.sub(r"<[^>]+>", "", found.group(1))
+
+    assert line(by_ref[1]) == "Blocked by 2"
+    assert line(by_ref[2]) == "Blocks 1"
+    assert line(by_ref[3]) == "Blocked by 2 · Blocks 1"
+    assert 'class="deps"' not in by_ref[4]
+    assert "blocked by 2, blocks 1" in by_ref[3]
+    assert "blocked by" not in by_ref[4] and "blocks" not in by_ref[4]

@@ -20,7 +20,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from . import activity as act
-from . import linemap, numbers
+from . import numbers
 from . import report as rep
 from .charts import (
     Lane,
@@ -36,10 +36,11 @@ from .charts import (
     percentile,
     stacked_chart,
 )
+from .collect import current_stamp
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import Collection, Report, WorkItem
-from .pipeline import arrivals, pipeline, waiting_on_you
+from .pipeline import COLUMNS, kanban, left_today, pipeline
 
 
 @dataclass(frozen=True)
@@ -96,14 +97,14 @@ def _context(key: str) -> dict[str, Any]:
         raise Http404
     now, cfg = timezone.now(), load_config()
     rows = pipeline(cfg, now)  # every tab shows the waiting count
-    waiting = waiting_on_you(rows, now)
-    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": len(waiting), "collected_at": None, "repos": 0, "collected_ago": 0}
+    waiting = sum(1 for r in rows if r.waiting)
+    context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": waiting, "collected_at": None, "repos": 0, "collected_ago": 0}
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(linemap=linemap.build(rows, arrivals(cfg, now), now), waiting_rows=waiting, flight_rows=rows, lines=line_status(cfg), stale=stale_error(now))
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now))
     return context
 
 
@@ -112,12 +113,15 @@ def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> H
 
 
 def now(request: HttpRequest) -> HttpResponse:
-    return _tab(request, "now", "core/now.html")
+    return render(request, "core/now.html", _context("now") | {"worktrees": _worktrees(request), "stamp": current_stamp()})
 
 
 def now_body(request: HttpRequest) -> HttpResponse:
-    """The Now tab's body alone, which htmx swaps in every 15 s."""
-    return _tab(request, "now", "core/now_body.html")
+    """The Now tab's body alone. The tab asks every second with the stamp it was drawn from: 204 while it hasn't moved."""
+    stamp = current_stamp()
+    if request.GET.get("stamp") == str(stamp):
+        return HttpResponse(status=204)
+    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp})
 
 
 def activity(request: HttpRequest) -> HttpResponse:

@@ -96,7 +96,7 @@ The run that reads a Report and changes at most two lines in this repo where a n
 ## The dashboard
 
 **Work item**:
-Anything the dashboard shows the factory working on: an App repo issue, an Agent PR, an Incident or a Report. Each kind has its own badge, so the kinds are never confused.
+Anything the dashboard shows the factory working on: an App repo issue, an Agent PR, an Incident, a Retro or a Report. An Agent PR comes from one of the others, its origin. Each kind has its own badge, so the kinds are never confused.
 _Avoid_: ticket, item, link
 
 **Run**:
@@ -110,3 +110,19 @@ _Avoid_: release, rollout
 **Event**:
 One dated thing that happened to a Work item or an app (opened, Run, comment, merged, closed, Deploy), as the dashboard's activity lists it.
 _Avoid_: log line, action
+
+**Kanban**:
+The view on Now of every origin Work item in flight, as Cards in Columns by pipeline stage.
+_Avoid_: board (that is the Board), line map
+
+**Card**:
+One origin Work item on the Kanban (an App repo issue, Incident, Retro or Report), with its Agent PR shown inside it. A Card that needs the Owner looks different from the rest.
+_Avoid_: ticket, train, tile
+
+**Column**:
+One step of the Kanban (Not started, Building, On the PR or Shipped) that groups one or more pipeline stages; a Card sits in exactly one.
+_Avoid_: lane, station
+
+**Ping**:
+A signal that a Work item, or one of its Runs, changed on GitHub. It only starts a collection for that Work item or Run; its content is never stored.
+_Avoid_: webhook (that is one way a Ping arrives), notification

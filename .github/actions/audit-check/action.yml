@@ -8,7 +8,7 @@ runs:
     - shell: bash
       run: |
         mkdir -p "$FACTORY_BOARD"
-        python3 "$GITHUB_ACTION_PATH/../../../host/factory-audit-check" check "$FACTORY_BOARD" \
+        python3 "$FACTORY_SAFE/factory-audit-check" check "$FACTORY_BOARD" \
           | head -c 1500 > "$FACTORY_BOARD/audit-problem.txt" || true
         [[ -s $FACTORY_BOARD/audit-problem.txt ]] && echo "::warning::audit.json: $(head -3 "$FACTORY_BOARD/audit-problem.txt")"
         exit 0

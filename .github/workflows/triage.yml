@@ -92,14 +92,19 @@ jobs:
       N: ${{ github.event.issue.number }}
       OWNER: ${{ github.repository_owner }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      # No token in .git/config: the agent runs in this checkout.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jprevc/software-factory/.github/actions/safe-copy@main
 
       - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh issue edit "$N" --add-label agent-working --add-label needs-triage \
             --remove-label needs-info --remove-label needs-grilling --remove-label ready-for-human \
@@ -108,22 +113,28 @@ jobs:
 
       - name: Branch agent/<n>
         run: |
-          if git ls-remote --exit-code --heads origin "agent/$N" >/dev/null; then
+          # The checkout fetched every branch, so no token is needed to ask.
+          if git rev-parse --verify -q "origin/agent/$N" >/dev/null; then
             git switch -c "agent/$N" --track "origin/agent/$N"
           else
             git switch -c "agent/$N"
           fi
+          # Where "the agent committed something" starts, read before the agent can touch the clone.
+          echo "START_SHA=$(git rev-parse "origin/$DEFAULT_BRANCH")" >> "$GITHUB_ENV"
 
       # The issue, and the owner's recent issues and PRs (the factory's own PRs too) for "already solved?".
+      - name: Issue and its comments (the owner's and the factory's only)
+        uses: jprevc/software-factory/.github/actions/issue-context@main
+        with:
+          number: ${{ env.N }}
+          dir: ${{ runner.temp }}/factory-triage
       - name: Context for the agent
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           dir=$RUNNER_TEMP/factory-triage
           mkdir -p "$dir/history"
           echo "FACTORY_TRIAGE=$dir" >> "$GITHUB_ENV"
-          # Not `gh issue view --comments`: without a terminal it prints the comments only.
-          gh issue view "$N" --json title,body,author,createdAt,labels,comments | jq -r --arg n "$N" '
-            "# #\($n) \(.title)\nOpened by \(.author.login) on \(.createdAt[:10]). Labels: \([.labels[].name] | join(", "))\n\n\(.body)\n\n## Comments\n"
-            + ([.comments[] | "\n### \(.author.login), \(.createdAt[:16] | sub("T"; " "))\n\n\(.body)\n"] | join(""))' > "$dir/issue.md"
           gh issue list --state all --limit 300 --author "$OWNER" --json number,title,body,state,createdAt,closedAt \
             | jq -c --argjson n "$N" '.[] | select(.number != $n)' \
             | while IFS= read -r i; do
@@ -154,6 +165,8 @@ jobs:
         if: always()
         env:
           EXEC: ${{ steps.agent.outputs.execution-file }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ github.token }}
         run: |
           result=""
           if [[ -n ${EXEC:-} && -f $EXEC ]]; then
@@ -180,8 +193,11 @@ jobs:
             gh issue comment "$N" --body "🏭 Triage ended without a result: $RUN_URL"
           fi
           # A red test goes up only with a brief; implement starts from this branch.
-          if [[ $result == ready || $result == large ]] && (( $(git rev-list --count "origin/$DEFAULT_BRANCH..HEAD") > 0 )); then
-            git push origin "agent/$N"
+          # Pushed from a fresh repo by the copy made before the agent: nothing in the agent's clone runs with the token.
+          if [[ $result == ready || $result == large ]]; then
+            rc=0
+            "$FACTORY_SAFE/board-push" "$GITHUB_REPOSITORY" "$GITHUB_WORKSPACE" "$START_SHA" "" "agent/$N" || rc=$?
+            [[ $rc == 0 || $rc == 3 ]] || { echo "::error::pushing agent/$N failed"; exit 1; }
           fi
           # Blockers become GitHub's "blocked by" links before the label: implement's route reads them and waits.
           if [[ $result == ready || $result == large ]] && [[ -s $FACTORY_TRIAGE/blocked-by ]]; then

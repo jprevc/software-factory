@@ -6,15 +6,17 @@ import json
 import re
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from .github import Client, GitHubError
-from .models import Collection, EtagCache, Event, Run, WorkItem
+from .models import ChangeStamp, Collection, EtagCache, Event, Run, WorkItem
 
 MARGIN = timedelta(minutes=5)
 KEEP_COLLECTIONS = timedelta(days=7)
@@ -95,6 +97,7 @@ class ItemData:
     fields: dict[str, Any]
     changed: bool
     events: list[dict[str, Any]] = field(default_factory=list)
+    fetched_at: datetime = field(default_factory=timezone.now)
 
 
 @dataclass
@@ -106,6 +109,7 @@ class RunData:
     number: int
     fields: dict[str, Any]
     metrics: dict[str, Any] | None = None  # None: no artifact (yet)
+    fetched_at: datetime = field(default_factory=timezone.now)
 
 
 class Collector:
@@ -171,56 +175,64 @@ class Collector:
     # -- issues, PRs
 
     def issues(self, repo: str) -> None:
-        is_board = repo == self.board
         for i in self._recent_and_open(f"/repos/{repo}/issues"):
-            if "pull_request" in i:
-                continue
-            labels = [lb["name"] for lb in i["labels"]]
-            if is_board:
-                # A tracked one stripped of its kind label keeps its kind, so it still updates (closed, relabelled).
-                kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), self.known.get((repo, i["number"])))
-                if kind is None:
-                    continue
-            else:
-                kind = WorkItem.Kind.ISSUE
-            changed = self._changed(i["updated_at"]) and not self.low
-            tracked = is_board or (repo, i["number"]) in self.known or bool(FACTORY_LABELS & set(labels))
-            events: list[dict[str, Any]] = []
-            if not tracked and changed:
-                # Not labelled now, but it may have carried a factory label once.
-                events = self._events(repo, i["number"])
-                tracked = any(e["kind"] in ("labeled", "unlabeled") and e["detail"] in FACTORY_LABELS for e in events)
-            elif tracked and changed:
-                events = self._events(repo, i["number"])
-            if not tracked:
-                continue
-            self.items.append(ItemData(kind, repo, i["number"], {
-                "title": i["title"], "url": i["html_url"], "state": i["state"], "labels": labels,
-                "created_at": ts(i["created_at"]), "updated_at": ts(i["updated_at"]), "closed_at": ts(i.get("closed_at")),
-            }, changed, events))
+            if "pull_request" not in i:
+                self._issue(repo, i)
+
+    def _issue(self, repo: str, i: dict[str, Any]) -> None:
+        is_board = repo == self.board
+        labels = [lb["name"] for lb in i["labels"]]
+        if is_board:
+            # A tracked one stripped of its kind label keeps its kind, so it still updates (closed, relabelled).
+            kind = next((BOARD_KINDS[lb] for lb in labels if lb in BOARD_KINDS), self.known.get((repo, i["number"])))
+            if kind is None:
+                return
+        else:
+            kind = WorkItem.Kind.ISSUE
+        changed = self._changed(i["updated_at"]) and not self.low
+        tracked = is_board or (repo, i["number"]) in self.known or bool(FACTORY_LABELS & set(labels))
+        events: list[dict[str, Any]] = []
+        if not tracked and changed:
+            # Not labelled now, but it may have carried a factory label once.
+            events = self._events(repo, i["number"])
+            tracked = any(e["kind"] in ("labeled", "unlabeled") and e["detail"] in FACTORY_LABELS for e in events)
+        elif tracked and changed:
+            events = self._events(repo, i["number"])
+        if not tracked:
+            return
+        deps = i.get("issue_dependencies_summary") or {}
+        self.items.append(ItemData(kind, repo, i["number"], {
+            "blocked_by": deps.get("blocked_by", 0), "blocking": deps.get("blocking", 0),
+            "title": i["title"], "url": i["html_url"], "state": i["state"], "labels": labels,
+            "created_at": ts(i["created_at"]), "updated_at": ts(i["updated_at"]), "closed_at": ts(i.get("closed_at")),
+        }, changed, events))
 
     def pulls(self, repo: str) -> None:
         for p in self._recent_and_open(f"/repos/{repo}/pulls"):
-            branch = p["head"]["ref"]
-            origin = origin_of(branch, repo, self.board)
-            if origin is None:
-                continue
-            number = p["number"]
-            state = "open" if p["state"] == "open" else ("merged" if p.get("merged_at") else "closed")
-            fields: dict[str, Any] = {
-                "title": p["title"], "url": p["html_url"], "state": state, "labels": [lb["name"] for lb in p["labels"]],
-                "created_at": ts(p["created_at"]), "updated_at": ts(p["updated_at"]), "closed_at": ts(p.get("closed_at")),
-                "branch": branch, "origin_repo": origin[0], "origin_number": origin[1],
-                "ci_state": "", "ci_started_at": None, "ci_completed_at": None, "conflict": False,
-            }
-            if state == "open":
-                detail = self.client.get(f"/repos/{repo}/pulls/{number}")
-                fields["conflict"] = detail.get("mergeable_state") == "dirty"
-                checks = self.client.get(f"/repos/{repo}/commits/{p['head']['sha']}/check-runs?per_page=100")
-                fields["ci_state"], fields["ci_started_at"], fields["ci_completed_at"] = ci_state(checks["check_runs"])
-            changed = self._changed(p["updated_at"]) and not self.low
-            self.items.append(ItemData(WorkItem.Kind.AGENT_PR, repo, number, fields, changed,
-                                       self._events(repo, number) if changed else []))
+            self._pull(repo, p)
+
+    def _pull(self, repo: str, p: dict[str, Any], detail: dict[str, Any] | None = None) -> None:
+        """`detail` is the PR as `/pulls/<n>` returns it; a list entry has no `mergeable_state`, so it is fetched."""
+        branch = p["head"]["ref"]
+        origin = origin_of(branch, repo, self.board)
+        if origin is None:
+            return
+        number = p["number"]
+        state = "open" if p["state"] == "open" else ("merged" if p.get("merged_at") else "closed")
+        fields: dict[str, Any] = {
+            "title": p["title"], "url": p["html_url"], "state": state, "labels": [lb["name"] for lb in p["labels"]],
+            "created_at": ts(p["created_at"]), "updated_at": ts(p["updated_at"]), "closed_at": ts(p.get("closed_at")),
+            "branch": branch, "origin_repo": origin[0], "origin_number": origin[1],
+            "ci_state": "", "ci_started_at": None, "ci_completed_at": None, "conflict": False,
+        }
+        if state == "open":
+            detail = detail or self.client.get(f"/repos/{repo}/pulls/{number}")
+            fields["conflict"] = detail.get("mergeable_state") == "dirty"
+            checks = self.client.get(f"/repos/{repo}/commits/{p['head']['sha']}/check-runs?per_page=100")
+            fields["ci_state"], fields["ci_started_at"], fields["ci_completed_at"] = ci_state(checks["check_runs"])
+        changed = self._changed(p["updated_at"]) and not self.low
+        self.items.append(ItemData(WorkItem.Kind.AGENT_PR, repo, number, fields, changed,
+                                   self._events(repo, number) if changed else []))
 
     # -- Actions runs
 
@@ -258,23 +270,57 @@ class Collector:
                 if len(rows) < 100 or (stop and (ts(rows[-1]["updated_at"]) or self.now) < stop):
                     break
         artifacts: dict[int, list[dict[str, Any]]] | None = None
+
+        def artifacts_of(run_id: int) -> list[dict[str, Any]]:
+            nonlocal artifacts
+            if artifacts is None:
+                artifacts = self._artifacts(repo)
+            return artifacts.get(run_id, [])
+
         for run in listed.values():
-            if not run["name"].startswith("factory"):
+            self._run(repo, run, artifacts_of)
+
+    def _run(self, repo: str, run: dict[str, Any], artifacts_of: Callable[[int], list[dict[str, Any]]]) -> None:
+        """A factory run's jobs as Runs; `artifacts_of(run id)` is asked only for a completed job, and not in low mode."""
+        if not run["name"].startswith("factory"):
+            return
+        for job in self.client.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+            parsed = parse_job(job["name"])
+            if parsed is None or job.get("conclusion") == "skipped":
                 continue
-            for job in self.client.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
-                parsed = parse_job(job["name"])
-                if parsed is None or job.get("conclusion") == "skipped":
-                    continue
-                kind, number = parsed
-                metrics = None
-                if job["status"] == "completed" and not self.low:
-                    if artifacts is None:
-                        artifacts = self._artifacts(repo)
-                    metrics = self._metrics(repo, artifacts.get(run["id"], []), kind, number)
-                self.runs.append(RunData(repo, run["id"], job["name"], kind, number, {
-                    "status": job["status"], "conclusion": job.get("conclusion") or "", "url": job["html_url"],
-                    "started_at": ts(job.get("started_at")), "finished_at": ts(job.get("completed_at")),
-                }, metrics))
+            kind, number = parsed
+            metrics = None
+            if job["status"] == "completed" and not self.low:
+                metrics = self._metrics(repo, artifacts_of(run["id"]), kind, number)
+            self.runs.append(RunData(repo, run["id"], job["name"], kind, number, {
+                "status": job["status"], "conclusion": job.get("conclusion") or "", "url": job["html_url"],
+                "started_at": ts(job.get("started_at")), "finished_at": ts(job.get("completed_at")),
+            }, metrics))
+
+    # -- one item, for a Ping
+
+    def issue_item(self, repo: str, number: int) -> None:
+        """An issue's own rows (3 calls); a number that is a PR is handled as one."""
+        i = self.client.get(f"/repos/{repo}/issues/{number}")
+        if "pull_request" in i:
+            self.pull_item(repo, number)
+        else:
+            self._issue(repo, i)
+
+    def pull_item(self, repo: str, number: int) -> None:
+        """An Agent PR's rows (4 calls): the PR, its check-runs, its events and its comments."""
+        p = self.client.get(f"/repos/{repo}/pulls/{number}")
+        self._pull(repo, p, detail=p)
+
+    def run_item(self, repo: str, run_id: int) -> None:
+        """A factory run's Runs: the run and its jobs, then its artifacts once a job has completed."""
+        run = self.client.get(f"/repos/{repo}/actions/runs/{run_id}")
+
+        def artifacts_of(rid: int) -> list[dict[str, Any]]:
+            rows = self.client.get(f"/repos/{repo}/actions/runs/{rid}/artifacts?per_page=100")["artifacts"]
+            return [a for a in rows if not a.get("expired")]
+
+        self._run(repo, run, artifacts_of)
 
     def collect(self) -> None:
         # /rate_limit is free; it tells us before any history work whether to hold back.
@@ -309,19 +355,44 @@ def _run_fields(d: RunData, existing: Run | None) -> dict[str, Any]:
     return f
 
 
+def bump_stamp() -> None:
+    """Move the change stamp, so open Now tabs fetch a fresh body.
+
+    Call it last, inside the caller's transaction when it has one: the stamp must not move before the rows it announces are visible.
+    """
+    ChangeStamp.objects.get_or_create(id=1)
+    ChangeStamp.objects.filter(id=1).update(value=F("value") + 1)
+
+
+def current_stamp() -> int:
+    return ChangeStamp.objects.values_list("value", flat=True).filter(id=1).first() or 0
+
+
+def store(model: type[WorkItem] | type[Run], lookup: dict[str, Any], defaults: dict[str, Any], fetched_at: datetime) -> Any:
+    """Write a row unless it already holds data fetched later than this: a slower, older collection never wins.
+
+    A row with no `fetched_at` is always written. Whatever the outcome, the row is returned.
+    """
+    row = model.objects.filter(**lookup).first()
+    if row is not None and row.fetched_at is not None and row.fetched_at > fetched_at:
+        return row
+    row, _ = model.objects.update_or_create(**lookup, defaults={**defaults, "fetched_at": fetched_at})
+    return row
+
+
 def write(collector: Collector, started: datetime, duration: float) -> Collection:
     client = collector.client
     with transaction.atomic():
         items: dict[tuple[str, int], WorkItem] = {}
         for d in collector.items:
-            item, _ = WorkItem.objects.update_or_create(repo=d.repo, number=d.number, defaults={"kind": d.kind, **d.fields})
+            item = store(WorkItem, {"repo": d.repo, "number": d.number}, {"kind": d.kind, **d.fields}, d.fetched_at)
             items[(d.repo, d.number)] = item
             Event.objects.bulk_create([Event(work_item=item, **e) for e in d.events], ignore_conflicts=True)
         for r in collector.runs:
             linked = items.get((r.repo, r.number)) or WorkItem.objects.filter(repo=r.repo, number=r.number).first()
             existing = Run.objects.filter(run_id=r.run_id, job=r.job).first()
-            Run.objects.update_or_create(run_id=r.run_id, job=r.job, defaults={
-                "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)})
+            store(Run, {"run_id": r.run_id, "job": r.job}, {
+                "repo": r.repo, "kind": r.kind, "work_item": linked, **_run_fields(r, existing)}, r.fetched_at)
         collection = Collection.objects.create(
             started_at=started, duration_s=duration, api_calls=client.api_calls, not_modified=client.not_modified,
             errors=client.errors, error=client.last_error[:300], repos=len(collector.repos) - 1, low_rate_limit=collector.low, ok=client.errors == 0)

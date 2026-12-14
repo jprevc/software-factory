@@ -1,5 +1,7 @@
+import json
 import re
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from django.test import Client as WebClient
@@ -8,7 +10,7 @@ from django.utils import timezone
 from core.collect import origin_of, parse_job, run_collection
 from core.github import Client
 from core.models import Collection, EtagCache, Event, Run, WorkItem
-from tests.fakegithub import APP_REPO, BOARD, FakeGitHub, fixture
+from tests.fakegithub import APP_REPO, BOARD, FakeGitHub, _normal, fixture
 
 pytestmark = pytest.mark.django_db
 
@@ -340,3 +342,84 @@ def test_a_backfill_anchors_on_the_given_date_whatever_the_last_collection(fake:
     run_collection(Client(fake), BOARD, [APP_REPO, BOARD], backfill_since=timezone.now() - timedelta(days=3650))
     assert Collection.objects.count() == 2
     assert WorkItem.objects.filter(repo=APP_REPO).count() == 3
+
+
+def test_the_full_collect_moves_the_stamp_last_after_host_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from django.core.management import call_command
+
+    from core.collect import current_stamp
+    from core.management.commands import collect as cmd
+
+    seen: list[int] = []
+    monkeypatch.setenv("FACTORY_APPS_JSON", str(tmp_path / "apps.json"))
+    monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "t")
+    (tmp_path / "apps.json").write_text(json.dumps({"board": "o/board", "apps": [{"repo": "o/app"}]}))
+    monkeypatch.setattr(cmd, "run_collection", lambda *a, **k: Collection.objects.create(started_at=timezone.now()))
+
+    def local(*a: object, **k: object) -> dict[str, int]:
+        seen.append(current_stamp())
+        return {}
+
+    monkeypatch.setattr(cmd, "collect_local", local)
+    before = current_stamp()
+    call_command("collect")
+    assert seen == [before] and current_stamp() == before + 1
+
+
+
+# -- fetched_at guard
+
+def test_a_full_collection_fills_fetched_at_on_every_row(fake: FakeGitHub) -> None:
+    collect(fake)
+    assert WorkItem.objects.exists() and Run.objects.exists()
+    assert not WorkItem.objects.filter(fetched_at=None).exists()
+    assert not Run.objects.filter(fetched_at=None).exists()
+
+
+def test_an_earlier_fetch_never_replaces_a_later_one_but_a_later_fetch_does(fake: FakeGitHub) -> None:
+    from core.collect import store
+    now = timezone.now()
+    lookup = {"repo": APP_REPO, "number": 900}
+    store(WorkItem, lookup, {"kind": "issue", "title": "new"}, now)
+    store(WorkItem, lookup, {"kind": "issue", "title": "stale"}, now - timedelta(seconds=5))
+    assert WorkItem.objects.get(**lookup).title == "new"
+    store(WorkItem, lookup, {"kind": "issue", "title": "newer"}, now + timedelta(seconds=5))
+    assert WorkItem.objects.get(**lookup).title == "newer"
+
+
+def test_a_row_without_fetched_at_is_always_written_and_a_run_is_guarded_too(fake: FakeGitHub) -> None:
+    from core.collect import store
+    now = timezone.now()
+    WorkItem.objects.create(kind="issue", repo=APP_REPO, number=901, title="old")
+    store(WorkItem, {"repo": APP_REPO, "number": 901}, {"kind": "issue", "title": "filled"}, now - timedelta(days=1))
+    assert WorkItem.objects.get(repo=APP_REPO, number=901).title == "filled"
+    lookup = {"run_id": 1, "job": "implement (1)"}
+    store(Run, lookup, {"repo": APP_REPO, "kind": "implement", "status": "completed"}, now)
+    store(Run, lookup, {"repo": APP_REPO, "kind": "implement", "status": "in_progress"}, now - timedelta(seconds=1))
+    assert Run.objects.get(**lookup).status == "completed"
+
+
+# -- issue dependencies
+
+def with_deps(fake: FakeGitHub, number: int, blocked_by: int, blocking: int) -> None:
+    for state in ("open", "all"):
+        path = f"/repos/{APP_REPO}/issues?state={state}&sort=updated&direction=desc"
+        issues = fake.routes[_normal(path)]
+        for i in issues:
+            if i["number"] == number:
+                i["issue_dependencies_summary"] = {"blocked_by": blocked_by, "blocking": blocking, "total_blocked_by": blocked_by + 5, "total_blocking": blocking + 5}
+
+
+def test_an_issues_open_dependency_counts_are_stored_and_one_without_stores_zero(fake: FakeGitHub) -> None:
+    with_deps(fake, 29, 2, 1)
+    collect(fake)
+    assert WorkItem.objects.filter(number=29).values_list("blocked_by", "blocking").get() == (2, 1)  # open counts, not total_*
+    assert WorkItem.objects.filter(number=28).values_list("blocked_by", "blocking").get() == (0, 0)
+
+
+def test_a_count_drops_when_a_blocker_closes_even_though_the_issue_did_not_change(fake: FakeGitHub) -> None:
+    with_deps(fake, 29, 2, 0)
+    collect(fake)
+    with_deps(fake, 29, 1, 0)  # same updated_at
+    collect(fake)
+    assert WorkItem.objects.get(number=29).blocked_by == 1

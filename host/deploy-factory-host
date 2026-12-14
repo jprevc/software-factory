@@ -5,8 +5,10 @@
 #
 #   deploy-factory-host [--dry-run]
 #
-# Installs from origin/<branch> of the checkout without moving its HEAD: deploy-factory-dashboard owns
-# that, and diffs from HEAD to decide whether to restart the dashboard.
+# Installs from a commit of the checkout without moving its HEAD: deploy-factory-dashboard owns that, and
+# diffs from HEAD to decide whether to restart the dashboard. Autodeploy sets FACTORY_DEPLOY_SHAS=
+# "<owner/repo>=<sha> ...": it installs from exactly the sha autodeploy vetted for this repo (an owner-merged
+# PR, green CI), never from whatever the branch is by now. Without it (by hand), from origin/<branch>.
 #   - every executable in host/ except SKIP, into ~/.local/bin (this script included);
 #   - every unit in host/systemd/, into ~/.config/systemd/user, then daemon-reload if any changed.
 # Only files whose content differs are written, each by rename, so a script that is running (this one,
@@ -24,6 +26,10 @@ DRY=${1:-}
 
 git -C "$CHECKOUT" fetch -q origin "$BRANCH"
 rev=$(git -C "$CHECKOUT" rev-parse "origin/$BRANCH")
+repo=$(git -C "$CHECKOUT" remote get-url origin | sed -E 's#^.*[:/]([^/:]+/[^/]+)$#\1#; s#\.git$##')
+for pair in ${FACTORY_DEPLOY_SHAS:-}; do
+  [[ ${pair%%=*} == "$repo" ]] && rev=$(git -C "$CHECKOUT" rev-parse --verify "${pair#*=}^{commit}")
+done
 mkdir -p "$BIN" "$UNITS"
 
 changed=() new_units=() units_changed=false

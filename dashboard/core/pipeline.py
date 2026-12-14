@@ -12,8 +12,23 @@ from .models import Event, Run, WorkItem
 
 STAGES = ("triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
 ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT)
+# The Kanban's four Columns, each folding in the pipeline stages it names.
+COLUMNS = (
+    ("Not started", ("triage", "queued")),
+    ("Building", ("implementing",)),
+    ("On the PR", ("PR open", "CI", "review", "steward")),
+    ("Shipped", ("merged", "deployed")),
+)
+SHIPPED = 3  # the index in COLUMNS of Shipped
+BOARD_ROW = "Board"
+# A Card stays in Shipped this long after its end stage.
+SHIPPED_FOR = timedelta(hours=24)
 # A queued item the factory hasn't started this long after it was queued is waiting on the Owner to look.
 NOT_STARTED_AFTER = timedelta(minutes=30)
+# A Card that moved on leaves a ghost in the Column it left for this long.
+GHOST_FOR = timedelta(minutes=5)
+# A Column's cell shows this many Cards before the rest fold behind a button; Cards that need the Owner never fold.
+FOLD_AFTER = 6
 # The labels that ask the Owner, and what the Waiting column says for each.
 WAITING_LABELS = {
     "needs-info": "Needs your answer",
@@ -34,7 +49,9 @@ class Row:
     waiting_since: datetime | None = None
     job: str = ""  # the Run in flight, or what the item waits on
     running: bool = False
-    station: str = ""
+    app: str = ""
+    leaves: datetime | None = None  # when a shipped Card leaves the Kanban; None while it is still on its way
+    entered: datetime | None = None  # when it entered its Column, if that was a forward move from the Column before; else None
 
     @property
     def item(self) -> WorkItem:
@@ -46,14 +63,15 @@ class Row:
 
     @property
     def done(self) -> bool:
-        return self.stage == "deployed"
+        """At its end stage: shipped, and on its 24 h clock."""
+        return self.leaves is not None
 
 
 def short(repo: str) -> str:
     return repo.rsplit("/", 1)[-1]
 
 
-def station_of(repo: str, cfg: dict[str, Any]) -> str:
+def app_of(repo: str, cfg: dict[str, Any]) -> str:
     """The app a repo belongs to (apps.json), else the repo's own name."""
     for app in cfg.get("apps", []):
         if repo == app["repo"] or repo in app.get("repos", []):
@@ -61,8 +79,13 @@ def station_of(repo: str, cfg: dict[str, Any]) -> str:
     return short(repo)
 
 
-def station_order(cfg: dict[str, Any]) -> list[str]:
+def app_order(cfg: dict[str, Any]) -> list[str]:
     return [a["name"] for a in cfg.get("apps", [])]
+
+
+def column_of(stage: str) -> int:
+    """The index in COLUMNS of the Column a pipeline stage is folded into."""
+    return next(i for i, (_, stages) in enumerate(COLUMNS) if stage in stages)
 
 
 def _since(events: list[Event], label: str) -> datetime | None:
@@ -80,8 +103,9 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
     labels = set(origin.labels)
     if "later" in labels:
         return None
+    retried = False  # an earlier Agent PR was closed unmerged: the Card went back, so a move forward is no news
     if pr is not None and pr.state == "closed":
-        pr = None
+        pr, retried = None, True
     flying = [r for r in runs if r.status in ("queued", "in_progress")]
     running = {k: next((r for r in sorted(flying, key=lambda r: r.started_at or now, reverse=True) if r.kind == k), None)
                for k in ("triage", "implement", "steward", "audit", "retro")}
@@ -89,17 +113,19 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
 
     if pr is not None and pr.state == "merged":
         row.stage = "merged"
-        row.since = pr.closed_at
+        row.since = row.entered = pr.closed_at
         if pr.repo in deployed:
             at = deployed_at(pr, deployed)
             if at is not None:
                 row.stage, row.since = "deployed", at
             else:
                 row.job = "waiting for autodeploy"
+        if row.job == "" and row.since is not None:
+            row.leaves = row.since + SHIPPED_FOR
+            hours = max(0, -int(-(row.leaves - now).total_seconds() // 3600))
+            row.job = f"leaves in {hours} h"
         return row
     if pr is not None:  # open
-        if origin.state != "open":
-            return None  # closed by hand while its PR is still open: the PR's own stewardship carries on
         steward = running["steward"]
         if steward is not None:
             rounds = sum(1 for r in runs if r.kind == "steward" and (r.started_at or now) <= (steward.started_at or now))
@@ -112,6 +138,7 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
             row.job = "CI running" if pr.ci_state == "pending" else "CI red, waiting for a steward round"
         else:
             row.stage, row.since, row.job = "review", pr.ci_completed_at or pr.created_at, "waiting for your review"
+        row.entered = pr.created_at
         if pr.conflict:
             row.waiting, row.waiting_since = "Merge conflict", row.since
     else:
@@ -139,6 +166,8 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
                 row.waiting, row.waiting_since = "Not started", row.since + NOT_STARTED_AFTER
         else:
             row.stage, row.since = "triage", origin.updated_at or origin.created_at
+        if row.stage == "implementing" and origin.kind == WorkItem.Kind.ISSUE and not retried:
+            row.entered = implement.started_at if implement is not None else _since(events, "agent-working")
     for label, why in WAITING_LABELS.items():
         if label in labels:
             row.waiting, row.waiting_since = why, _since(events, label) or origin.updated_at
@@ -150,17 +179,31 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
     return row
 
 
-def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
-    """Every Row that is still on the pipeline: the open origins, and merged PRs not yet deployed."""
-    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
+def _agent_prs() -> dict[tuple[str, int], WorkItem]:
+    """The Agent PR of each origin: its open or merged one in preference to a closed one."""
     prs: dict[tuple[str, int], WorkItem] = {}
     for p in WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR, origin_number__isnull=False).order_by("number"):
         key = (p.origin_repo, p.origin_number or 0)
         if p.state != "closed" or key not in prs:
             prs[key] = p
+    return prs
+
+
+def left_today(now: datetime) -> list[WorkItem]:
+    """Origins closed since local midnight with no merged Agent PR and no open one: they left without shipping."""
+    midnight = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    prs = _agent_prs()
+    closed = WorkItem.objects.filter(kind__in=ORIGINS, state="closed", closed_at__gte=midnight).order_by("closed_at")
+    return [o for o in closed if (p := prs.get((o.repo, o.number))) is None or p.state == "closed"]
+
+
+def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
+    """Every Row still on the Kanban: the open origins, open Agent PRs, and merged ones for 24 h after their end stage."""
+    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
+    prs = _agent_prs()
     origins = {(o.repo, o.number): o for o in WorkItem.objects.filter(kind__in=ORIGINS)}
     keys = {k for k, o in origins.items() if o.state == "open"}
-    keys |= {k for k, p in prs.items() if p.state in ("open", "merged") and k in origins and not (p.state == "merged" and p.repo not in deployed)}
+    keys |= {k for k, p in prs.items() if p.state in ("open", "merged") and k in origins}
     ids = [i.pk for k in keys for i in (origins[k], prs.get(k)) if i is not None]
     runs: dict[int, list[Run]] = defaultdict(list)
     for r in Run.objects.filter(work_item__in=ids):
@@ -173,31 +216,58 @@ def pipeline(cfg: dict[str, Any], now: datetime) -> list[Row]:
         o, pr = origins[k], prs.get(k)
         merged_run_ids = [i.pk for i in (o, pr) if i is not None]
         row = derive(o, pr, [r for i in merged_run_ids for r in runs[i]], [e for i in merged_run_ids for e in events[i]], deployed, now)
-        if row is None or row.done:
+        if row is None or (row.leaves is not None and row.leaves <= now):
             continue
-        row.station = station_of((pr or o).repo, cfg)
+        row.app = app_of((pr or o).repo, cfg)
         rows.append(row)
-    order = station_order(cfg)
-    rows.sort(key=lambda r: (order.index(r.station) if r.station in order else len(order), r.station, STAGES.index(r.stage), r.since or now))
+    order = app_order(cfg)
+    rows.sort(key=lambda r: (order.index(r.app) if r.app in order else len(order), r.app, STAGES.index(r.stage), r.since or now))
     return rows
 
 
-def waiting_on_you(rows: list[Row], now: datetime) -> list[Row]:
-    """The rows that wait on the Owner, oldest first."""
-    return sorted((r for r in rows if r.waiting), key=lambda r: r.waiting_since or r.since or now)
+@dataclass
+class Ghost:
+    """A Card that moved on from this Column under GHOST_FOR ago."""
+
+    row: Row
+    to: str  # the Column it moved to
+    at: datetime
 
 
-def arrivals(cfg: dict[str, Any], now: datetime) -> dict[str, list[WorkItem]]:
-    """The Agent PRs that reached merged (a repo with no autodeploy) or deployed today, oldest first."""
-    deployed = autodeploy_apps(cfg) if cfg.get("apps") else {}
-    start = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
-    prs = WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR, state="merged", closed_at__gte=start - timedelta(days=7)).order_by("closed_at")
-    out: dict[str, list[WorkItem]] = {"merged": [], "deployed": []}
-    for pr in prs:
-        if pr.repo in deployed:
-            at = deployed_at(pr, deployed)
-            if at is not None and at >= start:
-                out["deployed"].append(pr)
-        elif pr.closed_at is not None and pr.closed_at >= start:
-            out["merged"].append(pr)
+@dataclass
+class KanbanRow:
+    app: str
+    cells: list[list[Row]]  # one list of Cards per Column
+    ghosts: list[list[Ghost]]  # one list per Column, below its Cards
+    needs_you: int
+    shown: list[int]  # per Column, how many of its Cards show before the fold: FOLD_AFTER, or more if that many need the Owner
+
+
+def kanban(rows: list[Row], cfg: dict[str, Any], now: datetime) -> list[KanbanRow]:
+    """A row per app in apps.json order, then any other repo, then the Board; an app with no Card gets none.
+
+    Within a cell the Cards that need the Owner come first, then the later stage, then the oldest.
+    In Shipped, after those that need the Owner, the Card that reached its end stage last comes first.
+    """
+    names = app_order(cfg)
+
+    def where(r: Row) -> str:
+        return BOARD_ROW if r.app not in names and r.item.repo == cfg.get("board") else r.app
+
+    present = {where(r) for r in rows}
+    others = sorted(present - set(names) - {BOARD_ROW})
+    order = [n for n in names if n in present] + others + ([BOARD_ROW] if BOARD_ROW in present else [])
+    out = []
+    for name in order:
+        mine = [r for r in rows if where(r) == name]
+        cells: list[list[Row]] = [[] for _ in COLUMNS]
+        for r in sorted(mine, key=lambda r: (not r.waiting, -STAGES.index(r.stage), r.since or now)):
+            cells[column_of(r.stage)].append(r)
+        cells[SHIPPED].sort(key=lambda r: (not r.waiting, -(r.since or now).timestamp()))
+        ghosts: list[list[Ghost]] = [[] for _ in COLUMNS]
+        for r in mine:
+            col = column_of(r.stage)
+            if col > 0 and r.entered is not None and timedelta(0) <= now - r.entered < GHOST_FOR:
+                ghosts[col - 1].append(Ghost(r, COLUMNS[col][0], r.entered))
+        out.append(KanbanRow(name, cells, ghosts, sum(1 for r in mine if r.waiting), [max(FOLD_AFTER, sum(1 for r in c if r.waiting)) for c in cells]))
     return out

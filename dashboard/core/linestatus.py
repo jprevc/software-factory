@@ -1,4 +1,4 @@
-"""Line status: one row per host unit and per app, plus Incidents and the last Report."""
+"""Status: one row per host unit, the Push receiver and per app, plus Incidents and the last Report."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -6,7 +6,7 @@ from typing import Any
 
 from .models import Collection, Deploy, HostState, Report, WorkItem
 
-GOOD, PART, DOWN = "Good service", "Part suspended", "Down"
+GOOD, PART, DOWN = "Healthy", "Impaired", "Down"
 STALE_AFTER = timedelta(minutes=5)
 
 
@@ -14,8 +14,8 @@ STALE_AFTER = timedelta(minutes=5)
 class Line:
     name: str
     note: str
-    state: str  # Good service, Part suspended, Down, or "n open"
-    level: str  # good, part or down: the colour of the line bar
+    state: str  # Healthy, Impaired, Down, or "n open"
+    level: str  # good, part or down: the colour of the dot
 
 
 def _unit(key: str, value: dict[str, Any], paused: set[str]) -> Line:
@@ -27,6 +27,13 @@ def _unit(key: str, value: dict[str, Any], paused: set[str]) -> Line:
     if value.get("timer") not in (None, "active"):
         return Line(name, f"timer {value.get('timer')}", PART, "part")
     return Line(name, "timer active", GOOD, "good")
+
+
+def _push(row: HostState | None) -> Line:
+    """The factory-ping receiver; silence between Pings is normal, so only the unit's state counts."""
+    if row is not None and row.value.get("active") == "active":
+        return Line("Push", "receiver up", GOOD, "good")
+    return Line("Push", "Cards update every 60 s", DOWN, "down")
 
 
 def _app(name: str, paused: set[str]) -> Line:
@@ -43,6 +50,7 @@ def line_status(cfg: dict[str, Any]) -> list[Line]:
     host = {h.key: h for h in HostState.objects.all()}
     paused = {k.removeprefix("paused:") for k in host if k.startswith("paused:")}
     lines = [_unit(k, h.value, paused) for k, h in sorted(host.items()) if k.startswith("unit:")]
+    lines.append(_push(host.get("push")))
     lines += [_app(a["name"], paused) for a in cfg.get("apps", []) if a.get("deploy")]
     incidents = WorkItem.objects.filter(kind=WorkItem.Kind.INCIDENT, state="open").count()
     lines.append(Line("Incidents", "on the Board", f"{incidents} open" if incidents else GOOD, "down" if incidents else "good"))

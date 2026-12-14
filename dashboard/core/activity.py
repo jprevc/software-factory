@@ -31,7 +31,7 @@ FILED_WORDS = {"issue": "Filed", "incident": "Incident opened", "report": "Repor
 RUN_WORDS = {"triage": "Triage", "implement": "Implement", "steward": "Steward", "audit": "Audit", "retro": "Retro"}
 # An origin closed this soon after its PR merged was closed by the merge.
 MERGE_CLOSE_SLACK = timedelta(minutes=3)
-# Colour class of a Run stop: the neutral station colour, never a kind's.
+# Colour class of a Run stop: the neutral muted colour, never a kind's.
 RUN_COLOUR = "run"
 
 
@@ -54,7 +54,7 @@ class Entry:
 
 @dataclass
 class Stop:
-    """One stop on the station strip; consecutive Rounds fold into one."""
+    """One step chip on a Journey; consecutive Rounds fold into one."""
 
     label: str
     colour: str

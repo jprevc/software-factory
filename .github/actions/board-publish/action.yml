@@ -32,28 +32,24 @@ runs:
       env:
         REPOS: ${{ inputs.repos }}
         APP_TOKEN: ${{ inputs.app-token }}
+        GH_TOKEN: ${{ github.token }}
         BRANCH: ${{ inputs.branch }}
         N: ${{ inputs.issue }}
         AUDIT: ${{ inputs.audit }}
       run: |
         set -uo pipefail
-        auth="Authorization: Basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
         pushed=false prs=() failed=()
         while IFS=$'\t' read -r repo dir start; do
           name=${repo#*/}
-          [[ $(git -C "$dir" rev-parse HEAD) != "$start" ]] || continue
           # Not origin: claude-code-action points the working directory's origin at the board.
-          url_repo="https://github.com/$repo.git"
           base=$(GH_TOKEN=$APP_TOKEN gh repo view "$repo" --json defaultBranchRef -q .defaultBranchRef.name)
-          # Onto the default branch as it is now: GitHub counts a branch made from an older commit as changing
-          # every workflow the default branch changed since, and the factory app may not change workflows.
-          if git -C "$dir" -c http.extraHeader="$auth" fetch -q "$url_repo" "$base" \
-             && ! git -C "$dir" merge-base --is-ancestor FETCH_HEAD HEAD; then
-            git -C "$dir" rebase -q FETCH_HEAD || { git -C "$dir" rebase --abort; echo "$repo: rebase onto $base failed, pushing as is"; }
-          fi
-          if ! err=$(git -C "$dir" -c http.extraHeader="$auth" push -q "$url_repo" "HEAD:refs/heads/$BRANCH" 2>&1); then
-            echo "push to $repo failed: $err"
-            failed+=("$repo: $(grep -m1 -E 'rejected|error' <<<"$err" || echo "$err" | tail -1)")
+          # The git half runs from the copy made before the agent, in a fresh repo (see scripts/board-push).
+          out=$("$FACTORY_SAFE/board-push" "$repo" "$dir" "$start" "$base" "$BRANCH")
+          rc=$?
+          grep -v '^failed: ' <<<"$out" || true
+          [[ $rc != 3 ]] || continue
+          if [[ $rc != 0 ]]; then
+            failed+=("$repo: $(grep -m1 '^failed: ' <<<"$out" | cut -c9-)")
             continue
           fi
           pushed=true
@@ -77,7 +73,7 @@ runs:
         if [[ -s $FACTORY_BOARD/comment.md && $AUDIT == true ]]; then
           # The audit's structured answer: embedded when audit-check passed, else named as a problem.
           # At most one PR, on software-factory; embed sets it on every `changed` item.
-          checker="$GITHUB_ACTION_PATH/../../../host/factory-audit-check"
+          checker="$FACTORY_SAFE/factory-audit-check"
           if [[ ! -f $FACTORY_BOARD/audit-problem.txt ]]; then
             echo "audit.json was not checked" > "$FACTORY_BOARD/audit-problem.txt"
           fi

@@ -10,7 +10,7 @@ web
 
 ## Users
 
-One person: the Owner, who owns the App repos, plans, reviews and merges. They keep the dashboard as a pinned browser tab on the desktop and glance at it for a few seconds at a time, pulled in by the "(n)" count in the tab title. No login; LAN and Tailscale only.
+One person: the Owner, who owns the App repos, plans, reviews and merges. They keep the dashboard as a pinned browser tab on the desktop and glance at it for a few seconds at a time, pulled in by the "(n)" count in the tab title. No login; LAN and Tailscale only (ADR 0013).
 
 ## Product Purpose
 
@@ -22,10 +22,10 @@ It is the only view across every App repo, the Board, the host (relay, autodeplo
 
 ## Operating Context
 
-- Tabs: Now (landing: waiting on you, in flight, health), Activity, Metrics, Report.
+- Tabs: Now (landing: the Kanban, with what needs you marked on its Cards, and Status), Activity, Metrics, Report.
 - Work item kinds: App repo issue, Agent PR, Incident, Report. Each has its own icon, colour and badge everywhere.
 - In-flight work is a pipeline: triage → queued → implementing → PR open → CI → review → steward → merged → deployed.
-- Live updates by htmx partial polling. "Open in VS Code worktree" works only on the desktop.
+- Live updates by the push path: a Ping (a signed GitHub delivery, spooled by `factory-ping`), then a targeted collection (`collect --pings` fetches just that item and moves the change stamp), then the stamp poll: an open Now tab asks for the stamp every second and redraws only when it moved. The 60 s `collect` timer stays as the safety net and moves the stamp too. "Open in VS Code worktree" works only on the desktop.
 - Data: Django models filled by `manage.py collect` (repos, issues, PRs, running runs, metrics, host health, report).
 
 ## Capabilities and Constraints

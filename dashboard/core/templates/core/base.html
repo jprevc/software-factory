@@ -7,10 +7,11 @@
   <link rel="stylesheet" href="{% static 'core/tokens.css' %}">
   <link rel="stylesheet" href="{% static 'core/shell.css' %}">
   <script src="{% static 'core/htmx-2.0.4.min.js' %}" defer></script>
+  <script src="{% static 'core/fold.js' %}" defer></script>
 </head>
 <body>
   <nav class="tabs" aria-label="Tabs">
-    <span class="mark"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M1 11h6M15 11h6"/><circle cx="11" cy="11" r="4"/></svg>Factory</span>
+    <span class="mark"><svg viewBox="0 0 22 22" aria-hidden="true"><path class="hd" d="M1 2.5h20"/><rect x="1" y="5.5" width="4" height="4.5" rx=".8"/><rect x="6.67" y="5.5" width="4" height="4.5" rx=".8"/><rect x="6.67" y="11.5" width="4" height="4.5" rx=".8"/><rect x="12.33" y="5.5" width="4" height="4.5" rx=".8"/><rect class="you" x="18" y="5.5" width="3" height="4.5" rx=".8"/></svg>Factory</span>
     {% for t in tabs %}<a href="{{ t.url }}"{% if t.key == tab.key %} aria-current="page"{% endif %}>{{ t.label }}{% if t.key == "now" %}<span class="n">{{ waiting }}</span>{% endif %}</a>{% endfor %}
     <span class="stamp">{% if collected_at %}data from {{ collected_at|date:"H:i" }} · {{ repos }} repo{{ repos|pluralize }} + board · collected {{ collected_ago }} s ago{% else %}no data collected yet{% endif %}</span>
   </nav>
