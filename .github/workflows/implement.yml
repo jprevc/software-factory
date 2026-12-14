@@ -131,18 +131,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      # No token in .git/config: the agent pushes with the factory app's token, and a stored GITHUB_TOKEN would win.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Claim the issue
         run: |
           gh issue edit "$N" --add-label agent-working --remove-label ready-for-human --remove-label needs-info --remove-label needs-grilling --remove-label later
           gh issue comment "$N" --body "🏭 The factory picked this up: $RUN_URL <!-- factory-implement -->"
 
+      # fetch-depth: 0 fetched every branch, so no network call (the checkout keeps no credentials).
       - name: Branch agent/<n>
         run: |
-          if git ls-remote --exit-code --heads origin "agent/$N" >/dev/null; then
+          if git show-ref --verify --quiet "refs/remotes/origin/agent/$N"; then
             git switch -c "agent/$N" --track "origin/agent/$N"
           else
             git switch -c "agent/$N"
