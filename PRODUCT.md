@@ -10,7 +10,7 @@ web
 
 ## Users
 
-One person: the Owner, who owns the App repos, plans, reviews and merges. They keep the dashboard as a pinned browser tab on the desktop and glance at it for a few seconds at a time, pulled in by the "(n)" count in the tab title. No login; LAN and Tailscale only (ADR 0013).
+One person: the Owner, who owns the App repos, plans, reviews and merges. They keep the dashboard as a pinned browser tab on the desktop and glance at it for a few seconds at a time, pulled in by the "(n)" count in the tab title. They also check it on their phone, to see what needs them and tap through to GitHub to review and merge. No login; LAN and Tailscale only (ADR 0013).
 
 ## Product Purpose
 
