@@ -182,7 +182,7 @@ class Collector:
             if e["event"] in EVENT_KINDS:
                 out.append({
                     "source_id": f"event:{e['id']}", "kind": e["event"], "at": ts(e["created_at"]),
-                    "actor": (e.get("actor") or {}).get("login", ""), "detail": (e.get("label") or {}).get("name", ""), "url": "",
+                    "actor": (e.get("actor") or {}).get("login", ""), "detail": (e.get("label") or {}).get("name", "") or (e.get("state_reason") or ""), "url": "",
                 })
         for c in self.client.get(f"/repos/{repo}/issues/{number}/comments?per_page=100"):
             user = c.get("user") or {}

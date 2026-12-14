@@ -7,7 +7,7 @@ outcomes, cost, Rounds, lead time, and Deploys with Incidents.
 import statistics
 from collections import Counter
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -16,7 +16,8 @@ from django.db.models import Count
 from .charts import Bin, make_bins
 from .config import current
 from .local import deployed_at
-from .models import Deploy, Run, WorkItem
+from .models import Deploy, Event, Run, WorkItem
+from .pipeline import PITCH_KINDS
 
 WINDOW_DAYS: dict[str, int | None] = {"7d": 7, "30d": 30, "90d": 90, "all": None}
 # The Run kinds the Runs chart stacks, bottom first. Audit, retro and the Sweeps share the last ramp step.
@@ -278,6 +279,73 @@ def _hours(a: datetime, b: datetime) -> float:
     return (b - a).total_seconds() / 3600
 
 
+def _in(window: Window, moment: datetime | None) -> bool:
+    return moment is not None and window.index(moment) is not None
+
+
+@dataclass
+class PitchCounts:
+    filed: int = 0
+    approved: int = 0
+    parked: int = 0
+    declined: int = 0
+
+
+@dataclass
+class SecurityCounts:
+    filed: int = 0
+    closed: int = 0
+    to_incident: int = 0
+
+
+def pitch_numbers(window: Window) -> dict[str, PitchCounts]:
+    """Per Pitch kind, what the Owner did with Pitches in ``window``, from Work items and label Events only."""
+    out: dict[str, PitchCounts] = {}
+
+    def row(item: WorkItem) -> PitchCounts:
+        kind = next((k for k in PITCH_KINDS if k in item.labels), "other")
+        return out.setdefault(kind, PitchCounts())
+
+    pitches = {p.pk: p for p in WorkItem.objects.filter(kind=WorkItem.Kind.PITCH)}
+    for p in pitches.values():
+        if _in(window, p.created_at):
+            row(p).filed += 1
+    approved: set[int] = set()
+    for e in Event.objects.filter(work_item__in=pitches.keys()).order_by("at"):
+        if not _in(window, e.at):
+            continue
+        p = pitches[e.work_item_id or 0]
+        if e.kind == "labeled" and e.detail in ("needs-triage", "ready-for-agent"):
+            if p.pk not in approved:   # one count for both labels
+                approved.add(p.pk)
+                row(p).approved += 1
+        elif e.kind == "labeled" and e.detail == "later":
+            row(p).parked += 1
+        elif e.kind == "closed" and e.detail == "not_planned":
+            row(p).declined += 1
+    return dict(sorted(out.items()))
+
+
+def security_numbers(window: Window) -> dict[str, SecurityCounts]:
+    """Per severity, the Security findings filed, closed and handed to loop 2 (`incident` added) in ``window``."""
+    out: dict[str, SecurityCounts] = {}
+    items = {s.pk: s for s in WorkItem.objects.filter(kind=WorkItem.Kind.SECURITY)}
+
+    def row(item: WorkItem) -> SecurityCounts:
+        level = next((lb.split(":", 1)[1] for lb in item.labels if lb.startswith("severity:")), "unknown")
+        return out.setdefault(level, SecurityCounts())
+
+    for s in items.values():
+        if _in(window, s.created_at):
+            row(s).filed += 1
+        if s.state != "open" and _in(window, s.closed_at):
+            row(s).closed += 1
+    for e in Event.objects.filter(work_item__in=items.keys(), kind="labeled", detail="incident"):
+        if _in(window, e.at):
+            row(items[e.work_item_id or 0]).to_incident += 1
+    return dict(sorted(out.items()))
+
+
 def report_numbers(window: Window) -> dict[str, Any]:
     """The factory numbers ``/api/report`` serves for ``window``: plain JSON values, no sessions."""
     runs = [r for r, _ in runs_in(window)]
@@ -312,6 +380,7 @@ def report_numbers(window: Window) -> dict[str, Any]:
     top = sorted(runs, key=lambda r: -(r.cost_usd or 0))[:3]
     skills = Counter(s for r in runs for s in r.skills)
     impl = [r for r in runs if r.kind == Run.Kind.IMPLEMENT]
+    pitches, security = pitch_numbers(window), security_numbers(window)
     return {
         "totals": {
             "runs": data.runs.total, "cost": round(cost, 2), "stuck": sum(data.runs.stuck),
@@ -319,7 +388,12 @@ def report_numbers(window: Window) -> dict[str, Any]:
             "opened": sum(1 for p in agent_prs if window.index(p.created_at) is not None),
             "median_hours_to_merge": round(statistics.median(hours), 1) if hours else None,
             "impl_no_result": sum(1 for r in impl if r.result.startswith("none")),
+            "pitches_filed": sum(k.filed for k in pitches.values()),
+            "pitches_approved": sum(k.approved for k in pitches.values()),
+            "security_findings": sum(k.filed for k in security.values()),
         },
+        "pitches": {k: asdict(v) for k, v in pitches.items()},
+        "security": {k: asdict(v) for k, v in security.items()},
         "outcomes": by_kind,
         "merged": merged_out,
         "waiting": waiting,

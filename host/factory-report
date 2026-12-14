@@ -317,6 +317,17 @@ def stale_line(collected_at, at):
     return f"Dashboard data is {age:.1f} h old: its last successful collection finished at {collected_at}.\n\n"
 
 
+def pitch_security_section(f):
+    """Pitches and Security findings as counts only: a title would name a weakness (ADR 0008)."""
+    md = ["\n### Pitches\n\n"]
+    md.append(table(["kind", "filed", "approved", "parked", "declined"],
+                    [[k, p["filed"], p["approved"], p["parked"], p["declined"]] for k, p in f["pitches"].items()]))
+    md.append("\n### Security findings\n\n")
+    md.append(table(["severity", "filed", "closed", "handed to loop 2"],
+                    [[k, v["filed"], v["closed"], v["to_incident"]] for k, v in f["security"].items()]))
+    return "".join(md)
+
+
 def factory_section(rep):
     """The factory half of the Report, from the dashboard's `factory` numbers; and its totals."""
     f = rep["factory"]
@@ -347,6 +358,7 @@ def factory_section(rep):
     if f["implement_runs"]:
         md.append(f"\nSkills used: {', '.join(f'{s} {n}' for s, n in f['skills'].items()) or 'none'}. "
                   f"`tdd` in {f['tdd_implement_runs']} of {f['implement_runs']} implement runs.\n")
+    md.append(pitch_security_section(f))
     return "".join(md), totals
 
 

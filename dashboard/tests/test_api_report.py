@@ -50,10 +50,11 @@ def test_the_report_has_a_fixed_shape() -> None:
     assert body["reports"] == [{"week": "2026-12-01", "factory": {"runs": 3}, "sessions": {"sessions": 2}}]
     assert datetime.fromisoformat(body["collected_at"]) == now - timedelta(minutes=4)
     f = body["factory"]
-    assert set(f) == {"totals", "outcomes", "merged", "waiting", "top_runs", "skills", "tdd_implement_runs", "implement_runs"}
+    assert set(f) == {"totals", "outcomes", "merged", "waiting", "top_runs", "skills", "tdd_implement_runs", "implement_runs", "pitches", "security"}
     assert f["totals"] == {
         "runs": 4, "cost": 3.0, "stuck": 1, "asked_you": 1, "merged": 1, "opened": 1,
-        "median_hours_to_merge": 8.0, "impl_no_result": 1}
+        "median_hours_to_merge": 8.0, "impl_no_result": 1,
+        "pitches_filed": 0, "pitches_approved": 0, "security_findings": 0}
     assert [o["kind"] for o in f["outcomes"]] == ["implement", "triage", "steward"]
     assert f["outcomes"][0] == {
         "kind": "implement", "runs": 2, "results": {"pr": 1, "none (error)": 1}, "cost": 2.0,
@@ -65,6 +66,45 @@ def test_the_report_has_a_fixed_shape() -> None:
         "tools": {"Bash": 3}}
     assert f["skills"] == {"tdd": 1}
     assert (f["tdd_implement_runs"], f["implement_runs"]) == (1, 2)
+
+
+def test_pitches_and_security_findings_are_counted_per_kind_and_severity() -> None:
+    from typing import Any
+
+    from core.models import Event
+
+    def item(kind: str, number: int, labels: list[str], created: datetime, **kw: Any) -> WorkItem:
+        return WorkItem.objects.create(kind=kind, repo="o/a", number=number, labels=labels, created_at=created, **kw)
+
+    def event(w: WorkItem, kind: str, detail: str, at: datetime) -> None:
+        Event.objects.create(work_item=w, source_id=f"{w.number}-{kind}-{detail}", kind=kind, detail=detail, at=at)
+
+    day = NOW - timedelta(hours=3)
+    old = NOW - timedelta(days=30)
+    a = item("pitch", 1, ["pitch", "bug"], day)
+    event(a, "labeled", "needs-triage", day)
+    b = item("pitch", 2, ["pitch", "bug"], day)
+    event(b, "labeled", "ready-for-agent", day)
+    c = item("pitch", 3, ["pitch", "naming"], day)
+    event(c, "labeled", "later", day)
+    d = item("pitch", 4, ["pitch", "naming"], day, state="closed")
+    event(d, "closed", "not_planned", day)
+    e = item("pitch", 5, ["pitch", "bug"], old)   # filed long ago, approved before the window
+    event(e, "labeled", "needs-triage", old)
+    s1 = item("security", 6, ["security", "severity:high"], day)
+    event(s1, "labeled", "incident", day)
+    s2 = item("security", 7, ["security", "severity:low"], old, state="closed", closed_at=day)
+    item("security", 8, ["security", "severity:high"], day)
+    del s2
+    today = NOW.date().isoformat()
+    f = get(f"?since={today}&until={today}")["factory"]
+    assert f["pitches"] == {
+        "bug": {"filed": 2, "approved": 2, "parked": 0, "declined": 0},
+        "naming": {"filed": 2, "approved": 0, "parked": 1, "declined": 1}}
+    assert f["security"] == {
+        "high": {"filed": 2, "closed": 0, "to_incident": 1},
+        "low": {"filed": 0, "closed": 1, "to_incident": 0}}
+    assert (f["totals"]["pitches_filed"], f["totals"]["pitches_approved"], f["totals"]["security_findings"]) == (4, 2, 2)
 
 
 def test_the_totals_equal_the_metrics_tab() -> None:

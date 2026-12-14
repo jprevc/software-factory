@@ -55,7 +55,7 @@ class Event(models.Model):
     kind = models.CharField(max_length=20)  # labeled, unlabeled, closed, merged, reopened, comment, deploy or host
     at = models.DateTimeField()
     actor = models.CharField(max_length=100, default="")
-    detail = models.CharField(max_length=200, default="", blank=True)  # the label, or a comment's first line
+    detail = models.CharField(max_length=200, default="", blank=True)  # the label, a closed event's reason (`not_planned`), or a comment's first line
     url = models.URLField(default="", blank=True)
 
     def __str__(self) -> str:
