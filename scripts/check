@@ -28,6 +28,35 @@ for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); d
   bash -n "$f"
 done
 
+echo "== board-push: a booby-trapped clone runs nothing, and the commits still land"
+(
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  push=$PWD/scripts/board-push
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  git init -q --bare -b main "$tmp/remote.git"
+  git clone -q "$tmp/remote.git" "$tmp/agent" 2>/dev/null
+  cd "$tmp/agent"
+  git config user.name t; git config user.email t@t
+  git commit -q --allow-empty -m base; git branch -M main; git push -q origin main
+  start=$(git rev-parse HEAD)
+  git switch -q -c work
+  echo hi > f; git add f; git commit -q -m agent
+  # The default branch moves on while the agent works: the push is rebased onto it.
+  git switch -q main; git commit -q --allow-empty -m moved; git push -q origin main; git switch -q work
+  # What a hostile agent leaves behind.
+  printf '#!/bin/sh\ntouch %s/pwned\n' "$tmp" > "$tmp/trap"; chmod +x "$tmp/trap"
+  mkdir "$tmp/hooks"
+  for h in pre-push reference-transaction post-checkout post-rewrite pre-rebase; do cp "$tmp/trap" "$tmp/hooks/$h"; done
+  cp "$tmp/trap" .git/hooks/pre-push
+  git config core.fsmonitor "$tmp/trap"; git config core.hooksPath "$tmp/hooks"
+  git config uploadpack.packObjectsHook "$tmp/trap"
+  out=$(PUSH_URL="$tmp/remote.git" APP_TOKEN=x "$push" o/r "$tmp/agent" "$start" main agent/1 2>&1) || { echo "$out"; echo "board-push failed"; exit 1; }
+  [ ! -e "$tmp/pwned" ] || { echo "a hook or fsmonitor in the agent's clone ran"; exit 1; }
+  [ "$(git -C "$tmp/remote.git" log --format=%s agent/1 | tr '\n' ' ')" = "agent moved base " ] || { echo "pushed branch is not rebased onto main"; exit 1; }
+  rc=0; PUSH_URL="$tmp/remote.git" APP_TOKEN=x "$push" o/r "$tmp/agent" "$(git rev-parse work)" main agent/2 >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 3 ] || { echo "no new commits should exit 3, got $rc"; exit 1; }
+)
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do

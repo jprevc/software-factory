@@ -92,14 +92,19 @@ jobs:
       N: ${{ github.event.issue.number }}
       OWNER: ${{ github.repository_owner }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      # No token in .git/config: the agent runs in this checkout.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jprevc/software-factory/.github/actions/safe-copy@main
 
       - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh issue edit "$N" --add-label agent-working --add-label needs-triage \
             --remove-label needs-info --remove-label needs-grilling --remove-label ready-for-human \
@@ -108,14 +113,19 @@ jobs:
 
       - name: Branch agent/<n>
         run: |
-          if git ls-remote --exit-code --heads origin "agent/$N" >/dev/null; then
+          # The checkout fetched every branch, so no token is needed to ask.
+          if git rev-parse --verify -q "origin/agent/$N" >/dev/null; then
             git switch -c "agent/$N" --track "origin/agent/$N"
           else
             git switch -c "agent/$N"
           fi
+          # Where "the agent committed something" starts, read before the agent can touch the clone.
+          echo "START_SHA=$(git rev-parse "origin/$DEFAULT_BRANCH")" >> "$GITHUB_ENV"
 
       # The issue, and the owner's recent issues and PRs (the factory's own PRs too) for "already solved?".
       - name: Context for the agent
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           dir=$RUNNER_TEMP/factory-triage
           mkdir -p "$dir/history"
@@ -154,6 +164,8 @@ jobs:
         if: always()
         env:
           EXEC: ${{ steps.agent.outputs.execution-file }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ github.token }}
         run: |
           result=""
           if [[ -n ${EXEC:-} && -f $EXEC ]]; then
@@ -180,8 +192,11 @@ jobs:
             gh issue comment "$N" --body "🏭 Triage ended without a result: $RUN_URL"
           fi
           # A red test goes up only with a brief; implement starts from this branch.
-          if [[ $result == ready || $result == large ]] && (( $(git rev-list --count "origin/$DEFAULT_BRANCH..HEAD") > 0 )); then
-            git push origin "agent/$N"
+          # Pushed from a fresh repo by the copy made before the agent: nothing in the agent's clone runs with the token.
+          if [[ $result == ready || $result == large ]]; then
+            rc=0
+            "$FACTORY_SAFE/board-push" "$GITHUB_REPOSITORY" "$GITHUB_WORKSPACE" "$START_SHA" "" "agent/$N" || rc=$?
+            [[ $rc == 0 || $rc == 3 ]] || { echo "::error::pushing agent/$N failed"; exit 1; }
           fi
           # Blockers become GitHub's "blocked by" links before the label: implement's route reads them and waits.
           if [[ $result == ready || $result == large ]] && [[ -s $FACTORY_TRIAGE/blocked-by ]]; then
