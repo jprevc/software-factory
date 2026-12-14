@@ -191,7 +191,13 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
 @media (max-width:600px){
 .tabs{gap:18px;overflow-x:auto;scrollbar-width:none}.tabs a,.tabs .stamp,.mark{flex:0 0 auto;white-space:nowrap}.mark{margin-right:0}
-.grid{grid-template-columns:96px repeat(4,minmax(150px,1fr))}
+.grid{display:block;overflow-x:visible}
+.grid .corner,.grid .chd{display:none}
+.grid .rh{padding:14px 0 8px;border-bottom:2px solid var(--track)}
+.grid .rh .youn{margin:0 0 0 10px}
+.grid .cell{border-left:0;padding:8px 0 2px}
+.grid .cell:not(:has(article,.ghost)){display:none}
+.grid .cell::before{content:attr(data-col) " · " attr(data-count);display:block;margin:0 0 8px;font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
 .jr>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
 .jr>summary .tt{flex:1 1 calc(100% - 110px);min-width:0}
 .jr>summary .ln2{flex:0 0 100%;min-width:0}

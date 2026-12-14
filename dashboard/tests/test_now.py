@@ -80,6 +80,8 @@ def test_cards_land_in_the_column_of_their_stage() -> None:
     item(4, ["ready-for-agent"])
     cells = kanban(body()).split('<div class="cell"')[1:]
     assert [re.findall(r"<article [^>]*aria-label=\"app#(\d)", c) for c in cells] == [["4", "1"], ["2"], ["3"], []]
+    assert re.findall(r'data-col="([^"]*)" data-count="(\d+)"', kanban(body())) == [
+        ("Not started", "2"), ("Building", "1"), ("On the PR", "1"), ("Shipped", "0")]
 
 
 def test_rows_are_per_app_in_apps_json_order_then_the_board_and_empty_apps_get_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
