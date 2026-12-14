@@ -5,6 +5,9 @@
 #
 #   deploy-factory-dashboard
 #
+# Autodeploy sets FACTORY_DEPLOY_SHAS="<owner/repo>=<sha> ...": the checkout then goes to exactly the sha
+# it vetted for this repo, not to whatever the branch is by now. Without it, to the branch's head.
+#
 # Nothing under dashboard/ changed: fast-forward the checkout and stop.
 # Otherwise: sync the venv, stop the collect timer, back up the database, migrate, collectstatic,
 # restart, and health-check for 90 s. On failure, roll back (sha, venv, database) and exit non-zero.
@@ -20,7 +23,12 @@ TIMER=factory-dashboard-collect.timer
 
 git -C "$CHECKOUT" fetch -q origin "$BRANCH"
 prev=$(git -C "$CHECKOUT" rev-parse HEAD)
-git -C "$CHECKOUT" merge -q --ff-only "origin/$BRANCH"
+target="origin/$BRANCH"
+repo=$(git -C "$CHECKOUT" remote get-url origin | sed -E 's#^.*[:/]([^/:]+/[^/]+)$#\1#; s#\.git$##')
+for pair in ${FACTORY_DEPLOY_SHAS:-}; do
+  [[ ${pair%%=*} == "$repo" ]] && target=${pair#*=}
+done
+git -C "$CHECKOUT" merge -q --ff-only "$target"
 new=$(git -C "$CHECKOUT" rev-parse HEAD)
 
 # --- No-change path: nothing the dashboard runs has moved. ---
