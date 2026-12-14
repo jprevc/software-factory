@@ -213,14 +213,12 @@ class Collector:
         """`detail` is the PR as `/pulls/<n>` returns it; a list entry has no `mergeable_state`, so it is fetched."""
         branch = p["head"]["ref"]
         origin = origin_of(branch, repo, self.board)
-        if origin is None:
-            return
         number = p["number"]
         state = "open" if p["state"] == "open" else ("merged" if p.get("merged_at") else "closed")
         fields: dict[str, Any] = {
             "title": p["title"], "url": p["html_url"], "state": state, "labels": [lb["name"] for lb in p["labels"]],
             "created_at": ts(p["created_at"]), "updated_at": ts(p["updated_at"]), "closed_at": ts(p.get("closed_at")),
-            "branch": branch, "origin_repo": origin[0], "origin_number": origin[1],
+            "branch": branch, "origin_repo": origin[0] if origin else "", "origin_number": origin[1] if origin else None,
             "ci_state": "", "ci_started_at": None, "ci_completed_at": None, "conflict": False,
         }
         if state == "open":
@@ -229,7 +227,8 @@ class Collector:
             checks = self.client.get(f"/repos/{repo}/commits/{p['head']['sha']}/check-runs?per_page=100")
             fields["ci_state"], fields["ci_started_at"], fields["ci_completed_at"] = ci_state(checks["check_runs"])
         changed = self._changed(p["updated_at"]) and not self.low
-        self.items.append(ItemData(WorkItem.Kind.AGENT_PR, repo, number, fields, changed,
+        kind = WorkItem.Kind.AGENT_PR if origin else WorkItem.Kind.OTHER_PR
+        self.items.append(ItemData(kind, repo, number, fields, changed,
                                    self._events(repo, number) if changed else []))
 
     # -- Actions runs
@@ -306,7 +305,7 @@ class Collector:
             self._issue(repo, i)
 
     def pull_item(self, repo: str, number: int) -> None:
-        """An Agent PR's rows (4 calls): the PR, its check-runs, its events and its comments."""
+        """A PR's rows (4 calls): the PR, its check-runs, its events and its comments."""
         p = self.client.get(f"/repos/{repo}/pulls/{number}")
         self._pull(repo, p, detail=p)
 

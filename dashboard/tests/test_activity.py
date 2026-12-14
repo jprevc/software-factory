@@ -73,6 +73,17 @@ def test_a_board_incident_joins_its_pr_in_another_repo() -> None:
     assert incident.kind == "incident"
 
 
+def test_an_other_pr_is_a_pr_thread_of_its_own_from_opened_to_deployed() -> None:
+    WorkItem.objects.create(kind="other_pr", repo=REPO, number=48, title="By hand", url="https://x/pull/48", state="merged",
+                            created_at=at(hours=5), closed_at=at(hours=2), branch="fix")
+    Deploy.objects.create(at=at(hours=1), app="web", sha="abc1234", result="deployed")
+    WorkItem.objects.create(kind="other_pr", repo=REPO, number=49, title="Open", url="https://x/pull/49", created_at=at(hours=1), branch="y")
+    by_ref = {t.ref: t for t in threads()}
+    done, live = by_ref["web#48"], by_ref["web#49"]
+    assert (done.kind, done.pr, done.state, labels(done)) == ("pr", None, "Deployed", ["PR opened", "Merged", "Deployed"])
+    assert (live.kind, live.state, labels(live)) == ("pr", "PR open", ["PR opened"])
+
+
 def test_threads_are_ordered_by_their_latest_event() -> None:
     issue(1, at(days=3))
     old_but_busy = issue(2, at(days=5))

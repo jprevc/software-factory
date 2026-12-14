@@ -93,12 +93,12 @@ def configured_apps() -> dict[str, str]:
 
 
 def deployed_at(item: WorkItem, apps: dict[str, str]) -> datetime | None:
-    """When a merged Agent PR reached production: the first `deployed` Deploy of its app after `merged_at`.
+    """When a merged Agent PR or Other PR reached production: the first `deployed` Deploy of its app after `merged_at`.
 
     A repo with no autodeploy ends at merged, so its merge time is the answer.
     None while it isn't merged, or merged but not yet deployed.
     """
-    if item.kind != WorkItem.Kind.AGENT_PR or item.state != "merged" or item.closed_at is None:
+    if item.kind not in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR) or item.state != "merged" or item.closed_at is None:
         return None
     app = apps.get(item.repo)
     if app is None:

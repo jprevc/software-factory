@@ -8,6 +8,7 @@ class WorkItem(models.Model):
     class Kind(models.TextChoices):
         ISSUE = "issue"
         AGENT_PR = "agent_pr"
+        OTHER_PR = "other_pr"
         INCIDENT = "incident"
         RETRO = "retro"
         REPORT = "report"
@@ -22,11 +23,11 @@ class WorkItem(models.Model):
     created_at = models.DateTimeField(null=True)
     updated_at = models.DateTimeField(null=True)
     closed_at = models.DateTimeField(null=True)
-    # An Agent PR's branch and where it came from: an issue in its own repo, or a Board issue.
+    # A PR's branch; an Agent PR's origin too: an issue in its own repo, or a Board issue. An Other PR has none.
     branch = models.CharField(max_length=200, default="", blank=True)
     origin_repo = models.CharField(max_length=100, default="", blank=True)
     origin_number = models.PositiveIntegerField(null=True)
-    # Open Agent PRs only, overwritten on every collection.
+    # Open PRs only, overwritten on every collection.
     ci_state = models.CharField(max_length=10, default="", blank=True)  # pending, green or red
     ci_started_at = models.DateTimeField(null=True)
     ci_completed_at = models.DateTimeField(null=True)  # the last check run's, once CI is green or red

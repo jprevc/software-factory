@@ -58,6 +58,13 @@ def test_every_card_has_a_kind_badge_and_the_agent_prs_badge_and_number() -> Non
     assert "kind-pr" in with_pr and f'href="{pr.url}">#30<' in with_pr and "CI passed" in with_pr
 
 
+def test_an_other_pr_is_a_card_with_the_pr_badge_and_its_own_ref_once() -> None:
+    pr = item(48, [], kind="other_pr", state="open", ci_state="green", branch="host-autodeploy")
+    (card,) = cards(body())
+    assert card.count("kind-pr") == 1 and card.count(f'href="{pr.url}"') == 1
+    assert "title 48" in card and "waiting for your review" in card and "CI passed" in card
+
+
 def test_the_four_columns_name_the_stages_they_fold_in() -> None:
     html = body()
     heads = re.findall(r'<h2 class="chd">([^<]+)<span class="sub">([^<]+)<', html)
