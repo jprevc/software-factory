@@ -18,6 +18,20 @@ Shrink a shot to 1280 px wide before reading it.
 
 prints a Before/After Markdown table for the PR's Evidence. Upload the chosen files so that `<url-prefix>/before/<shot>` and `<url-prefix>/after/<shot>` resolve; a shot with no `before/` file shows `new`.
 
+Upload them to an orphan branch `shots/<n>`, where `<n>` is the issue number (for a PR without an issue, use the PR's branch name with `/` replaced by `-`). The PR branch gets no images. The repo is public, so this URL prefix loads in the PR:
+
+    https://raw.githubusercontent.com/jprevc/software-factory/shots/<n>
+
+Push it from a temporary worktree so your own checkout stays as it is:
+
+    git worktree add --orphan -b shots/<n> "$tmp"
+    cp -r <out-dir>/before <out-dir>/after "$tmp"/
+    git -C "$tmp" add -A && git -C "$tmp" commit -m "Shots for #<n>"
+    git -C "$tmp" push origin shots/<n>
+    git worktree remove "$tmp"
+
+If `shots/<n>` already exists (a later round of the same issue), base the worktree on `origin/shots/<n>` instead and push a new commit on top. Never force-push.
+
 ## Demo data
 
 `scripts/demo_data.py` holds it: invented repos (`demo/…`), work items, Runs, a Deploy, a Report. It is synthetic; never copy real data into it. It runs on both sides, so keep to long-stable model fields.
