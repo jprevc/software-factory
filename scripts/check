@@ -41,6 +41,9 @@ JSON
   && $(jq '.[2].in_reply_to_id' <<<"$out") == 1 ]] || { echo "steward-feed filter wrong: $out"; exit 1; }
 bash -n .github/actions/steward-feed/feed
 
+echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
+scripts/test-autodeploy
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do
