@@ -12,7 +12,7 @@ The software factory is a set of GitHub Actions workflows and a [Claude Code](ht
   <img alt="The factory dashboard's Now tab: a Kanban of work items per repo, with the cards that need the owner marked 'You'" src="docs/images/now-dark.png">
 </picture>
 
-<sub>The dashboard's Now tab, on the synthetic demo data in <code>scripts/demo_data.py</code>.</sub>
+<sub>The dashboard's Now tab, with one lane per repo. Cards marked "You" need the owner; Shipped holds what merged in the last day. Synthetic demo data from <code>scripts/demo_data.py</code>.</sub>
 
 The factory builds itself. In its first week (8–15 December 2026), this repository merged 114 pull requests, and the factory's own agents opened 74 of them from issues and review comments.
 
@@ -46,13 +46,27 @@ Each of these is recorded with its reasons as an [architecture decision record](
 
 A small Django app (server-rendered, htmx, hand-written CSS and SVG charts, no JavaScript build step) shows what needs you across every repo, what the agents are doing, and how the host is. It updates within seconds from GitHub webhooks.
 
-| Activity: each work item's path from issue to deploy | Metrics: runs, outcomes, lead time and cost |
-|---|---|
-| ![Activity tab: a timeline per work item, from filed through PR opened to merged](docs/images/activity-dark.png) | ![Metrics tab: charts of runs per day, agent PR outcomes, lead time and estimated cost](docs/images/metrics-dark.png) |
+### Activity
+
+Each work item's path from issue to PR to merge, newest first, across every repo. Filter it by kind, repo or time window.
+
+![The Activity tab: a timeline per work item, each showing filed, PR opened and merged, across the blog, shop, store and software-factory repos](docs/images/activity-dark.png)
+
+### Metrics
+
+Runs per day and their outcomes, agent PR outcomes, lead time from issue to deploy, estimated cost, steward rounds, and deploys against incidents.
+
+![The Metrics tab: charts of runs per day, agent PR outcomes, lead time and estimated cost](docs/images/metrics-dark.png)
+
+### On a phone
 
 <img align="right" width="220" alt="The Now tab on a phone: a list of what needs the owner, each with a button that opens it on GitHub" src="docs/images/now-phone-dark.png">
 
 On a phone, Now becomes a list of what needs you, each with one tap through to GitHub to review or merge.
+
+<br clear="right">
+
+### Try it
 
 All screenshots come from `scripts/demo-server`, which runs the dashboard on invented repos and numbers. To see it yourself:
 
@@ -61,8 +75,6 @@ scripts/demo-server 8600 /tmp/demo.sqlite3
 curl -H 'Host: bosgame:8600' localhost:8600/healthz   # the dashboard answers only to its own host name;
                                                       # map bosgame to 127.0.0.1 in /etc/hosts to browse it
 ```
-
-<br clear="right">
 
 ## Use it for your own repos
 
