@@ -110,3 +110,23 @@ A test function returns `-> None`; a fixture's parameters and return carry real 
     - **Functions that do real work have a docstring:** private ones too. A function with several steps, a loop, a retry or process handling, and no docstring, is a finding.
 
 **Source:** https://github.com/jprevc/software-factory/pull/188#discussion_r4920565935, https://github.com/jprevc/software-factory/pull/188#discussion_r4920409502
+
+## Optional and flag parameters are keyword-only
+
+**Kind:** standard
+**Rule:** A parameter with a default value, and any boolean or `None`-able option, is keyword-only, so each call site names what it passes.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Optional parameters are keyword-only:** a parameter with a default, and any flag or `None`-able option, comes after a bare `*`: `def _trim(text, *, start_at=None, end_after=None)`, called as `_trim(text, start_at=a)`. The leading parameters the function can't do without stay positional. A call that passes an option by position (`_trim(text, a, b)`) is a finding.
+
+**Source:** https://github.com/jprevc/debate-skill/pull/51#discussion_r4926453100
+
+## A record is a dataclass, not a nested tuple or dict type
+
+**Kind:** standard
+**Rule:** A value with named parts is a dataclass; a signature does not hold nested containers such as `dict[tuple[str, str], dict[str, tuple[str, set[str]]]]` or a `tuple` read by `[0]`/`[1]`.
+**How:** in `CODING_STANDARDS.md`:
+
+    **A record is a dataclass:** a value with named parts is a dataclass (a pydantic model where it validates input), not a tuple read by index or a dict with fixed keys. A hint that nests containers more than one level deep (`dict[K, dict[str, tuple[str, set[str]]]]`) or returns a tuple of unlike things is a finding: name the parts as a dataclass, so the code reads `item.evidence`, not `item[1]`. A short-lived local tuple, such as a `for key, value in ...` pair, stays a tuple. This extends "Type hints say what the code does": the dataclass is the named type for a record.
+
+**Source:** https://github.com/jprevc/debate-skill/pull/51#discussion_r4926463941
