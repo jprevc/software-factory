@@ -1,6 +1,6 @@
 # Software factory
 
-**Label a GitHub issue and get back a reviewed, CI-green pull request, with no machine of yours switched on.**
+**A software factory for your GitHub repos: you plan the work and review the PRs, and AI agents do everything in between.**
 
 The software factory is a set of GitHub Actions workflows and a [Claude Code](https://docs.claude.com/en/docs/claude-code) plugin that run coding agents unattended across your repositories. They triage issues, implement them test-first, keep their PRs mergeable, turn production errors into fixes, and propose improvements of their own. Your part is two things: **planning the work and reviewing the PRs.** Nothing merges without you.
 
