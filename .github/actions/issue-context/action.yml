@@ -10,6 +10,10 @@ inputs:
   dir:
     description: Directory that gets issue.md.
     required: true
+  allowed_actors:
+    description: Comma-separated logins whose comments are kept. Empty means the repo owner.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -19,8 +23,9 @@ runs:
         N: ${{ inputs.number }}
         DIR: ${{ inputs.dir }}
         OWNER: ${{ github.repository_owner }}
+        ACTORS: ${{ inputs.allowed_actors }}
       run: |
         mkdir -p "$DIR"
         # Not `gh issue view --comments`: without a terminal it prints the comments only.
         gh issue view "$N" --json title,body,author,createdAt,labels,comments \
-          | "${{ github.action_path }}/render" "$N" "$OWNER" > "$DIR/issue.md"
+          | "${{ github.action_path }}/render" "$N" "$OWNER" "$ACTORS" > "$DIR/issue.md"

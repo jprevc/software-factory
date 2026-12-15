@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Renders `gh issue view --json title,body,author,createdAt,labels,comments` (stdin) as the markdown an agent reads.
-# Only the repo owner's, the factory app's and github-actions' comments (the factory's marker comments) are kept,
+# Only the allowed actors' (the repo owner's unless a list is given), the factory app's and github-actions' comments (the factory's marker comments) are kept,
 # matched on the author's login alone: a marker string in someone else's body gets nothing through.
 # Each dropped comment becomes one line with no text, author or date (ADR 0005).
-# Usage: render <number> <owner>
+# Usage: render <number> <owner> [<allowed actors: comma-separated logins, default the owner>]
 set -euo pipefail
-jq -r --arg n "$1" --arg owner "$2" '
-  [$owner, "\($owner)-factory", "\($owner)-factory[bot]", "app/\($owner)-factory", "github-actions", "github-actions[bot]", "app/github-actions"] as $ok
+jq -r --arg n "$1" --arg owner "$2" --arg actors "${3:-}" '
+  ([$actors | split(",")[] | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")]) as $listed
+  | (if ($listed | length) > 0 then $listed else [$owner | ascii_downcase] end) as $humans
+  | ($humans + ["\($owner)-factory", "\($owner)-factory[bot]", "app/\($owner)-factory", "github-actions", "github-actions[bot]", "app/github-actions"] | map(ascii_downcase)) as $ok
   | "# #\($n) \(.title)\nOpened by \(.author.login) on \(.createdAt[:10]). Labels: \([.labels[].name] | join(", "))\n\n\(.body)\n\n## Comments\n"
     + ([.comments[]
-        | if (.author.login as $a | $ok | index($a))
+        | if (.author.login | ascii_downcase) as $a | $ok | index($a)
           then "\n### \(.author.login), \(.createdAt[:16] | sub("T"; " "))\n\n\(.body)\n"
           else "\n(a comment by someone else was left out)\n" end] | join(""))'

@@ -7,6 +7,10 @@ inputs:
   pr:
     required: true
     description: Pull request number.
+  allowed_actors:
+    required: false
+    default: ""
+    description: Comma-separated logins whose text is kept. Empty means the repo owner.
 outputs:
   dir:
     description: Directory holding comments.json, reviews.json and threads.json.
@@ -19,6 +23,7 @@ runs:
       env:
         GH_REPO: ${{ github.repository }}
         OWNER: ${{ github.repository_owner }}
+        ACTORS: ${{ inputs.allowed_actors }}
         PR: ${{ inputs.pr }}
       run: |
         dir=$RUNNER_TEMP/steward-feed
