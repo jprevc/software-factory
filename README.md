@@ -1,169 +1,154 @@
 # Software factory
 
-Loops around [mattpocock/skills](https://github.com/mattpocock/skills) so that the human's work is: planning with wayfinder/prototype, and reviewing PRs.
+**Label a GitHub issue and get back a reviewed, CI-green pull request, with no machine of yours switched on.**
 
-Terms are defined in `GLOSSARY.md`, and why the factory is built this way is in `docs/adr/`.
+The software factory is a set of GitHub Actions workflows and a [Claude Code](https://docs.claude.com/en/docs/claude-code) plugin that run coding agents unattended across your repositories. They triage issues, implement them test-first, keep their PRs mergeable, turn production errors into fixes, and propose improvements of their own. Your part is two things: **planning the work and reviewing the PRs.** Nothing merges without you.
 
-```
-LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
-        or your own issue ─► needs-triage ─► factory-triage-issue ─► brief ─► implement starts
-        factory-dispatch ─► factory-implement (headless, own worktree) ─► PR
-        review / comment / red CI / conflict ─► factory-steward ─► push or reply
-        human reviews on GitHub (docs/review-conventions.md) and merges
-LOOP 2  GlitchTip errors / restarts ─► factory-relay ─► private board issue ─► factory-triage
-        ─► red test ─► factory-implement ─► PR   (or ready-for-human with the diagnosis)
-        merged ─► CI green on the default branch ─► factory-autodeploy
-LOOP 3  a closed PR's `factory:` comments ─► factory-relay ─► retro on the board ─► factory-retro
-        ─► needs-triage issue per repo (checks, CODING_STANDARDS.md) + conventions/ PR here
-LOOP 4  factory-report (weekly) ─► report on the board ─► factory-audit ─► PR to this repo
-        + suggestions for your own sessions on the report
-```
+[![check](https://github.com/jprevc/software-factory/actions/workflows/check.yml/badge.svg)](https://github.com/jprevc/software-factory/actions/workflows/check.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Loop 1: ticket → PR
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/now-light.png">
+  <img alt="The factory dashboard's Now tab: a Kanban of work items per repo, with the cards that need the owner marked 'You'" src="docs/images/now-dark.png">
+</picture>
 
-Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks it up and opens a PR (its body starts with a short **Problem**: what was wrong, in plain words, and what changes; then Matt Pocock's `pr` template), or puts questions on the issue, or hands it back to you. None of your machines need to be on.
+<sub>The dashboard's Now tab, on the synthetic demo data in <code>scripts/demo_data.py</code>.</sub>
 
-### Triage first: `needs-triage`
+The factory builds itself. In its first week (8–15 December 2026), this repository merged 114 pull requests, and the factory's own agents opened 74 of them from issues and review comments.
 
-An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and `.github/workflows/triage.yml` runs `skills/factory-triage-issue` on it. The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
+## What it does
 
-- **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-agent`, and implement starts in the same run, building from the brief and the red test (on `agent/<n>`, if any). Your review of the PR is the gate. Triage gives this verdict only when the code or the repo's docs settle every open decision.
-- **Ready, but more than one PR**: the brief as far as it goes, and `ready-for-human`. You decide: `/wayfinder` to plan it, `later` to park it, or `ready-for-agent` to start it anyway.
-- **Questions for you**: numbered questions with recommended answers, and `needs-info`. Your comment runs triage again with your answers. A comment on a brief or a close suggestion does too: triage answers it and revises.
-- **Grill this first**: the decisions depend on each other, or the direction or a domain term is open, so comments won't settle them. An agenda (the open decisions in order, each with a recommended answer) and `needs-grilling`, a label triage creates the first time. You run `/triage #<n>` in a live session: it grills you, writes the brief and moves the issue to `ready-for-agent`.
-- **Suggest closing**: the evidence that it is solved, a duplicate or not a problem, and `ready-for-human`. You close it.
+The factory runs five feedback loops. Each one starts from an event on GitHub or on the host, and each ends with an issue or a PR for you.
 
-**Parking:** label an issue `later` to keep it open but out of the way. Triage and implement ignore your comments on it, the dashboard leaves it out, and Matt Pocock's `/triage` doesn't list it as untriaged. Adding `needs-triage` or `ready-for-agent` picks it up again and removes `later`; triage then re-checks it against the code as it is by then. Triage never parks an issue itself.
+| Loop | Starts from | Ends with |
+|---|---|---|
+| **1. Issue → PR** | You label an issue `needs-triage` or `ready-for-agent` | An agent checks the issue against the code, writes a brief, reproduces bugs with a red test, implements, and opens a PR. A **steward** then answers your review comments, fixes red CI and resolves conflicts until you merge. |
+| **2. Production → fix** | An error in [GlitchTip](https://glitchtip.com) or a container restart | A scrubbed incident on a private board, a diagnosis, a red test and a fix PR. After you merge and CI is green, the app is deployed with automatic rollback. |
+| **3. Review → rules** | A PR comment that starts with `factory:` ("factory: always sort imports with ruff") | The note becomes a lint check or a coding standard in every repo it fits, through the same issue → PR path. |
+| **4. Weekly report → tuning** | A Monday timer | A numbers-only report on cost, outcomes and waste. An audit agent traces the numbers to the skill or workflow line that caused them and opens a PR on the factory itself. |
+| **5. Code → pitches** | A daily sweep, capped by how many pitches await your decision | Verified improvement proposals you approve, park or decline. A private weekly security sweep files weaknesses where only you can see them. |
 
-Its `ready` verdict is the go-ahead, as your `ready-for-agent` label is; the router starts implement after triage in the same run, because a label set with the workflow's token starts no workflow. To read a brief before anything starts, use Matt Pocock's `/triage` in a live session instead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
+Under the hood, the factory wraps [Matt Pocock's skills](https://github.com/mattpocock/skills) (`triage`, `tdd`, `implement`, `code-review`, `pr`, …) rather than forking them. A factory run produces what a live session would, with its inputs given as files, no questions to a person, and a machine-readable `FACTORY_RESULT` line at the end.
 
-- `skills/factory-implement`: the headless contract. It ends with a PR, with `needs-info` (questions on the issue) or with `ready-for-human` (stuck).
-- `.github/workflows/implement.yml`: the shared workflow. It:
-  - claims the issue (`agent-working`) and branches `agent/<n>`;
-  - runs the repo's `.github/factory-setup.sh`;
-  - runs Claude with this plugin and mattpocock-skills;
-  - sets the labels from the run's `FACTORY_RESULT` line;
-  - uploads `factory-metrics-implement-<n>` (numbers only, for loop 4; `.github/actions/run-metrics`).
-  
-  What a run may never do (merge, close issues, push to main, read the environment, ask questions) is in its `settings` deny list.
-- `skills/setup-software-factory`: wires an app repo to the factory (below).
+## Design highlights
 
-**Blocked issues wait.** An issue with an open issue in its GitHub "blocked by" links (as `/to-tickets` and `/wayfinder` create them) keeps `ready-for-agent` and gets a "waiting on" comment instead of a run. After each push to the default branch, the router's `unblocked` job adds `ready-for-agent` again, as the factory's app, to every waiting issue whose blockers are all closed, which starts implement (without the app's secrets, you add it yourself). Triage links a blocker itself when the brief builds on an open issue. A blocker closed without a push to the default branch starts nothing: add `ready-for-agent` again.
+Each of these is recorded with its reasons as an [architecture decision record](docs/adr/).
 
-Labels: `ready-for-agent` → `agent-working` → PR (both removed) | `needs-info` | `ready-for-human`. To retry, add `ready-for-agent` again: it clears `needs-info`, `needs-grilling` and `ready-for-human`.
+- **One file per app repo.** An app repo holds a single caller workflow that forwards events to a router in this repo. A new job or even a new loop is a change here only, and it reaches every repo at once ([ADR 0002](docs/adr/0002-one-router-pass-through-callers.md)).
+- **Agents hold no credentials.** In triage and in loops 2–5, the agent's step has no GitHub token. It writes files; a later step publishes them, with a script copied before the agent started, from a fresh clone, so nothing the agent leaves behind runs with a token ([ADR 0014](docs/adr/0014-agent-tokens-never-carry-workflows.md)). Agent tokens never carry the Workflows permission.
+- **Safe on public repos.** Only the owner's issues and comments start runs, because anyone can open an issue on a public repo and its text reaches the agent ([ADR 0005](docs/adr/0005-only-the-owner-starts-runs.md)). Incidents, security findings and session data stay on a private board ([ADR 0003](docs/adr/0003-incidents-on-a-private-board.md), [ADR 0010](docs/adr/0010-what-leaves-bosgame.md)).
+- **The human merges.** Agents can't merge, close issues, push to `main` or force-push. Autodeploy ships only merge commits of PRs the owner merged ([ADR 0004](docs/adr/0004-the-owner-merges.md)).
+- **Bounded autonomy.** The steward hands a PR back after two rounds with no word from you ([ADR 0011](docs/adr/0011-steward-stops-after-two-rounds.md)). Sweeps pitch only while fewer than three pitches await you, so the backlog grows at the rate you decide.
+- **It improves itself.** Your review comments become rules (loop 3), and the weekly audit tunes the factory's own skills (loop 4), measured against the next week's numbers.
+- **Runs on a subscription.** Runs use a Claude subscription token, not the pay-per-token API ([ADR 0007](docs/adr/0007-subscription-not-api.md)). Sweeps skip their turn when the subscription's usage is high.
 
-Your comment on an issue waiting for you (`needs-info` or `ready-for-human`, not `later`) goes back to whichever agent spoke last: each run's claim comment carries a hidden `<!-- factory-triage -->` or `<!-- factory-implement -->` marker, and a `route` job in both workflows reads the latest one. Implement's questions and stuck reports are answered by implement; triage's briefs, questions and close suggestions by triage, which also answers on issues no factory run has touched yet.
+## The dashboard
 
-Only issues opened by the repo owner run, because on a public repo anyone can open an issue and its text reaches the agent.
+A small Django app (server-rendered, htmx, hand-written CSS and SVG charts, no JavaScript build step) shows what needs you across every repo, what the agents are doing, and how the host is. It updates within seconds from GitHub webhooks.
 
-### The steward: it keeps a PR until merge
+| Activity: each work item's path from issue to deploy | Metrics: runs, outcomes, lead time and cost |
+|---|---|
+| ![Activity tab: a timeline per work item, from filed through PR opened to merged](docs/images/activity-dark.png) | ![Metrics tab: charts of runs per day, agent PR outcomes, lead time and estimated cost](docs/images/metrics-dark.png) |
 
-`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from a branch of the repo itself, never a fork's, that is either an Agent PR (`agent/*`, loop 1's and loop 2's alike) or your own PR, such as one a local session opened (ADR 0015). Bots' PRs, such as Dependabot's, are left alone. It runs when:
+<img align="right" width="220" alt="The Now tab on a phone: a list of what needs the owner, each with a button that opens it on GitHub" src="docs/images/now-phone-dark.png">
 
-- you submit a review or comment on it;
-- the repo's CI fails on its head commit;
-- a push to the default branch leaves it conflicting.
+On a phone, Now becomes a list of what needs you, each with one tap through to GitHub to review or merge.
 
-Your draft PRs get rounds only from your own reviews and comments: CI and conflicts leave them to you.
-
-A round handles everything open on the PR: unanswered comments and threads, red CI, a conflict. It pushes a fix (with the Claude app's token, so CI runs again) and replies where each item lives, or answers without a commit. It never merges, approves, rebases or force-pushes.
-
-- A cheap `gate` job decides first, without an agent; most events end there.
-- Only your own reviews and comments count. Comments starting with `factory:` are notes for loop 3, and the steward leaves them.
-- CI and conflict rounds stop after 2 in a row with no word from you: the PR gets `ready-for-human` and a comment. So does a stuck round. Your next review or comment hands it back.
-- Each round uploads `factory-metrics-steward-<pr>`.
-
-## Loop 2: production → incident → PR, and merge → deploy
-
-Incidents live on a **private board repo** (`jprevc/factory-board`), never on the public app repos. Only the fix (branch, commits, PR) is public.
-
-**Host** (`host/`, installed into `~/.local/bin` and `~/.config/systemd/user` on bosgame by `deploy-factory-host`; config in `~/.config/factory-relay/apps.json`, from `host/apps.example.json`). Their GitHub token comes from `factory-github-token`, which mints one from the same app's key (`app.json` and `app-key.pem` beside `apps.json`):
-- `factory-relay`, every 5 min:
-  - **What it files.** An issue on the board, labelled `incident` and `app:<repo>`, for each new unresolved GlitchTip issue at level error or fatal, and for each container that restarted on its own.
-  - **What an issue holds.** A scrubbed digest:
-    - exception types;
-    - messages, with emails, numbers and query strings masked;
-    - in-app frames, counts and the release.
-
-    - for an app with more than one repo (`repos` in `apps.json`), each repo's commit at the release;
-    - for apps with `"log_excerpt": true` (listing-watch only), the container log from 30 min before the event, scrubbed line by line, repeats collapsed, at most 80 lines. Plugin frames count as the app's own through `frame_packages`.
-
-    Variables, breadcrumbs and request data never leave the host, and neither do logs of apps without `log_excerpt` (pursegraph's can hold financial details).
-  - **Regressions.** Closing a board issue resolves its GlitchTip issue. If the error returns more than 2 h later, it files a regression issue.
-  - **Limits.** At most 2 issues per app per run and 6 a day. A failed attempt doesn't count.
-  - **Downtime.** HTTP failures and stopped containers go to ntfy.
-- `factory-autodeploy`, every 5 min. When an app's default branch, or that of a `deploy_also` repo (a plugin the deploy builds in), has moved and every check run on each changed commit is green, it checks that every first-parent commit since the last deploy is the merge commit of a PR the owner (`owner` in `app.json`) merged. A direct push or someone else's merge is not deployed, not retried, logged as `unreviewed` and sent as an urgent ntfy. Otherwise it runs the app's deploy script, with `FACTORY_DEPLOY_SHAS="<repo>=<sha> ..."` so the script deploys exactly those commits, under a lock and sends the result to ntfy. The relay skips its container checks while the lock is held. A red or failed commit is not retried; the next merge is. Pause: `touch ~/.config/factory-relay/autodeploy-paused[-<app>]`.
-- `deploy-factory-host`, run by `factory-autodeploy` through the `factory-host` entry in `apps.json` after each green merge here. It installs every executable in `host/` (except `factory-audit-check`, which runs in CI) and every unit in `host/systemd/` from exactly the commit autodeploy vetted (`FACTORY_DEPLOY_SHAS`; `origin/main` when run by hand), writing only the files that differ, each by rename so a running script keeps its old copy, and runs `daemon-reload` when a unit changed. It never enables, starts or removes anything: it reports a new unit, to enable by hand. A host script that is never copied runs stale: the relay kept failing for a day on a fix that had merged. Bootstrap, once: `install -m 755 host/deploy-factory-host ~/.local/bin/`, add the `factory-host` entry from `host/apps.example.json` to `apps.json`, and run `deploy-factory-host`.
-- `factory-dashboard`: the Django app in `dashboard/` (gunicorn on :8600, LAN/Tailscale only, since it shows private incident titles; see ADR 0013), a collect timer that runs `manage.py collect` every minute, deployed by `factory-autodeploy` through `host/deploy-factory-dashboard`, with `/api/report` for `factory-report`. Install steps: [`dashboard/README.md`](dashboard/README.md#install-on-bosgame).
-- Each app's deploy script (`deploy-<app>` on the host) backs up the data, builds, swaps and rolls back if the app doesn't answer within 90 s.
-
-**Board** (`.github/workflows/board.yml`, called from the board's own `factory.yml`). Each job checks out the repos of the app named by the `app:` label: the board's `apps.json` lists them when there is more than one, such as listing-watch's private Spiders plugin. The main repo is the working directory and the others are under `.factory/<name>` (`.github/actions/board-checkout`); a fix goes in whichever repo the bug is in, with a PR in each repo it touches:
-- `triage` runs `skills/factory-triage`. A reproduced incident gets a red test on `agent/incident-<n>` in the app repo and a ticket comment on the board. Otherwise the incident gets `ready-for-human` and the diagnosis.
-- `implement` runs `skills/factory-implement` on that branch and opens the PR, with `Closes jprevc/factory-board#<n>`.
-
-The agent has no GitHub access in these runs. It only commits, and writes its comment and PR text to files in `$FACTORY_BOARD`. `.github/actions/board-publish` then pushes, opens the PRs and posts the comment, with a 1-hour token of the factory's own GitHub App (the board's `FACTORY_APP_ID` and `FACTORY_APP_KEY` secrets), minted per job and limited to the incident's repos. The app is installed on all the owner's repos, so a new app repo needs no token change: only an entry in the board's `apps.json` if it has more than one repo. PRs and relay-filed incidents show as `<app>[bot]`. The clones get the token as a request header only, so it is in no repo's config. The agent's step never has that token, or any other: `board.yml` and `triage.yml` set `GH_TOKEN` only on the steps that call `gh`, never on the workflow or job. What runs with a token after the agent (`scripts/board-push` and the audit checker) is copied into a read-only dir before the agent starts, and `board-push` fetches the agent's commits by path into a fresh repo and pushes from there, so a hook or config the agent leaves in its clone never runs with the token. This is also why loop 2 doesn't reuse `implement.yml`: `claude-code-action` points `origin` at the repo the workflow runs in, which here is the board.
-
-Your comment on an incident gets an answer: on one waiting for you, triage runs again, reads your comment first and may go on to a fix; on `needs-info`, implement runs again with your answers; with a fix PR open, the board points you to the PR, where the steward answers. Comments starting with `factory:` are left for loop 3. To re-run triage without a comment: remove `ready-for-human` and add `incident` again.
-
-## Loop 3: your `factory:` comments → better rules everywhere
-
-Start a PR comment (conversation, review or inline) with `factory:` to say how work should be done from now on, such as `factory: always sort imports with ruff, as pursegraph does`. The steward leaves these alone. When the PR is merged or closed, `host/factory-relay` files a `retro` issue on the private board quoting every such note, with the file, diff hunk and earlier thread it was left on. The board's `retro` job (`.github/workflows/board.yml`) runs `skills/factory-retro`, which, after mattpocock-skills' `retro`:
-
-- turns each note into a rule and decides its kind: a **check** (a linter or type-checker setting, run by the repo's check command and CI), a **standard** (an entry in the repo's `CODING_STANDARDS.md`, which `code-review` reads), or a **factory** change (a skill or workflow here);
-- decides its scope from your words: "always", "every project" or "in the future" make it a **convention**, binding every factory repo it fits; otherwise it binds the PR's repo;
-- files one `needs-triage` issue per repo that doesn't follow it yet, filed by the factory's GitHub App (triage and implement treat its issues as yours). Loop 1 takes it from there: triage, your `ready-for-agent`, a PR you review;
-- adds conventions to `conventions/` here (and any factory change), as a PR on this repo, and answers on the retro, which then closes.
-
-**New repos start with the latest rules.** `setup-software-factory` reads `conventions/` from this repo's default branch and brings each one that fits into the new repo: in its setup PR when the checks still pass, otherwise as one `needs-triage` issue, "Adopt the factory's conventions". Each repo keeps its own copy of its rules; `conventions/` is the template.
-
-## Loop 4: the weekly report
-
-`host/factory-report` makes the numbers, and only numbers: tool names and command names (`uv run`, `gh pr`, never their arguments), counts, sizes, tokens and costs. No prompt, transcript or tool output leaves a machine.
-
-- `factory-report execution` summarises each factory run into its `factory-metrics-*` artifact (`.github/actions/run-metrics`): result, turns, cost, tools, skills, tool results over 20k characters and what made them, repeated reads, failed calls.
-- `factory-report sessions` does the same for a machine's interactive Claude Code sessions (`~/.claude/projects`, subagents included). On the desktop, `systemd/factory-sessions.timer` sends it to bosgame daily at 06:30.
-- `factory-report weekly` (bosgame, `host/systemd/factory-report.timer`, Mondays 07:00) adds the dashboard's runs and PRs and bosgame's own sessions, and files **Factory report: week from <date>** on the board, labelled `report`:
-  - **Factory runs**: outcomes per run kind, merged agent PRs with time to merge and steward rounds, PRs open more than 3 days, the most expensive runs, skill use;
-  - **Your sessions**: per project and machine, tokens, cache share, compactions, subagents; waste suspects (tool results over 20k by what made them, repeated reads, failed and denied calls); the largest sessions;
-  - **Trend**: the last six weeks (the dashboard's Report rows, plus this week).
-
-  `factory-report weekly --dry-run` prints it without filing.
-- The board's `audit` job runs `skills/factory-audit` on it, on a checkout of this repo. Where a factory-run number has a cause in a skill or workflow line, it changes at most two things and opens a PR here (`agent/report-<n>`). With thin data it changes nothing. It always answers on the report: what it changed or why not, the leads it couldn't explain, and suggestions for your own sessions, which stay on the private board because this repo is public. An answered report is closed; a report the audit couldn't answer stays open.
-- The dashboard's **Report** tab is where you read it: a follow-through ledger (each change and suggestion the audit made, judged against the next Report), the numbers against the week before, and the evidence behind them: runs, merged PRs and the waste suspects in your sessions. `factory-report weekly` saves the numbers for it in `latest.json`; the issue is the record.
-
-### How an app repo calls the factory
-
-Each app repo has one file, `.github/workflows/factory.yml`, a verbatim copy of `skills/setup-software-factory/factory.yml` with the repo's CI workflow names filled in. It forwards every event the factory might need (labels, comments, reviews, closed PRs, CI results, pushes to the default branch) to the router `.github/workflows/factory.yml` in this repo, with the most permissions any factory job needs. The router decides what runs: triage, implement, the steward, and later loop 3. Each job re-checks its event and asks only for its own permissions. A change to the factory, even a new job or loop, is a change to this repo only; the app repos' file changes only if the factory ever needs an event it doesn't forward.
-
-### The factory on its own repo
-
-The factory runs on this repo like on an app repo: `needs-triage` and `ready-for-agent` issues, the steward on its PRs, the audit's PRs from loop 4. Its trigger is `.github/workflows/self.yml`, a copy of the app repos' file under another name, because `.github/workflows/factory.yml` here is the router. Its check is `scripts/check` (CI: `.github/workflows/check.yml`, plus `actionlint`). A merged change reaches every app repo at once, so review factory PRs with that blast radius in mind.
-
-### Adding an app repo
-
-Install the plugin once (`claude plugin marketplace add jprevc/software-factory`, then `claude plugin install software-factory@software-factory`). Then, in the app repo, after `/setup-matt-pocock-skills`, run:
-
-```
-/software-factory:setup-software-factory
-```
-
-It reads the repo's CI and checks, then drafts `.github/workflows/factory.yml` (a copy of `skills/setup-software-factory/factory.yml`), a `.github/factory-setup.sh` if the checks need one, and a check command in `CLAUDE.md`. After you confirm, it creates the labels, opens a PR and lists what's left for you:
-- the `CLAUDE_CODE_OAUTH_TOKEN` secret, from `claude setup-token`. This is your subscription's token, so runs use the subscription, not the API. A personal account has no secrets shared across repos, so `bin/factory-token` keeps the token in your desktop keyring and sets it on each repo: `factory-token --store` once, then the setup skill runs `factory-token <repo>` itself. A renewed token goes to every factory repo with `factory-token --all`. It also sets the factory app's `FACTORY_APP_ID` and `FACTORY_APP_KEY` once saved, which `.github/workflows/update.yml` uses: after each push to the default branch it runs GitHub's **Update branch** on factory PRs that are only behind (no agent; a conflict is the steward's), as the app so CI runs on the result. The implement and steward agents also push with a token of that app (`.github/actions/factory-app-token`), so their PRs show as `<owner>-factory[bot]` and may change `.github/workflows/`, which the Claude GitHub App may not;
-- the Claude GitHub App on the repo (https://github.com/apps/claude), which the agents push with when the app secrets are missing, so the factory's PRs start CI: nothing to do per repo when its access is "All repositories";
-- merging the PR.
-
-### Running locally
-
-`bin/factory-dispatch` does the same on this machine, in worktrees next to each clone in `config/repos`. Use it for debugging the skill:
+All screenshots come from `scripts/demo-server`, which runs the dashboard on invented repos and numbers. To see it yourself:
 
 ```sh
-bin/factory-dispatch --dry-run                       # what would run
-bin/factory-dispatch --issue ~/git/pursegraph#241   # one issue, now
-touch ~/.local/state/software-factory/paused         # kill switch
+scripts/demo-server 8600 /tmp/demo.sqlite3
+curl -H 'Host: bosgame:8600' localhost:8600/healthz   # the dashboard answers only to its own host name;
+                                                      # map bosgame to 127.0.0.1 in /etc/hosts to browse it
 ```
 
-Logs: `~/.local/state/software-factory/` (`dispatch.log`, `runs/*.jsonl`). `systemd/` has a timer for unattended local runs; Actions makes it unnecessary.
+<br clear="right">
 
-### Billing
+## Use it for your own repos
 
-On Actions, runs use the `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`: your subscription. Locally, they use whatever `claude` is logged in with (`claude auth status` → `authMethod: claude.ai`). Never set `ANTHROPIC_API_KEY` in either place, or the runs bill the API instead. The `$` figures in logs and `FACTORY_BUDGET_USD` are Claude Code's API-price estimate of the tokens a run used. Nothing is charged; the cap only stops runaway runs. Factory runs count against the same subscription usage limits as interactive sessions.
+You can adopt the factory one loop at a time. **Loop 1 needs only GitHub and a Claude subscription.** Loops 2–4 and the dashboard also need an always-on Linux machine.
+
+### Loop 1: issues become PRs
+
+You need:
+
+- a Claude Pro or Max subscription and [Claude Code](https://docs.claude.com/en/docs/claude-code);
+- the [`gh` CLI](https://cli.github.com), logged in;
+- app repos on GitHub, each with a check command its CI runs.
+
+Steps:
+
+1. **Fork this repo.** The workflows refer to each other as `jprevc/software-factory/...@main`, so point them at your fork:
+
+   ```sh
+   git grep -l 'jprevc/software-factory' -- .github skills scripts \
+     | xargs sed -i 's#jprevc/software-factory#<you>/software-factory#g'
+   ```
+
+   Running from your fork, rather than calling this repo's `main`, also means upstream changes reach your repos only when you merge them.
+
+2. **Install the Claude GitHub App** ([github.com/apps/claude](https://github.com/apps/claude)) on your app repos, or on all of them.
+
+3. **Optional: create your own GitHub App** for the factory with Contents, Issues and Pull requests set to read and write, and Actions set to read. With its ID and key as `FACTORY_APP_ID` and `FACTORY_APP_KEY`, agents push as `<app>[bot]`, and the factory keeps its PRs up to date with the default branch. Without it, the agents push with the Claude app.
+
+4. **Install the plugins** in Claude Code:
+
+   ```sh
+   claude plugin marketplace add <you>/software-factory
+   claude plugin install software-factory@software-factory
+   ```
+
+   You also need [mattpocock-skills](https://github.com/mattpocock/skills) from the official marketplace (`claude plugin install mattpocock-skills@claude-plugins-official`).
+
+5. **In each app repo**, open Claude Code and run `/setup-matt-pocock-skills`, then:
+
+   ```
+   /software-factory:setup-software-factory
+   ```
+
+   It reads the repo's CI and checks, drafts the caller workflow, a setup script if the checks need services, and the labels, then asks you to confirm. It opens a PR and lists what's left, mainly the `CLAUDE_CODE_OAUTH_TOKEN` secret from `claude setup-token`. [`bin/factory-token`](bin/factory-token) keeps that token in your keyring and sets it on each repo for you.
+
+6. **Merge the setup PR, then file an issue and label it `needs-triage`.** The triage comment and, if it's ready, the PR arrive within minutes. Review the PR on GitHub as you would a colleague's. To have the steward act on your review, just comment.
+
+Never set `ANTHROPIC_API_KEY` in Actions or locally: runs would then bill the API instead of your subscription. See [Billing](docs/how-it-works.md#billing).
+
+### Loops 2–5 and the dashboard
+
+These need more of your own infrastructure:
+
+- **A private board repo** for incidents, retros, reports and security findings. It calls [`.github/workflows/board.yml`](.github/workflows/board.yml) from its own workflow, and needs the factory app's secrets.
+- **An always-on host** running systemd user units: the relay (GlitchTip → board, and `factory:` notes → retros), autodeploy, the weekly report, the dashboard and the webhook receiver. Copy [`host/apps.example.json`](host/apps.example.json) to `~/.config/factory-relay/apps.json` and describe your apps there. [`host/README.md`](host/README.md) and [`dashboard/README.md`](dashboard/README.md) have the install steps.
+- **The factory's GitHub App** (step 3 above) for loop 5: the sweeps find your repos through its installations.
+- **Optional services:** [GlitchTip](https://glitchtip.com) for errors and [ntfy](https://ntfy.sh) for alerts.
+
+Some names still come from the original setup and need changing for yours: the host name `bosgame` (the dashboard's allowed host, in `dashboard/factory_dashboard/settings.py`, and the host scripts), and `FACTORY_REPO` in `dashboard/core/local.py`.
+
+## Repository layout
+
+| Path | What it holds |
+|---|---|
+| [`skills/`](skills/) | The agent skills: `factory-triage-issue`, `factory-implement`, `factory-steward`, `factory-triage`, `factory-retro`, `factory-audit`, `factory-sweep`, `factory-security-sweep`, and `setup-software-factory` |
+| [`.github/workflows/`](.github/workflows/) | The router (`factory.yml`) and the jobs it calls: triage, implement, steward, update, board, sweeps |
+| [`.github/actions/`](.github/actions/) | Shared steps: minting app tokens, running the agent, publishing from the board, collecting run metrics |
+| [`host/`](host/) | The host services: relay, autodeploy, weekly report, webhook receiver, and their systemd units |
+| [`dashboard/`](dashboard/) | The Django dashboard |
+| [`conventions/`](conventions/) | Rules that loop 3 learned and that new repos adopt at setup |
+| [`tools/`](tools/) | `factory-shots`, the before/after screenshot tool that every repo with a web UI uses for its PRs |
+| [`bin/`](bin/) | `factory-token` (sets the secrets on each repo) and `factory-dispatch` (runs loop 1 on your own machine, for debugging) |
+| [`docs/adr/`](docs/adr/) | Architecture decision records |
+
+## Documentation
+
+- [How it works](docs/how-it-works.md): each loop in detail, with its labels, limits and failure handling.
+- [Glossary](GLOSSARY.md): the factory's terms (Owner, Router, Caller, Board, Steward, Pitch, …).
+- [Architecture decisions](docs/adr/): why it's built this way, and what was rejected.
+- [Review conventions](docs/review-conventions.md): how to review an agent's PR.
+- [Coding standards](CODING_STANDARDS.md) and [dashboard design](DESIGN.md).
+
+## Development
+
+`scripts/check` runs every check (ruff, mypy, pytest, shellcheck, the dashboard's Django checks) in seconds. CI runs it plus `actionlint`. The factory works on this repo the same way as on any app repo, so most changes here start as an issue labelled `needs-triage`.
+
+## License
+
+[MIT](LICENSE)
