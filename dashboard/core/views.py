@@ -303,14 +303,14 @@ def report(request: HttpRequest) -> HttpResponse:
     start, end = rep.period(chosen) if chosen else ((reports[-1].filed_at if reports else None), timezone.now())
     evidence = rep.factory_evidence(start, end)
     factory_rows, session_rows = rep.board(reports, index, evidence.totals, with_sessions=True)
-    chips, earlier, later = rep.picker(reports, index)
+    picked = rep.picker(reports, index)
     detail = chosen.detail if chosen and isinstance(chosen.detail, dict) else {}
     if detail:
         detail = {**detail, "largest": [[p, h, rep.fmt("input_tokens", n), q, c] for p, h, n, q, c in detail.get("largest", [])]}
     visible, older = _ledger(reports, chosen.week if chosen else None, current().ledger_weeks)
     unexplained = (chosen.audit.get("unexplained") or []) if chosen and chosen.audit is not None else None
     context = _context("report") | {
-        "now": now, "empty": not reports and not now, "report": chosen, "chips": chips, "earlier": earlier, "later": later,
+        "now": now, "empty": not reports and not now, "report": chosen, "chips": picked.chips, "earlier": picked.earlier, "later": picked.later,
         "week_text": rep.week_label(chosen.week) if chosen else "", "census": _census(reports, index, evidence.totals),
         "rows": visible, "older_url": f"/report/older?week={chosen.week if chosen else rep.NOW}" if older else "",
         "unexplained": unexplained, "factory_rows": factory_rows, "session_rows": session_rows,
@@ -423,8 +423,8 @@ def api_report(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"error": "since is after until"}, status=400)
     if (last - first).days > 366:
         return JsonResponse({"error": "the window is longer than a year"}, status=400)
-    grain, bins = make_bins(first, last)
-    window = numbers.Window("custom", first, last, grain, bins)
+    binned = make_bins(first, last)
+    window = numbers.Window("custom", first, last, binned.grain, binned.bins)
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     board = (
         WorkItem.objects.filter(kind__in=[WorkItem.Kind.REPORT, WorkItem.Kind.RETRO, WorkItem.Kind.INCIDENT])

@@ -71,8 +71,8 @@ def make_window(key: str, today: date, earliest: date | None) -> Window:
         key = default_window()
     days = WINDOW_DAYS[key]
     first = today - timedelta(days=days - 1) if days else min(earliest or today, today)
-    grain, bins = make_bins(first, today)
-    return Window(key, first, today, grain, bins)
+    binned = make_bins(first, today)
+    return Window(key, first, today, binned.grain, binned.bins)
 
 
 @dataclass(frozen=True)

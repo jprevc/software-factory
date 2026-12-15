@@ -81,8 +81,15 @@ def comment_line(body: str) -> str | None:
     return lines[0][:160]
 
 
-def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None, datetime | None]:
-    """Summarise a commit's check-runs as (state, when the first one started, when the last one completed).
+@dataclass(frozen=True)
+class CiState:
+    state: str
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+def ci_state(check_runs: list[dict[str, Any]]) -> CiState:
+    """Summarise a commit's check-runs: the state, when the first one started, when the last one completed.
 
     Runs named "factory / ..." are ignored, as host/factory-autodeploy ignores them.
     The state is "pending" if no runs remain or any is unfinished, "green" if all finished
@@ -91,11 +98,11 @@ def ci_state(check_runs: list[dict[str, Any]]) -> tuple[str, datetime | None, da
     runs = [c for c in check_runs if not c["name"].startswith("factory / ")]
     started = min((s for s in (ts(c.get("started_at")) for c in runs) if s), default=None)
     if not runs or any(c["status"] != "completed" for c in runs):
-        return "pending", started, None
+        return CiState("pending", started, None)
     completed = max((s for s in (ts(c.get("completed_at")) for c in runs) if s), default=None)
     if all(c["conclusion"] in ("success", "neutral", "skipped") for c in runs):
-        return "green", started, completed
-    return "red", started, completed
+        return CiState("green", started, completed)
+    return CiState("red", started, completed)
 
 
 @dataclass
@@ -249,7 +256,8 @@ class Collector:
             detail = detail or self.client.get(f"/repos/{repo}/pulls/{number}")
             fields["conflict"] = detail.get("mergeable_state") == "dirty"
             checks = self.client.get(f"/repos/{repo}/commits/{p['head']['sha']}/check-runs?per_page=100")
-            fields["ci_state"], fields["ci_started_at"], fields["ci_completed_at"] = ci_state(checks["check_runs"])
+            ci = ci_state(checks["check_runs"])
+            fields["ci_state"], fields["ci_started_at"], fields["ci_completed_at"] = ci.state, ci.started_at, ci.completed_at
         changed = self._changed(p["updated_at"]) and not self.low
         kind = WorkItem.Kind.AGENT_PR if origin else WorkItem.Kind.OTHER_PR
         self.items.append(ItemData(kind, repo, number, fields, changed,
