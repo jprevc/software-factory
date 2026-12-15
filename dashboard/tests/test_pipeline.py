@@ -258,7 +258,8 @@ def test_a_deployed_card_is_shown_at_23_h_and_gone_at_25_h() -> None:
         Deploy.objects.create(at=NOW - timedelta(hours=hours), app="app", sha=f"s{number}", result="deployed")
     rows = pipeline(CFG, NOW)
     assert [(r.origin.number, r.stage) for r in rows] == [(1, "deployed")]
-    assert "leaves in" in rows[0].job
+    assert rows[0].job == ""
+    assert rows[0].leaves is not None
 
 
 def test_a_merge_waiting_for_autodeploy_stays_after_48_h() -> None:

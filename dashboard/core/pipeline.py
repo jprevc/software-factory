@@ -167,8 +167,6 @@ def derive(origin: WorkItem, pr: WorkItem | None, runs: list[Run], events: list[
                 row.job = "waiting for autodeploy"
         if row.job == "" and row.since is not None:
             row.leaves = row.since + timedelta(hours=cfg_.shipped_hours)
-            hours = max(0, -int(-(row.leaves - now).total_seconds() // 3600))
-            row.job = f"leaves in {hours} h"
         return row
     if pr is not None:  # open
         steward = running["steward"]
