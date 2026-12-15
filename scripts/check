@@ -270,6 +270,42 @@ expect("usage" not in ex, "the Report carries no per-Run usage")
 sys.exit(bad and 1)
 PY
 
+echo "== factory-failed: the rate limit, a missing notifier, units tracked separately"
+python3 -I - <<'PY'
+import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, tempfile
+tmp = pathlib.Path(tempfile.mkdtemp())
+os.environ["XDG_STATE_HOME"] = str(tmp / "state")
+os.environ["FACTORY_NTFY"] = str(tmp / "notify.sh")
+loader = importlib.machinery.SourceFileLoader("ff", "host/factory-failed")
+spec = importlib.util.spec_from_loader("ff", loader)
+ff = importlib.util.module_from_spec(spec); loader.exec_module(ff)
+bad = 0
+def expect(cond, what):
+    global bad
+    if not cond:
+        print(f"factory-failed: {what}"); bad += 1
+W = 6 * 3600
+expect(ff.decide(None, 1000, W) == "first", "first failure alerts")
+expect(ff.decide(1000, 1000 + W - 1, W) == "quiet", "repeat inside the window is silent")
+expect(ff.decide(1000, 1000 + W, W) == "reminder", "failure after the window reminds")
+def run(unit):
+    return subprocess.run([sys.executable, "-I", "host/factory-failed", unit], env=os.environ).returncode
+log = tmp / "calls"
+(tmp / "notify.sh").write_text(f'#!/bin/sh\necho "$1" >> {log}\n')
+(tmp / "notify.sh").chmod(0o755)
+expect(run("a.service") == 0 and run("a.service") == 0, "exits 0")
+expect(log.read_text().count("a.service failed") == 1, "two failures in a row alert once")
+run("b.service")
+expect(log.read_text().count("b.service failed") == 1, "units are tracked separately")
+(tmp / "state/factory-failed/a.service").write_text("0")
+run("a.service")
+expect("a.service is still failing" in log.read_text(), "a reminder goes out after the window")
+(tmp / "notify.sh").unlink()
+log.unlink()
+expect(run("c.service") == 0 and not log.exists(), "no notifier: no alert, exit 0")
+sys.exit(bad and 1)
+PY
+
 echo "== factory-ping: a running receiver, signed and unsigned deliveries"
 python3 -I - <<'PY'
 import hashlib, hmac, json, os, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request

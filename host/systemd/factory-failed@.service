@@ -1,0 +1,6 @@
+[Unit]
+Description=Factory alert: %i failed
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-failed %i

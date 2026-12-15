@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=factory-failed@%n.service
 Description=Factory relay: production errors and restarts to incident issues
 After=network-online.target docker.service
 

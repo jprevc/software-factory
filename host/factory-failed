@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""factory-failed UNIT: alert that a factory systemd unit failed. Run by factory-failed@.service,
+which the relay, autodeploy and report services name in OnFailure=.
+
+Sends the unit name and its last journal lines to ~/.local/bin/notify-ntfy.sh, when that exists.
+Rate-limited per unit: the first failure alerts, repeats inside the window (6 h, or
+FACTORY_FAILED_WINDOW_HOURS) are silent, and the first failure after it alerts again as a reminder.
+Always exits 0, so a broken notifier can't make the alert unit fail in turn.
+
+Standard library only.
+"""
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NTFY = Path(os.environ.get("FACTORY_NTFY", Path.home() / ".local/bin/notify-ntfy.sh"))
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "factory-failed"
+WINDOW = float(os.environ.get("FACTORY_FAILED_WINDOW_HOURS", "6")) * 3600
+JOURNAL_LINES = 10
+MAX_CHARS = 1500
+
+
+def decide(last: float | None, now: float, window: float) -> str:
+    """'first' with no earlier alert, 'reminder' once the window has passed, else 'quiet'."""
+    if last is None:
+        return "first"
+    return "reminder" if now - last >= window else "quiet"
+
+
+def main(unit: str) -> None:
+    state = STATE / unit
+    try:
+        last: float | None = float(state.read_text())
+    except (OSError, ValueError):
+        last = None
+    now = time.time()
+    kind = decide(last, now, WINDOW)
+    if kind == "quiet" or not NTFY.exists():
+        return
+    log = subprocess.run(["journalctl", "--user", "-u", unit, "-n", str(JOURNAL_LINES), "--no-pager"],
+                         capture_output=True, text=True, check=False).stdout
+    head = f"{unit} is still failing" if kind == "reminder" else f"{unit} failed"
+    subprocess.run([str(NTFY), f"Factory: {head}", f"{head}\n{log}"[-MAX_CHARS:], "high"], check=False)
+    STATE.mkdir(parents=True, exist_ok=True)
+    state.write_text(str(now))
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) == 2:
+            main(sys.argv[1])
+    except Exception as e:  # never fail: this runs because something else did
+        print(f"factory-failed: {e}", file=sys.stderr)
+    sys.exit(0)

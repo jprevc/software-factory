@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=factory-failed@%n.service
 Description=Factory autodeploy: deploy apps whose default branch passed CI
 After=network-online.target docker.service
 
