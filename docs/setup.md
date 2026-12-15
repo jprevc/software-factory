@@ -237,6 +237,7 @@ systemctl --user enable --now factory-relay.timer factory-autodeploy.timer facto
 
 - `factory-relay` (every 5 minutes) files incidents and retros on the board. Run `factory-relay --dry-run` first: it prints what it would file and changes nothing.
 - `factory-autodeploy` (every 5 minutes) deploys green merges.
+- `factory-failed@.service` alerts through `notify-ntfy.sh` when the relay, autodeploy or report unit fails: one alert per unit, a reminder every 6 hours (`FACTORY_FAILED_WINDOW_HOURS`) while it keeps failing. Deploy installs it and the three services start it through `OnFailure=`, so enable nothing by hand.
 - `factory-report` (Mondays at 07:00) files the weekly report. `factory-report weekly --dry-run` prints it without filing.
 
 Then the dashboard, and optionally its live updates by webhook:

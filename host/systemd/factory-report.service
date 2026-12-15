@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=factory-failed@%n.service
 Description=Factory report: the week's factory runs and Claude Code sessions, as a report issue on the board
 After=network-online.target factory-dashboard.service
 Wants=factory-dashboard.service

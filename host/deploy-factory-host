@@ -53,7 +53,7 @@ done < <(git -C "$CHECKOUT" ls-tree "$rev" host/)
 
 while read -r _ _ _ path; do
   name=${path#host/systemd/}
-  [[ -e $UNITS/$name ]] || new_units+=("$name")
+  [[ -e $UNITS/$name || $name == *@.service ]] || new_units+=("$name")  # a template is started by OnFailure=, never enabled
   if put "$path" "$UNITS/$name" 644; then changed+=("$name"); units_changed=true; fi
 done < <(git -C "$CHECKOUT" ls-tree "$rev" host/systemd/)
 
