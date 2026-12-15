@@ -4,6 +4,6 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/Documents/git/software-factory/dashboard
-ExecStart=%h/.local/bin/uv run --no-sync python manage.py collect
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec %h/.local/bin/uv run --no-sync python manage.py collect'
 TimeoutStartSec=5min

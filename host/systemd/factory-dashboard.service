@@ -4,8 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-WorkingDirectory=%h/Documents/git/software-factory/dashboard
-ExecStart=%h/Documents/git/software-factory/dashboard/.venv/bin/gunicorn factory_dashboard.wsgi --worker-class gthread --workers 2 --threads 4 --bind 0.0.0.0:8600
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec .venv/bin/gunicorn factory_dashboard.wsgi --worker-class gthread --workers 2 --threads 4 --bind 0.0.0.0:8600'
 Restart=on-failure
 RestartSec=30
 

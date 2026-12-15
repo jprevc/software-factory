@@ -14,15 +14,36 @@
 # Only files whose content differs are written, each by rename, so a script that is running (this one,
 # or factory-autodeploy, which runs it) keeps reading its old copy. It never enables, starts, stops or
 # removes anything: a new unit is reported, to enable by hand.
+#
+# ~/.config/factory-relay/host.env holds this host's names and paths (FACTORY_CANONICAL_HOST, FACTORY_CHECKOUT,
+# FACTORY_SSH_HOST, FACTORY_REPO); the units load it with EnvironmentFile=. Created with these defaults when
+# missing, never overwritten (nothing written on --dry-run), and read here for FACTORY_CHECKOUT.
 set -euo pipefail
 
-CHECKOUT=${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}
+HOST_ENV=${FACTORY_HOST_ENV:-$HOME/.config/factory-relay/host.env}
+DRY=${1:-}
+if [[ ! -e $HOST_ENV && $DRY != --dry-run ]]; then
+  mkdir -p "$(dirname "$HOST_ENV")"
+  cat >"$HOST_ENV" <<ENV
+# This host's names and paths, read by the factory's systemd units and scripts (docs/setup.md).
+# Plain KEY=value lines: systemd does not expand ~ or HOME here, so paths are absolute.
+FACTORY_CANONICAL_HOST=bosgame:8600
+FACTORY_CHECKOUT=$HOME/Documents/git/software-factory
+FACTORY_SSH_HOST=bosgame
+FACTORY_REPO=jprevc/software-factory
+ENV
+  echo "deploy-factory-host: created $HOST_ENV with the defaults: edit it for this host"
+fi
+CHECKOUT=${FACTORY_CHECKOUT:-}   # a variable set by the caller wins over the file
+# shellcheck source=/dev/null
+if [[ -r $HOST_ENV ]]; then set -a; . "$HOST_ENV"; set +a; fi
+
+CHECKOUT=${CHECKOUT:-${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}}
 BRANCH=${FACTORY_BRANCH:-main}
 BIN=${FACTORY_BIN:-$HOME/.local/bin}
 UNITS=${FACTORY_UNITS:-$HOME/.config/systemd/user}
 # Not a host program: factory-audit-check runs in CI.
 SKIP=" factory-audit-check "
-DRY=${1:-}
 
 git -C "$CHECKOUT" fetch -q origin "$BRANCH"
 rev=$(git -C "$CHECKOUT" rev-parse "origin/$BRANCH")

@@ -37,7 +37,7 @@ git grep -l 'jprevc/software-factory' -- .github skills scripts \
 git commit -am "Point the factory at this fork" && git push
 ```
 
-`~/Documents/git/software-factory` is where the host's systemd units in stage 3 expect the clone. Anywhere works for stage 1.
+`~/Documents/git/software-factory` is where the host's systemd units in stage 3 expect the clone unless `FACTORY_CHECKOUT` in `host.env` says otherwise. Anywhere works for stage 1.
 
 Running from your own fork, rather than calling this repo's `main`, also means a change upstream reaches your repos only when you merge it into your fork.
 
@@ -207,7 +207,7 @@ The host is an always-on Linux machine: it watches production, deploys what you 
 - Linux with systemd, and `loginctl enable-linger $USER`, so your user units run while you're logged out.
 - `git`, `python3`, `jq`, `curl`, and [`uv`](https://docs.astral.sh/uv/) in `~/.local/bin`.
 - Docker, if the relay should watch your apps' containers.
-- The fork cloned at `~/Documents/git/software-factory`, the path the units expect.
+- The fork cloned at `~/Documents/git/software-factory`, the path the units expect by default (`FACTORY_CHECKOUT` in `host.env` changes it).
 - Optional: [GlitchTip](https://glitchtip.com), or another Sentry-compatible API, for your apps' errors; and an `ntfy` script at `~/.local/bin/notify-ntfy.sh` taking `<title> <message> <priority>`, for alerts (for example to [ntfy.sh](https://ntfy.sh)). The host runs without them, and leaves out what they would add.
 
 ### Configure it
@@ -245,14 +245,18 @@ Then the dashboard, and optionally its live updates by webhook:
 - the dashboard: [`dashboard/README.md`](../dashboard/README.md#install-on-bosgame);
 - the webhook receiver for live updates, the only part reachable from the internet: [`host/README.md`](../host/README.md).
 
-### Names to change
+### Set these in host.env
 
-A few names still come from the original host, `bosgame`:
+Everything that names your host lives in one file, `~/.config/factory-relay/host.env`, so no tracked file needs editing and autodeploy has nothing to overwrite. `deploy-factory-host` creates it with the original host's values if it is missing and never overwrites it. Plain `KEY=value` lines, absolute paths (systemd doesn't expand `~`):
 
-- the dashboard redirects every other host name to `bosgame:8600` (`CANONICAL_HOST` in `dashboard/factory_dashboard/settings.py`): change it to your host's name and port, or browse it under that name with an `/etc/hosts` entry;
-- `systemd/factory-sessions.service`, an optional desktop timer, sends your Claude Code session numbers to the host over `ssh bosgame` for the weekly report;
-- `.factory/shots.toml` names the same host for the dashboard's screenshots;
-- `FACTORY_REPO` in `dashboard/core/local.py` names the factory repo, which the dashboard treats apart from your apps.
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `FACTORY_CANONICAL_HOST` | `bosgame:8600` | the only host name the dashboard answers to; any other is redirected there |
+| `FACTORY_CHECKOUT` | `$HOME/Documents/git/software-factory` | where the host's clone lives; the units and deploy scripts run from it |
+| `FACTORY_SSH_HOST` | `bosgame` | what `systemd/factory-sessions.service` (the optional desktop timer) sends your Claude Code session numbers to |
+| `FACTORY_REPO` | `jprevc/software-factory` | the factory repo, which the dashboard treats apart from your apps |
+
+Edit the file, then `systemctl --user restart factory-dashboard`. The desktop's `factory-sessions.service` reads its own `~/.config/factory-relay/host.env` for `FACTORY_SSH_HOST` and `FACTORY_CHECKOUT` (default `~/git/software-factory`); create it by hand there.
 
 ## Stage 4: sweeps
 

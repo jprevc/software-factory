@@ -6,4 +6,6 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '%h/git/software-factory/host/factory-report sessions --days 8 | ssh -o BatchMode=yes -o ConnectTimeout=20 bosgame "mkdir -p .local/state/factory-report && cat > .local/state/factory-report/sessions-$$(hostname).json.tmp && mv .local/state/factory-report/sessions-$$(hostname).json.tmp .local/state/factory-report/sessions-$$(hostname).json"'
+# The desktop's own ~/.config/factory-relay/host.env: FACTORY_SSH_HOST and FACTORY_CHECKOUT (docs/setup.md).
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=/bin/sh -c '"$${FACTORY_CHECKOUT:-$$HOME/git/software-factory}/host/factory-report" sessions --days 8 | ssh -o BatchMode=yes -o ConnectTimeout=20 "$${FACTORY_SSH_HOST:-bosgame}" "mkdir -p .local/state/factory-report && cat > .local/state/factory-report/sessions-$$(hostname).json.tmp && mv .local/state/factory-report/sessions-$$(hostname).json.tmp .local/state/factory-report/sessions-$$(hostname).json"'

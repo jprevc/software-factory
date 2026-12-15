@@ -97,10 +97,21 @@ setup pin; commit app boss; pinned=$LAST; commit app boss
 # The script names its repo from the origin URL's last two path parts.
 mkdir -p "$H/o"; git clone -q --bare "$H/origin-app.git" "$H/o/app.git"; git -C "$H/co-app" remote set-url origin "$H/o/app.git"
 # Only the checkout step is under test: stop before anything touches the dashboard.
-sed -n '/^CHECKOUT=/p;/^BRANCH=/p;/^git -C "\$CHECKOUT" fetch/,/^new=/p' "$ROOT/host/deploy-factory-dashboard" >"$H/pin.sh"
+sed -n '/^CHECKOUT=\${CHECKOUT/p;/^BRANCH=/p;/^git -C "\$CHECKOUT" fetch/,/^new=/p' "$ROOT/host/deploy-factory-dashboard" >"$H/pin.sh"
 FACTORY_CHECKOUT=$H/co-app FACTORY_DEPLOY_SHAS="o/plug=zzz o/app=$pinned" bash "$H/pin.sh"
 expect '[[ $(g -C "$H/co-app" rev-parse HEAD) == $pinned ]]' "did not stop at the pinned sha"
 FACTORY_CHECKOUT=$H/co-app bash "$H/pin.sh"
 expect '[[ $(g -C "$H/co-app" rev-parse HEAD) == $LAST ]]' "without the variable it did not fast-forward"
+
+echo "-- deploy-factory-host and host.env"
+setup henv; E=$H/.config/factory-relay/host.env
+hostdeploy() { HOME=$H FACTORY_CHECKOUT=$H/co-app FACTORY_BIN=$H/b FACTORY_UNITS=$H/u "$ROOT/host/deploy-factory-host" "$@"; }
+hostdeploy --dry-run >/dev/null
+expect '[[ ! -e $E ]]' "--dry-run wrote host.env"
+hostdeploy >/dev/null
+expect 'grep -qx "FACTORY_CANONICAL_HOST=bosgame:8600" "$E" && grep -qx "FACTORY_SSH_HOST=bosgame" "$E" && grep -qx "FACTORY_REPO=jprevc/software-factory" "$E" && grep -qx "FACTORY_CHECKOUT=$H/Documents/git/software-factory" "$E"' "host.env lacks the defaults: $(cat "$E" 2>/dev/null)"
+echo "FACTORY_CHECKOUT=$H/co-app" >"$E"; echo "FACTORY_SSH_HOST=mine" >>"$E"
+hostdeploy >/dev/null
+expect '[[ $(cat "$E") == "FACTORY_CHECKOUT=$H/co-app"$'"'"'\n'"'"'"FACTORY_SSH_HOST=mine" ]]' "an existing host.env was changed"
 
 exit $bad

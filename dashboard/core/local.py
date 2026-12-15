@@ -18,7 +18,7 @@ from .github import Client, GitHubError
 from .models import Deploy, Event, HostState, Report, Run, WorkItem
 
 # The dashboard's own deploy only fires when dashboard/ changed, so this repo's PRs end at merged.
-FACTORY_REPO = "jprevc/software-factory"
+FACTORY_REPO = os.environ.get("FACTORY_REPO") or "jprevc/software-factory"  # host.env sets it
 UNITS = ("factory-relay", "factory-autodeploy")
 _BLOCK = re.compile(r"<!--\s*factory-audit:(\S+) (.*?)-->", re.S)
 

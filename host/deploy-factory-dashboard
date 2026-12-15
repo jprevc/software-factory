@@ -13,7 +13,13 @@
 # restart, and health-check for 90 s. On failure, roll back (sha, venv, database) and exit non-zero.
 set -euo pipefail
 
-CHECKOUT=${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}
+# This host's names and paths (deploy-factory-host creates the file).
+HOST_ENV=${FACTORY_HOST_ENV:-$HOME/.config/factory-relay/host.env}
+CHECKOUT=${FACTORY_CHECKOUT:-}   # a variable set by the caller wins over the file
+# shellcheck source=/dev/null
+if [[ -r $HOST_ENV ]]; then set -a; . "$HOST_ENV"; set +a; fi
+
+CHECKOUT=${CHECKOUT:-${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}}
 BRANCH=${FACTORY_BRANCH:-main}
 UV=$HOME/.local/bin/uv
 DB=${FACTORY_DASHBOARD_DB:-$HOME/.local/state/factory-dashboard/db.sqlite3}

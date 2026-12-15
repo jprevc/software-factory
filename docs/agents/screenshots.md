@@ -8,7 +8,7 @@ Before/after shots of the `dashboard/` app come from one tool. Run it; write no 
 
 `scripts/compare` and `scripts/publish-shots` are shims: the tool is `factory-shots`, the Python package in `tools/` ([ADR 0017](../adr/0017-shared-tools-run-from-this-repo.md)). Every App repo runs it from this repo's `main` through `uvx`; a repo keeps only the two shims and an adapter. To test a change to `tools/` before it merges, run the shim with `FACTORY_TOOLS=<path to tools/>`.
 
-compare checks out `origin/<default branch>` (or `BASE=<ref>`) into a temporary `git worktree`: that is the before side; this worktree is the after side. It starts each side with the adapter's `serve` command on a free port (probing up from 8600, giving up after 100; the second side is probed once the first is chosen), waits for the `health` path, and fails with the tail of the server's log if a server exits. With `host` set (this repo: `bosgame:8600`, the only host the dashboard answers to) the sides run one at a time on that port, Chromium maps the host to localhost, and compare fails if the port is already taken (a second compare, a dev dashboard). Each side gets a throwaway database; `serve` seeds its own demo data.
+compare checks out `origin/<default branch>` (or `BASE=<ref>`) into a temporary `git worktree`: that is the before side; this worktree is the after side. It starts each side with the adapter's `serve` command on a free port (probing up from 8600, giving up after 100; the second side is probed once the first is chosen), waits for the `health` path, and fails with the tail of the server's log if a server exits. With `host` set (this repo: `factory.test:8600`, set by `scripts/demo-server`, the only host the dashboard answers to) the sides run one at a time on that port, Chromium maps the host to localhost, and compare fails if the port is already taken (a second compare, a dev dashboard). Each side gets a throwaway database; `serve` seeds its own demo data.
 
 It shoots each page in light and dark, at desktop (1280 px) and phone (390 px), into `<out-dir>/before/` and `<out-dir>/after/` as `<page>-<desktop|phone>-<light|dark>.png`, and writes side-by-side sheets (before left, after right) to `<out-dir>/cmp/`. A page one side answers 404 for (a new page) is skipped there. An unknown page name fails and lists the known ones. The servers, the worktree and the databases are removed on exit.
 
@@ -20,7 +20,7 @@ It shoots each page in light and dark, at desktop (1280 px) and phone (390 px), 
 
     serve  = "scripts/demo-server {port} {db}"  # run in each side's checkout; {db} is a throwaway path
     health = "/healthz"
-    host   = "bosgame:8600"                     # optional
+    host   = "factory.test:8600"                     # optional
     [pages]
     now = "/"
 

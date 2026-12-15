@@ -4,8 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/Documents/git/software-factory/dashboard
-ExecStart=%h/.local/bin/uv run --no-sync python manage.py collect --pings %h/.local/state/factory-ping/queue
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec %h/.local/bin/uv run --no-sync python manage.py collect --pings %h/.local/state/factory-ping/queue'
 # Pings that land during the pause are drained together by the next start. Without it a burst
 # starts the service more than 5 times in 10 s, systemd's start limit, and the .path unit fails
 # until someone resets it.
