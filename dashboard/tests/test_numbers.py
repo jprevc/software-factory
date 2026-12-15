@@ -66,7 +66,7 @@ def test_the_repo_filter_uses_short_names() -> None:
     pr("o/a", 1, "merged", 11)
     pr("o/b", 2, "merged", 11)
     window = make_window("7d", TODAY, None)
-    only_a = factory_numbers(window, ["a"])
+    only_a = factory_numbers(window, repos=["a"])
     assert only_a.runs.total == 1
     assert sum(only_a.pr_outcomes.merged) == 1
     assert factory_numbers(window).runs.total == 2
@@ -157,7 +157,7 @@ def test_deploys_are_split_into_deployed_and_the_rest_and_incidents_counted() ->
     window = make_window("7d", TODAY, None)
     out = factory_numbers(window, apps={"o/web": "web"}).deploys
     assert (out.deployed[6], out.failed[6], out.failed[5], out.incidents[6]) == (1, 1, 1, 1)
-    only_web = factory_numbers(window, ["web"], apps={"o/web": "web"}).deploys
+    only_web = factory_numbers(window, repos=["web"], apps={"o/web": "web"}).deploys
     assert (sum(only_web.deployed), sum(only_web.failed), sum(only_web.incidents)) == (1, 1, 1)
 
 

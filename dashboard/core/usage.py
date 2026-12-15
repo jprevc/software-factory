@@ -61,7 +61,7 @@ def _percent(value: Any) -> int | None:
     return round(max(0.0, min(1.0, value)) * 100)
 
 
-def usage_block(usage: dict[str, Any] | None, now: datetime | None = None) -> UsageBlock:
+def usage_block(usage: dict[str, Any] | None, *, now: datetime | None = None) -> UsageBlock:
     now = now or timezone.now()
     taken = _time((usage or {}).get("taken_at"))
     windows = (usage or {}).get("windows")

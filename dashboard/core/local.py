@@ -139,7 +139,7 @@ def _systemctl(args: list[str]) -> str:
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=10).stdout
 
 
-def read_host(config: Path, relay: Path, run: Runner = _systemctl) -> dict[str, HostRow]:
+def read_host(config: Path, relay: Path, *, run: Runner = _systemctl) -> dict[str, HostRow]:
     """The rows to store: unit:<name>, push, paused:<flag> and relay."""
     rows: dict[str, HostRow] = {}
     for unit in UNITS:

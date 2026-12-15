@@ -94,7 +94,7 @@ def _context(key: str) -> dict[str, Any]:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now), usage_hot=HOT)
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT)
     return context
 
 
@@ -252,7 +252,7 @@ def metrics(request: HttpRequest) -> HttpResponse:
     names = numbers.repo_names()
     selected = [r for r in names if r in request.GET.getlist("repo")]
     window = numbers.make_window(request.GET.get("window", ""), timezone.now().date(), numbers.earliest_day())
-    data = numbers.factory_numbers(window, selected, configured_apps())
+    data = numbers.factory_numbers(window, repos=selected, apps=configured_apps())
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     ago = None
     if latest:
@@ -334,7 +334,7 @@ def _same_origin(request: HttpRequest) -> bool:
     return urlsplit(sent).netloc == settings.CANONICAL_HOST and urlsplit(sent).scheme in ("http", "https")
 
 
-def _runs_form(results: dict[str, str] | None = None) -> dict[str, Any]:
+def _runs_form(*, results: dict[str, str] | None = None) -> dict[str, Any]:
     """The Runs form's state: disabled with a reason, or the live reading and, after a save, each repo's result."""
     reason = model_setting.missing_reason()
     if reason:
@@ -361,7 +361,7 @@ def _apply_model(value: str | None) -> dict[str, Any]:
         results = model_setting.save(model_setting.make_client(), value)
     except (OSError, subprocess.SubprocessError, GitHubError) as e:
         results = {"": str(e)}
-    return _runs_form(results)
+    return _runs_form(results=results)
 
 
 def config(request: HttpRequest) -> HttpResponse:

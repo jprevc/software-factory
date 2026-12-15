@@ -21,7 +21,7 @@ LEAD_HIGH = 30 * 86400
 LEAD_TICKS = (300, 900, 3600, 4 * 3600, 86400, 3 * 86400, 7 * 86400, 30 * 86400)
 
 
-def nice_ticks(top: float, target: int = 4) -> list[float]:
+def nice_ticks(top: float, *, target: int = 4) -> list[float]:
     """Axis ticks from 0 up to the first step multiple that covers ``top``, in steps of 1, 2, 5 or 10 times a power of ten.
 
     :param top: the largest value the axis must reach.

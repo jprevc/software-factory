@@ -172,7 +172,7 @@ def _wanted(repo: str, repos: Collection[str]) -> bool:
     return not repos or short_repo(repo) in repos
 
 
-def runs_in(window: Window, repos: Collection[str] = ()) -> list[tuple[Run, int]]:
+def runs_in(window: Window, *, repos: Collection[str] = ()) -> list[tuple[Run, int]]:
     """The Runs counted in ``window`` with their bin: a Run counts on the day it finished, or started if it has not."""
     found = []
     for run in Run.objects.select_related("work_item"):
@@ -182,7 +182,7 @@ def runs_in(window: Window, repos: Collection[str] = ()) -> list[tuple[Run, int]
     return found
 
 
-def factory_numbers(window: Window, repos: Collection[str] = (), apps: dict[str, str] | None = None) -> FactoryNumbers:
+def factory_numbers(window: Window, *, repos: Collection[str] = (), apps: dict[str, str] | None = None) -> FactoryNumbers:
     """Work out the numbers for ``window``, limited to the short repo names in ``repos`` (none: all repos).
 
     A Run counts on the day it finished, or started where it has not finished.
@@ -197,7 +197,7 @@ def factory_numbers(window: Window, repos: Collection[str] = (), apps: dict[str,
     group_of = {kind: name for name, kinds in RUN_KIND_GROUPS for kind in kinds}
     stuck, asked = [0] * count, [0] * count
     cost = {name: [0.0] * count for name, _ in RUN_KIND_GROUPS}
-    for run, i in runs_in(window, repos):
+    for run, i in runs_in(window, repos=repos):
         by_kind[group_of[run.kind]][i] += 1
         stuck[i] += run.is_stuck
         asked[i] += run.asked_you

@@ -34,7 +34,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def urllib_transport(url: str, headers: dict[str, str], method: str = "GET", body: bytes | None = None) -> Response:
+def urllib_transport(url: str, headers: dict[str, str], *, method: str = "GET", body: bytes | None = None) -> Response:
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(urllib.request.Request(url, headers=headers, method=method, data=body), timeout=30) as resp:
@@ -116,7 +116,7 @@ class Client:
             self.cache[url] = (resp_headers["etag"], text)
         return json.loads(text)
 
-    def _write(self, method: str, path: str, body: dict[str, str] | None = None) -> int:
+    def _write(self, method: str, path: str, *, body: dict[str, str] | None = None) -> int:
         """A write: the HTTP status, never an exception."""
         url = API + path
         self.api_calls += 1
@@ -153,9 +153,9 @@ class Client:
     def set_variable(self, repo: str, name: str, value: str) -> None:
         """Update the variable, or create it when the repo has none."""
         base = f"/repos/{repo}/actions/variables"
-        status = self._write("PATCH", f"{base}/{name}", {"name": name, "value": value})
+        status = self._write("PATCH", f"{base}/{name}", body={"name": name, "value": value})
         if status == 404:
-            status = self._write("POST", base, {"name": name, "value": value})
+            status = self._write("POST", base, body={"name": name, "value": value})
         if status not in (200, 201, 204):
             raise GitHubError(f"HTTP {status}")
 

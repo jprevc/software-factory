@@ -119,7 +119,7 @@ def test_read_host(tmp_path: Path) -> None:
     def systemctl(args: list[str]) -> str:
         return "Result=success\nExecMainStatus=0\n" if args[0] == "show" else "active\n"
 
-    got = read_host(tmp_path, tmp_path, systemctl)
+    got = read_host(tmp_path, tmp_path, run=systemctl)
     assert got["unit:factory-relay"] == UnitState("success", "0", "", "active")
     assert got["push"] == PushState("active")
     assert got["paused:autodeploy-paused-web"] == {} and got["relay"] == {"filed_count": 3}
