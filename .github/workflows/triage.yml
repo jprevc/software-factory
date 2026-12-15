@@ -14,6 +14,10 @@ name: factory-triage-issue
 on:
   workflow_call:
     inputs:
+      allowed_actors:
+        description: "Comma-separated logins of the humans the factory obeys (their issues, comments and reviews). Empty means the repo owner."
+        type: string
+        default: ""
       budget-usd:
         description: "Cap on Claude Code's API-price estimate for one run (nothing is charged on a subscription)."
         type: string
@@ -35,10 +39,11 @@ jobs:
   # A `later` issue is parked: comments leave it alone, and adding needs-triage unparks it.
   # Questions implement asked go back to implement (implement.yml): the latest run's claim comment says whose they are.
   route:
-    # Only the owner's own issues and comments: on a public repo anyone can write one, and its text reaches the agent.
-    # Issues filed by the factory's GitHub App (<owner>-factory, loop 3's retro) count as the owner's.
+    # Only the allowed actors' (the owner's unless allowed_actors lists others) own issues and comments: on a public repo anyone can write one, and its text reaches the agent.
+    # Issues filed by the factory's GitHub App (<owner>-factory, loop 3's retro) count as theirs. The list is comma-separated, a space after a comma is fine.
     if: >-
-      (github.event.issue.user.login == github.repository_owner
+      ((contains(format(',{0},', inputs.allowed_actors || github.repository_owner), format(',{0},', github.event.issue.user.login))
+       || contains(format(',{0},', inputs.allowed_actors || github.repository_owner), format(', {0},', github.event.issue.user.login)))
        || github.event.issue.user.login == format('{0}-factory[bot]', github.repository_owner))
       && !github.event.issue.pull_request
       && github.event.issue.state == 'open'
@@ -47,7 +52,8 @@ jobs:
       && (
         (github.event_name == 'issues' && github.event.label.name == 'needs-triage')
         || (github.event_name == 'issue_comment'
-            && github.event.comment.user.login == github.repository_owner
+            && (contains(format(',{0},', inputs.allowed_actors || github.repository_owner), format(',{0},', github.event.comment.user.login))
+               || contains(format(',{0},', inputs.allowed_actors || github.repository_owner), format(', {0},', github.event.comment.user.login)))
             && !startsWith(github.event.comment.body, 'factory:')
             && !contains(github.event.issue.labels.*.name, 'later')
             && (contains(github.event.issue.labels.*.name, 'needs-info')
@@ -91,6 +97,7 @@ jobs:
     env:
       N: ${{ github.event.issue.number }}
       OWNER: ${{ github.repository_owner }}
+      ACTORS: ${{ inputs.allowed_actors }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -127,6 +134,7 @@ jobs:
         uses: jprevc/software-factory/.github/actions/issue-context@main
         with:
           number: ${{ env.N }}
+          allowed_actors: ${{ inputs.allowed_actors }}
           dir: ${{ runner.temp }}/factory-triage
       - name: Context for the agent
         env:
@@ -135,14 +143,17 @@ jobs:
           dir=$RUNNER_TEMP/factory-triage
           mkdir -p "$dir/history"
           echo "FACTORY_TRIAGE=$dir" >> "$GITHUB_ENV"
-          gh issue list --state all --limit 300 --author "$OWNER" --json number,title,body,state,createdAt,closedAt \
-            | jq -c --argjson n "$N" '.[] | select(.number != $n)' \
+          # The allowed actors' logins (the owner's when the list is empty), trimmed and lowercased.
+          actors=$(jq -cn --arg a "$ACTORS" --arg o "$OWNER" '[$a | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != "")] | if length > 0 then . else [$o] end')
+          for login in $(jq -r '.[]' <<<"$actors"); do
+            gh issue list --state all --limit 300 --author "$login" --json number,title,body,state,createdAt,closedAt
+          done | jq -c --argjson n "$N" '.[] | select(.number != $n)' \
             | while IFS= read -r i; do
                 jq -r '"# #\(.number) \(.title)\n\(.state), opened \(.createdAt[:10])\(if .closedAt then ", closed \(.closedAt[:10])" else "" end)\n\n\(.body)"' \
                   <<<"$i" > "$dir/history/issue-$(jq -r .number <<<"$i").md"
               done
           gh pr list --state all --limit 200 --json number,title,body,state,createdAt,mergedAt,closedAt,headRefName,author \
-            | jq -c --arg owner "$OWNER" '.[] | select(.author.login == $owner or .author.is_bot)' \
+            | jq -c --argjson actors "$actors" '.[] | select(([.author.login | ascii_downcase] | inside($actors | map(ascii_downcase))) or .author.is_bot)' \
             | while IFS= read -r p; do
                 jq -r '"# PR #\(.number) \(.title)\n\(.state), branch \(.headRefName), opened \(.createdAt[:10])\(if .mergedAt then ", merged \(.mergedAt[:10])" elif .closedAt then ", closed \(.closedAt[:10])" else "" end)\n\n\(.body)"' \
                   <<<"$p" > "$dir/history/pr-$(jq -r .number <<<"$p").md"

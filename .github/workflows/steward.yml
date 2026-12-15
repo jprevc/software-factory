@@ -1,4 +1,4 @@
-# The PR steward: it keeps the factory's PRs (branches agent/*) and the owner's own PRs from this repo's
+# The PR steward: it keeps the factory's PRs (branches agent/*) and the allowed actors' own PRs from this repo's
 # branches until the owner merges or closes them (ADR 0015).
 # It wakes on the owner's review or comment, a red CI run, or a conflict with the default branch,
 # and pushes a fix or replies. It never merges.
@@ -10,6 +10,10 @@ name: factory-steward
 on:
   workflow_call:
     inputs:
+      allowed_actors:
+        description: "Comma-separated logins of the humans the factory obeys (their reviews, comments and PRs). Empty means the repo owner."
+        type: string
+        default: ""
       budget-usd:
         description: "Cap on Claude Code's API-price estimate for one round (nothing is charged on a subscription)."
         type: string
@@ -58,11 +62,15 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
+          ACTORS: ${{ inputs.allowed_actors }}
           MAX_AUTO: ${{ inputs.max-auto-rounds }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           ev=$GITHUB_EVENT_PATH
+          # The allowed actors' logins (the owner's when the list is empty), trimmed and lowercased.
+          actors=$(jq -cn --arg a "$ACTORS" --arg o "$OWNER" '[$a | split(",")[] | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")] | if length > 0 then . else [$o | ascii_downcase] end')
+          is_actor() { jq -e --arg l "$1" 'index($l | ascii_downcase)' <<<"$actors" >/dev/null; }
           work='[]'
           finish() { echo "work=$work" >> "$GITHUB_OUTPUT"; echo "work: $work"; exit 0; }
           skip() { echo "skip: $*"; finish; }
@@ -70,11 +78,11 @@ jobs:
           # The PRs the steward keeps: open, from a branch of this repo (never a fork's), and either the
           # factory's (agent/*) or the owner's own. Not a bot's: Dependabot stops updating a PR someone else pushed to.
           # shellcheck disable=SC2016 # $o is a jq variable, not a shell one
-          kept='select((.isCrossRepository | not) and ((.headRefName | startswith("agent/")) or .author.login == $o))'
+          kept='select((.isCrossRepository | not) and ((.headRefName | startswith("agent/")) or ([.author.login | ascii_downcase] | inside($o))))'
           # One open PR the steward keeps: prints its branch, head sha and whether it is a draft.
           kept_pr() {
             gh pr view "$1" --json state,headRefName,headRefOid,isCrossRepository,author,isDraft \
-              | jq -r --arg o "$OWNER" "select(.state == \"OPEN\") | $kept | \"\\(.headRefName) \\(.headRefOid) \\(.isDraft)\""
+              | jq -r --argjson o "$actors" "select(.state == \"OPEN\") | $kept | \"\\(.headRefName) \\(.headRefOid) \\(.isDraft)\""
           }
 
           # CI and conflicts are automatic: they stop after MAX_AUTO rounds with no word from the owner.
@@ -84,9 +92,9 @@ jobs:
             if jq -e '.labels | any(.name == "ready-for-human")' <<<"$info" >/dev/null; then
               echo "#$pr is with the human"; return 1
             fi
-            rounds=$(jq --arg o "$OWNER" '
-              ([.comments[] | select(.author.login == $o) | .createdAt]
-               + [.reviews[] | select(.author.login == $o) | .submittedAt] | max // "") as $last
+            rounds=$(jq --argjson o "$actors" '
+              ([.comments[] | select([.author.login | ascii_downcase] | inside($o)) | .createdAt]
+               + [.reviews[] | select([.author.login | ascii_downcase] | inside($o)) | .submittedAt] | max // "") as $last
               | [.comments[] | select((.body | contains("<!-- factory-steward -->")) and .createdAt > $last)] | length' <<<"$info")
             if (( rounds >= MAX_AUTO )); then
               gh pr edit "$pr" --add-label ready-for-human
@@ -103,7 +111,7 @@ jobs:
           case $GITHUB_EVENT_NAME in
             pull_request_review)
               pr=$(jq .pull_request.number "$ev"); id=$(jq .review.id "$ev")
-              [[ $(jq -r .review.user.login "$ev") == "$OWNER" ]] || skip "review not by the owner"
+              is_actor "$(jq -r .review.user.login "$ev")" || skip "review not by the owner"
               read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
               text=$(jq -r '.review.body // ""' "$ev"; gh api "repos/$GH_REPO/pulls/$pr/reviews/$id/comments" --jq '.[].body')
               for_steward "$text" || skip "nothing in the review for the steward"
@@ -121,7 +129,7 @@ jobs:
                 add "$pr" conflict "$branch"
                 finish
               fi
-              [[ $(jq -r .comment.user.login "$ev") == "$OWNER" ]] || skip "comment not by the owner"
+              is_actor "$(jq -r .comment.user.login "$ev")" || skip "comment not by the owner"
               pr=$(jq .issue.number "$ev")
               read -r branch sha draft < <(kept_pr "$pr") || skip "#$pr is not an open PR the steward keeps"
               for_steward "$(jq -r .comment.body "$ev")" || skip "nothing in the comment for the steward"
@@ -143,7 +151,7 @@ jobs:
               # GitHub works out mergeability lazily after a push: ask until it stops saying UNKNOWN.
               for _ in 1 2 3 4 5 6; do
                 prs=$(gh pr list --state open --json number,headRefName,isCrossRepository,author,isDraft,mergeable \
-                  | jq -c --arg o "$OWNER" "[.[] | $kept | select(.isDraft | not)]")
+                  | jq -c --argjson o "$actors" "[.[] | $kept | select(.isDraft | not)]")
                 jq -e 'any(.mergeable == "UNKNOWN")' <<<"$prs" >/dev/null || break
                 sleep 10
               done
@@ -238,6 +246,7 @@ jobs:
         uses: jprevc/software-factory/.github/actions/steward-feed@main
         with:
           pr: ${{ matrix.pr }}
+          allowed_actors: ${{ inputs.allowed_actors }}
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -252,7 +261,7 @@ jobs:
           allowed_bots: ${{ format('claude,{0}-factory', github.repository_owner) }}
           # The action denies running the checkout's code (uv, docker, npm, the tests) on a PR whose author
           # it can't confirm has write access, and the Claude app is such an author. The gate only lets
-          # through branches of this repo, never a fork's, that are agent/* or the owner's own PR, so the
+          # through branches of this repo, never a fork's, that are agent/* or the allowed actors' own PR, so the
           # code is the factory's or the owner's.
           restrict_untrusted_prs: "false"
           prompt: /software-factory:factory-steward ${{ matrix.pr }} ${{ matrix.trigger }} ${{ steps.feed.outputs.dir }}
