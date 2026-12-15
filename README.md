@@ -42,7 +42,7 @@ Each of these is recorded with its reasons as an [architecture decision record](
 
 ## The dashboard
 
-A small Django app (server-rendered, htmx, hand-written CSS and SVG charts, no JavaScript build step) shows what needs you across every repo, what the agents are doing, and how the host is. It updates within seconds from GitHub webhooks.
+A Django app (server-rendered, htmx, hand-written CSS and SVG charts, no JavaScript build step) shows what needs you across every repo, what the agents are doing, and how the host is. It updates within seconds from GitHub webhooks.
 
 ### Activity
 
