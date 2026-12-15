@@ -144,57 +144,16 @@ Each run posts its log link as a comment on the issue or PR. To debug the implem
 
 Loops 2–5 file incidents, retros, weekly reports and security findings. These must not appear on public repos, so they go on a private repo of yours: the **board**.
 
-1. Create a private repo, for example `<you>/factory-board`, with a README so it has a default branch.
-2. Create its labels: `incident`, `retro`, `report` and `security`.
-3. Give it the secrets: `bin/factory-token <you>/factory-board`.
-4. Add the board's caller as `.github/workflows/factory.yml`. It runs `board.yml` from your fork on each labelled issue and on your comments on incidents, and the security sweep every day:
+Run, in a terminal where `gh` is logged in and `bin/factory-token --store` has saved your secrets (stage 1, step 4):
 
-   ```yaml
-   name: factory
+```sh
+bin/factory-board init                 # <you>/factory-board, calling your fork's board.yml and security-sweep.yml from main
+bin/factory-board init me/my-board --factory me/software-factory   # or name them
+```
 
-   on:
-     issues:
-       types: [labeled]
-     issue_comment:
-       types: [created]
-     schedule:
-       - cron: "0 4 * * *"
-     workflow_dispatch:
-       inputs:
-         repo:
-           description: "Security-sweep only this app repo (owner/name). Empty: today's repo in the rotation."
-           type: string
-           default: ""
+It creates the private repo (with a README), the labels `incident`, `retro`, `report` and `security`, and the caller `.github/workflows/factory.yml`, which runs `board.yml` from your fork on each labelled issue and on your comments on incidents, and the security sweep every day. It sets the secrets with `factory-token`. It prints one line per step: created, repaired or already fine. Run it again any time to repair the board: it refuses a public repo, leaves existing labels alone, and rewrites the caller only when it differs from the template in [`bin/factory-board`](../bin/factory-board).
 
-   jobs:
-     board:
-       if: >-
-         (github.event_name == 'issues' && contains(fromJSON('["incident", "report", "retro"]'), github.event.label.name))
-         || (github.event_name == 'issue_comment' && contains(github.event.issue.labels.*.name, 'incident')
-             && github.event.comment.user.login == github.repository_owner)
-       uses: <you>/software-factory/.github/workflows/board.yml@main
-       secrets:
-         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-         FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
-         FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
-       permissions:
-         contents: read
-         issues: write
-
-     security-sweep:
-       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-       uses: <you>/software-factory/.github/workflows/security-sweep.yml@main
-       with:
-         repo: ${{ inputs.repo || '' }}
-       secrets:
-         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-         FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
-         FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
-       permissions:
-         contents: read
-   ```
-
-5. If one of your apps spans more than one repo (such as an app and its plugin), list them in an `apps.json` at the board's root, so a fix can land in whichever repo the bug is in. See [loop 2](how-it-works.md#loop-2-production--incident--pr-and-merge--deploy).
+Optionally, if one of your apps spans more than one repo (such as an app and its plugin), list them in an `apps.json` at the board's root, so a fix can land in whichever repo the bug is in. See [loop 2](how-it-works.md#loop-2-production--incident--pr-and-merge--deploy).
 
 To try it, open an issue on the board describing a bug in one of your app repos, and label it `app:<repo name>` and then `incident`. Triage runs against that repo, and if it reproduces the bug, a fix PR opens there.
 

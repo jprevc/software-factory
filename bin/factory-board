@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Create the factory's private board repo, or repair it. Safe to run again.
+
+  factory-board init [REPO] [--factory OWNER/software-factory] [--ref main]
+
+REPO is owner/name, or a bare name for one of yours; it defaults to <you>/factory-board.
+--factory is the fork whose workflows the board calls: it defaults to this checkout's `origin`.
+--ref is the branch or tag of the fork the board calls (default main).
+
+It makes, where missing or stale:
+  - the private repo, with a README so it has a default branch (a public repo is refused)
+  - the labels incident, retro, report and security
+  - .github/workflows/factory.yml on the default branch: the board's caller
+  - the Actions secrets, with `factory-token REPO`, when CLAUDE_CODE_OAUTH_TOKEN is missing there
+    (`factory-token --all` renews them on every repo)
+Each step prints one line: created, repaired or already fine. It never makes apps.json: add one
+only if an app spans more than one repo (docs/how-it-works.md, loop 2).
+Needs gh, logged in with admin on the repo.
+"""
+import argparse
+import base64
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+LABELS = ("incident", "retro", "report", "security")
+WORKFLOW = ".github/workflows/factory.yml"
+SECRET = "CLAUDE_CODE_OAUTH_TOKEN"
+
+# The one copy of the board's caller. It runs board.yml on each labelled issue and on the owner's
+# comments on incidents, and the security sweep every day.
+CALLER = """\
+name: factory
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Security-sweep only this app repo (owner/name). Empty: today's repo in the rotation."
+        type: string
+        default: ""
+
+jobs:
+  board:
+    if: >-
+      (github.event_name == 'issues' && contains(fromJSON('["incident", "report", "retro"]'), github.event.label.name))
+      || (github.event_name == 'issue_comment' && contains(github.event.issue.labels.*.name, 'incident')
+          && github.event.comment.user.login == github.repository_owner)
+    uses: @FACTORY@/.github/workflows/board.yml@@REF@
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
+      FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
+    permissions:
+      contents: read
+      issues: write
+
+  security-sweep:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: @FACTORY@/.github/workflows/security-sweep.yml@@REF@
+    with:
+      repo: ${{ inputs.repo || '' }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
+      FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
+    permissions:
+      contents: read
+"""
+
+
+class BoardError(Exception):
+    pass
+
+
+def render(factory, ref="main"):
+    return CALLER.replace("@FACTORY@", factory).replace("@REF@", ref)
+
+
+def parse_remote(url):
+    """owner/name of a GitHub remote URL (https or ssh), or None."""
+    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url.strip())
+    return f"{m[1]}/{m[2]}" if m else None
+
+
+def decide(repo, labels, workflow, wanted, has_secret):
+    """What init must do. repo: None (missing) or {"private": bool}; labels: names that exist;
+    workflow: the caller now on the board, or None; returns [(step, "created" | "repaired" | "fine")]."""
+    if repo is not None and not repo["private"]:
+        raise BoardError("the repo is public, and the board holds incidents and security findings: "
+                         "make it private (or pick another name); nothing was changed")
+    steps = [("repo", "fine" if repo else "created")]
+    for label in LABELS:
+        steps.append((f"label {label}", "fine" if label in labels else ("created" if repo is None else "repaired")))
+    if workflow is None:
+        steps.append((WORKFLOW, "created"))
+    else:
+        steps.append((WORKFLOW, "fine" if workflow == wanted else "repaired"))
+    steps.append(("secrets", "fine" if has_secret else ("created" if repo is None else "repaired")))
+    return steps
+
+
+def gh(*args, stdin=None):
+    return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
+
+
+def gh_ok(*args, stdin=None):
+    r = gh(*args, stdin=stdin)
+    if r.returncode:
+        raise BoardError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def full(repo):
+    return repo if "/" in repo else f"{gh_ok('api', 'user', '-q', '.login').strip()}/{repo}"
+
+
+def origin_repo():
+    r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "remote", "get-url", "origin"],
+                       capture_output=True, text=True)
+    found = parse_remote(r.stdout) if r.returncode == 0 else None
+    if not found:
+        raise BoardError("can't tell the factory repo from this checkout's origin: pass --factory OWNER/software-factory")
+    return found
+
+
+def read_state(repo):
+    r = gh("api", f"repos/{repo}")
+    if r.returncode:
+        if "Not Found" in r.stderr or "404" in r.stderr:
+            return None, set(), None, False
+        raise BoardError(f"gh api repos/{repo} failed: {r.stderr.strip()}")
+    info = {"private": json.loads(r.stdout)["private"]}
+    labels = set(gh_ok("api", f"repos/{repo}/labels", "--paginate", "-q", ".[].name").split())
+    w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
+    workflow = base64.b64decode(json.loads(w.stdout)["content"]).decode() if w.returncode == 0 else None
+    secrets = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name").stdout.split()
+    return info, labels, workflow, SECRET in secrets
+
+
+def put_workflow(repo, content):
+    args = ["api", "-X", "PUT", f"repos/{repo}/contents/{WORKFLOW}", "-f", "message=Set the factory's caller workflow",
+            "-f", f"content={base64.b64encode(content.encode()).decode()}"]
+    w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
+    if w.returncode == 0:
+        args += ["-f", f"sha={json.loads(w.stdout)['sha']}"]
+    gh_ok(*args)
+
+
+def init(repo, factory, ref):
+    wanted = render(factory, ref)
+    info, labels, workflow, has_secret = read_state(repo)
+    steps = decide(info, labels, workflow, wanted, has_secret)
+    for step, what in steps:
+        if what == "fine":
+            print(f"{step}: already fine")
+            continue
+        if step == "repo":
+            gh_ok("repo", "create", repo, "--private", "--add-readme")
+        elif step.startswith("label "):
+            gh_ok("label", "create", step[6:], "-R", repo)
+        elif step == WORKFLOW:
+            put_workflow(repo, wanted)
+        else:
+            token = Path(__file__).resolve().parent / "factory-token"
+            if subprocess.run([str(token), repo]).returncode:
+                raise BoardError("factory-token failed: the lines above name the secret that did not set; "
+                                 "fix that and run again")
+        print(f"{step}: {what}")
+    if all(what == "fine" for _, what in steps):
+        print(f"{repo} is healthy: nothing changed")
+    print("Optional: add an apps.json at the board's root if an app spans more than one repo "
+          "(docs/how-it-works.md, loop 2).")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="factory-board", description="Create or repair the factory's private board.")
+    p.add_argument("command", choices=["init"])
+    p.add_argument("repo", nargs="?")
+    p.add_argument("--factory", help="your fork of software-factory (default: this checkout's origin)")
+    p.add_argument("--ref", default="main")
+    a = p.parse_args(argv)
+    try:
+        repo = full(a.repo or "factory-board")
+        init(repo, a.factory or origin_repo(), a.ref)
+    except BoardError as e:
+        sys.exit(f"factory-board: {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
