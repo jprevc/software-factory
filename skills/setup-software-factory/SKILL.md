@@ -66,4 +66,6 @@ End with this checklist. Mark each item ✅ if exploration showed it is done, or
 - ✅/— **Conventions.** Which went into the PR and the URL of the adoption issue, or "none apply".
 - ⬜ **First run.** The user labels a small issue they opened themselves `ready-for-agent`. The run's link appears as a comment on the issue.
 
+Once the PR is merged, if `command -v factory-doctor` finds the command (the factory repo's `bin/factory-doctor`), run `factory-doctor <owner>/<repo>` and give the user any FAIL lines as the fixes still to do.
+
 The skill is done when the PR is open, every label exists, and the checklist is printed.
