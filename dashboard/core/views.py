@@ -98,10 +98,6 @@ def _context(key: str) -> dict[str, Any]:
     return context
 
 
-def _tab(request: HttpRequest, key: str, template: str = "core/empty.html") -> HttpResponse:
-    return render(request, template, _context(key) | {"worktrees": _worktrees(request)})
-
-
 def now(request: HttpRequest) -> HttpResponse:
     return render(request, "core/now.html", _context("now") | {"worktrees": _worktrees(request), "stamp": current_stamp()})
 

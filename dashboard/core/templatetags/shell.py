@@ -85,8 +85,3 @@ def age(since: datetime | None) -> str:
 def ref(item: "WorkItem") -> str:
     """repo#n with the owner left off."""
     return f"{item.repo.rsplit('/', 1)[-1]}#{item.number}"
-
-
-@register.filter
-def kind_label(kind: str) -> str:
-    return KIND_LABELS[kind]

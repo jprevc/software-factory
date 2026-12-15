@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -112,24 +112,47 @@ def deployed_at(item: WorkItem, apps: dict[str, str]) -> datetime | None:
 Runner = Callable[[list[str]], str]
 
 
+@dataclass
+class UnitState:
+    """One factory unit. A unit that couldn't be read has only a ``result``; the other fields stay None and aren't stored."""
+
+    result: str
+    exit: str | None = None
+    last: str | None = None
+    timer: str | None = None
+
+
+@dataclass
+class PushState:
+    active: str
+
+
+HostRow = UnitState | PushState | dict[str, Any]
+
+
+def _stored(row: HostRow) -> dict[str, Any]:
+    """The JSON a row is stored as: a dataclass without its unset fields, plain JSON as it is."""
+    return {k: v for k, v in asdict(row).items() if v is not None} if isinstance(row, UnitState | PushState) else row
+
+
 def _systemctl(args: list[str]) -> str:
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=10).stdout
 
 
-def read_host(config: Path, relay: Path, run: Runner = _systemctl) -> dict[str, Any]:
+def read_host(config: Path, relay: Path, run: Runner = _systemctl) -> dict[str, HostRow]:
     """The rows to store: unit:<name>, push, paused:<flag> and relay."""
-    rows: dict[str, Any] = {}
+    rows: dict[str, HostRow] = {}
     for unit in UNITS:
         try:
             props = dict(ln.split("=", 1) for ln in run(["show", f"{unit}.service", "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"]).splitlines() if "=" in ln)
-            rows[f"unit:{unit}"] = {"result": props.get("Result", ""), "exit": props.get("ExecMainStatus", ""),
-                                    "last": props.get("ExecMainExitTimestamp", ""), "timer": run(["is-active", f"{unit}.timer"]).strip()}
+            rows[f"unit:{unit}"] = UnitState(props.get("Result", ""), props.get("ExecMainStatus", ""),
+                                             props.get("ExecMainExitTimestamp", ""), run(["is-active", f"{unit}.timer"]).strip())
         except (OSError, subprocess.SubprocessError) as e:
-            rows[f"unit:{unit}"] = {"result": f"unknown ({type(e).__name__})"}
+            rows[f"unit:{unit}"] = UnitState(f"unknown ({type(e).__name__})")
     try:  # a long-running service, not a timer's oneshot: is-active says whether the receiver is up
-        rows["push"] = {"active": run(["is-active", "factory-ping.service"]).strip() or "unknown"}
+        rows["push"] = PushState(run(["is-active", "factory-ping.service"]).strip() or "unknown")
     except (OSError, subprocess.SubprocessError) as e:
-        rows["push"] = {"active": f"unknown ({type(e).__name__})"}
+        rows["push"] = PushState(f"unknown ({type(e).__name__})")
     for flag in sorted(config.glob("autodeploy-paused*")):
         rows[f"paused:{flag.name}"] = {}
     relay_state = _json(relay / "relay.json")
@@ -138,7 +161,7 @@ def read_host(config: Path, relay: Path, run: Runner = _systemctl) -> dict[str, 
     return rows
 
 
-def store_host(rows: dict[str, Any], now: datetime) -> int:
+def store_host(rows: dict[str, HostRow], now: datetime) -> int:
     """Overwrite the rows; append an Event for each change of a unit's result, a pause or an unpause. Returns the events."""
     events: list[tuple[str, str]] = []
     with transaction.atomic():
@@ -149,9 +172,10 @@ def store_host(rows: dict[str, Any], now: datetime) -> int:
                 events.append((key, f"paused {key[7:]}"))
             elif key.startswith("unit:"):
                 before = prev.value.get("result") if prev else None
-                if prev is not None and before != value.get("result"):
-                    events.append((key, f"{key[5:]}: {before} → {value.get('result')}"))
-            HostState.objects.update_or_create(key=key, defaults={"value": value, "updated_at": now})
+                after = value.result if isinstance(value, UnitState) else None
+                if prev is not None and before != after:
+                    events.append((key, f"{key[5:]}: {before} → {after}"))
+            HostState.objects.update_or_create(key=key, defaults={"value": _stored(value), "updated_at": now})
         for key in old.keys() - rows.keys():
             old[key].delete()
             if key.startswith("paused:"):
