@@ -58,11 +58,15 @@ Runs per day and their outcomes, agent PR outcomes, lead time from issue to depl
 
 ### On a phone
 
-<img align="right" width="220" alt="The Now tab on a phone: a list of what needs the owner, each with a button that opens it on GitHub" src="docs/images/now-phone-dark.png">
+Now becomes a list of what needs you, each with one tap through to GitHub to review or merge. Activity and Metrics fold into a single column.
 
-On a phone, Now becomes a list of what needs you, each with one tap through to GitHub to review or merge.
-
-<br clear="right">
+<p align="center">
+  <img width="260" alt="Now on a phone: a list of what needs the owner, each with a button that opens it on GitHub" src="docs/images/now-phone-dark.png">
+  &nbsp;
+  <img width="260" alt="Activity on a phone: each work item's timeline in one column" src="docs/images/activity-phone-dark.png">
+  &nbsp;
+  <img width="260" alt="Metrics on a phone: the charts stacked in one column" src="docs/images/metrics-phone-dark.png">
+</p>
 
 ### Try it
 
@@ -76,62 +80,9 @@ curl -H 'Host: bosgame:8600' localhost:8600/healthz   # the dashboard answers on
 
 ## Use it for your own repos
 
-You can adopt the factory one loop at a time. **Loop 1 needs only GitHub and a Claude subscription.** Loops 2–4 and the dashboard also need an always-on Linux machine.
+You can adopt the factory one loop at a time. **Loop 1 needs only GitHub and a Claude subscription:** fork this repo, install the plugin, and run one setup command in each repo you want the factory on. Loops 2–5 and the dashboard add a private board repo and an always-on Linux machine.
 
-### Loop 1: issues become PRs
-
-You need:
-
-- a Claude Pro or Max subscription and [Claude Code](https://docs.claude.com/en/docs/claude-code);
-- the [`gh` CLI](https://cli.github.com), logged in;
-- app repos on GitHub, each with a check command its CI runs.
-
-Steps:
-
-1. **Fork this repo.** The workflows refer to each other as `jprevc/software-factory/...@main`, so point them at your fork:
-
-   ```sh
-   git grep -l 'jprevc/software-factory' -- .github skills scripts \
-     | xargs sed -i 's#jprevc/software-factory#<you>/software-factory#g'
-   ```
-
-   Running from your fork, rather than calling this repo's `main`, also means upstream changes reach your repos only when you merge them.
-
-2. **Install the Claude GitHub App** ([github.com/apps/claude](https://github.com/apps/claude)) on your app repos, or on all of them.
-
-3. **Optional: create your own GitHub App** for the factory with Contents, Issues and Pull requests set to read and write, and Actions set to read. With its ID and key as `FACTORY_APP_ID` and `FACTORY_APP_KEY`, agents push as `<app>[bot]`, and the factory keeps its PRs up to date with the default branch. Without it, the agents push with the Claude app.
-
-4. **Install the plugins** in Claude Code:
-
-   ```sh
-   claude plugin marketplace add <you>/software-factory
-   claude plugin install software-factory@software-factory
-   ```
-
-   You also need [mattpocock-skills](https://github.com/mattpocock/skills) from the official marketplace (`claude plugin install mattpocock-skills@claude-plugins-official`).
-
-5. **In each app repo**, open Claude Code and run `/setup-matt-pocock-skills`, then:
-
-   ```
-   /software-factory:setup-software-factory
-   ```
-
-   It reads the repo's CI and checks, drafts the caller workflow, a setup script if the checks need services, and the labels, then asks you to confirm. It opens a PR and lists what's left, mainly the `CLAUDE_CODE_OAUTH_TOKEN` secret from `claude setup-token`. [`bin/factory-token`](bin/factory-token) keeps that token in your keyring and sets it on each repo for you.
-
-6. **Merge the setup PR, then file an issue and label it `needs-triage`.** The triage comment and, if it's ready, the PR arrive within minutes. Review the PR on GitHub as you would a colleague's. To have the steward act on your review, just comment.
-
-Never set `ANTHROPIC_API_KEY` in Actions or locally: runs would then bill the API instead of your subscription. See [Billing](docs/how-it-works.md#billing).
-
-### Loops 2–5 and the dashboard
-
-These need more of your own infrastructure:
-
-- **A private board repo** for incidents, retros, reports and security findings. It calls [`.github/workflows/board.yml`](.github/workflows/board.yml) from its own workflow, and needs the factory app's secrets.
-- **An always-on host** running systemd user units: the relay (GlitchTip → board, and `factory:` notes → retros), autodeploy, the weekly report, the dashboard and the webhook receiver. Copy [`host/apps.example.json`](host/apps.example.json) to `~/.config/factory-relay/apps.json` and describe your apps there. [`host/README.md`](host/README.md) and [`dashboard/README.md`](dashboard/README.md) have the install steps.
-- **The factory's GitHub App** (step 3 above) for loop 5: the sweeps find your repos through its installations.
-- **Optional services:** [GlitchTip](https://glitchtip.com) for errors and [ntfy](https://ntfy.sh) for alerts.
-
-Some names still come from the original setup and need changing for yours: the host name `bosgame` (the dashboard's allowed host, in `dashboard/factory_dashboard/settings.py`, and the host scripts), and `FACTORY_REPO` in `dashboard/core/local.py`.
+The [setup guide](docs/setup.md) walks through each stage, from creating the GitHub App to your first agent PR, with a troubleshooting table.
 
 ## Repository layout
 
@@ -149,6 +100,7 @@ Some names still come from the original setup and need changing for yours: the h
 
 ## Documentation
 
+- [Setup guide](docs/setup.md): fork, connect a repo, and add the board, the host and the sweeps when you want them.
 - [How it works](docs/how-it-works.md): each loop in detail, with its labels, limits and failure handling.
 - [Glossary](GLOSSARY.md): the factory's terms (Owner, Router, Caller, Board, Steward, Pitch, …).
 - [Architecture decisions](docs/adr/): why it's built this way, and what was rejected.
