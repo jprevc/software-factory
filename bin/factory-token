@@ -3,6 +3,10 @@
 
   factory-token --store [NAME]  save a secret (asks for it, or reads stdin); NAME defaults to
                                 CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`
+  factory-token --create-app [--force]
+                                create the factory's GitHub App through GitHub's manifest flow (one click
+                                in your browser) and save FACTORY_APP_ID and FACTORY_APP_KEY; --force
+                                replaces ones already saved
   factory-token REPO...         set every saved secret as REPO's secret (owner/name, or name for yours)
   factory-token --all           set them on every repo of yours that runs the factory or has the token
   factory-token --status        say which secrets are saved and which repos have them
@@ -13,15 +17,17 @@ Secrets:
   FACTORY_APP_KEY          that app's private key (.pem): its pushes start CI, the workflow token's don't
 
 A secret goes from the keyring to `gh secret set` on stdin: it is never printed or
-written to a file. Run --store in a terminal of your own; the other commands can run anywhere.
+written to a file. Run --store and --create-app in a terminal of your own; the other commands can run anywhere.
 Needs gh (logged in, with admin on the repos) and libsecret's Python bindings (python3-gi).
 """
 import getpass
 import json
 import subprocess
 import sys
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 
+import factory_app
 import gi
 
 gi.require_version("Secret", "1")
@@ -57,9 +63,39 @@ def store(name=NAME):
     value = value.strip()
     if not value:
         sys.exit(f"factory-token: no {name} given, nothing saved")
-    Secret.password_store_sync(SCHEMA, {"name": name}, Secret.COLLECTION_DEFAULT, f"software-factory {name}",
-                               value + ("\n" if name == "FACTORY_APP_KEY" else ""), None)
+    save(name, value + ("\n" if name == "FACTORY_APP_KEY" else ""))
     print(f"factory-token: {name} saved in the keyring. `factory-token --all` sets it on your factory repos.")
+
+
+def save(name, value):
+    Secret.password_store_sync(SCHEMA, {"name": name}, Secret.COLLECTION_DEFAULT, f"software-factory {name}",
+                               value, None)
+
+
+def create_app(force=False):
+    have = [n for n in NAMES[1:] if saved(n)]
+    if have and not force:
+        sys.exit(f"factory-token: {' and '.join(have)} already saved; --create-app --force replaces them")
+    user = owner()
+    if not user:
+        sys.exit("factory-token: gh isn't logged in (`gh auth login`)")
+
+    def ready(url):
+        print(f"factory-token: opening {url} (open it yourself if no browser appears). Waiting up to 5 minutes.")
+        webbrowser.open(url)
+
+    try:
+        app_id, pem, page = factory_app.convert(factory_app.wait_for_callback(user, on_ready=ready))
+    except factory_app.AppError as e:
+        sys.exit(f"factory-token: {e}")
+    save("FACTORY_APP_ID", app_id)
+    save("FACTORY_APP_KEY", pem if pem.endswith("\n") else pem + "\n")
+    install = page.rstrip("/") + "/installations/new"
+    print("factory-token: FACTORY_APP_ID and FACTORY_APP_KEY saved in the keyring.")
+    print(f"Install the app on All repositories: {install}")
+    print("Then run `factory-token --all` to set the secrets on your factory repos.")
+    if not webbrowser.open(install):
+        print("(no browser opened: use the link above)")
 
 
 def owner():
@@ -124,6 +160,8 @@ def main(args):
         print(__doc__.strip())
     elif args and args[0] == "--store" and len(args) <= 2:
         store(*args[1:])
+    elif args in (["--create-app"], ["--create-app", "--force"]):
+        create_app(len(args) == 2)
     elif args == ["--status"]:
         status()
     elif args == ["--all"]:
