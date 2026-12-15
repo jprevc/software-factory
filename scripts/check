@@ -87,7 +87,9 @@ for f in host/systemd/*.service; do
 done
 if command -v systemd-analyze >/dev/null; then
   # The binaries live on bosgame, not here: only "not executable" complaints are expected.
-  out=$(systemd-analyze verify --user host/systemd/*.service host/systemd/*.timer host/systemd/*.path 2>&1 | grep -v 'is not executable' || true)
+  # verify also loads the machine's own user units; a warning about one of those (/usr/lib/systemd, /etc/systemd) isn't ours.
+  out=$(systemd-analyze verify --user host/systemd/*.service host/systemd/*.timer host/systemd/*.path 2>&1 \
+    | grep -v -e 'is not executable' -e '^/usr/lib/systemd/' -e '^/etc/systemd/' -e '^/lib/systemd/' || true)
   [ -z "$out" ] || { echo "$out"; bad=1; }
 fi
 [ "$bad" = 0 ]
