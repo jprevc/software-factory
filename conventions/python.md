@@ -110,3 +110,13 @@ A test function returns `-> None`; a fixture's parameters and return carry real 
     - **Functions that do real work have a docstring:** private ones too. A function with several steps, a loop, a retry or process handling, and no docstring, is a finding.
 
 **Source:** https://github.com/jprevc/software-factory/pull/188#discussion_r4920565935, https://github.com/jprevc/software-factory/pull/188#discussion_r4920409502
+
+## Tests are pytest, not unittest
+
+**Kind:** standard
+**Rule:** Tests are plain pytest functions with bare `assert`, fixtures and `pytest.mark.parametrize`, not `unittest.TestCase` classes. A Django repo uses pytest-django, not `django.test.TestCase`.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Tests are pytest, not unittest:** a test is a module-level `test_*` function using bare `assert`, `pytest.raises`, fixtures (`tmp_path`, `monkeypatch`, `capsys`, `conftest.py`) and `pytest.mark.parametrize`. No `unittest.TestCase` subclasses, `setUp`/`tearDown`, or `self.assert*` calls; in a Django repo, pytest-django's `client`, `django_user_model` and `pytest.mark.django_db` replace `django.test.TestCase`. `unittest.mock` is fine. A new or touched `TestCase` class is a finding.
+
+**Source:** the owner, 2026-12-15 (some factory repos still used unittest)
