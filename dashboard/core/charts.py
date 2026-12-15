@@ -78,7 +78,13 @@ class Bin:
     short: str
 
 
-def make_bins(first: date, last: date) -> tuple[str, list[Bin]]:
+@dataclass(frozen=True)
+class Bins:
+    grain: str
+    bins: list[Bin]
+
+
+def make_bins(first: date, last: date) -> Bins:
     """Cut the days ``first`` to ``last`` (inclusive) into day bins, or into week bins from Monday past 31 days.
 
     :returns: the grain, ``"day"`` or ``"week"``, and the bins in order.
@@ -92,7 +98,7 @@ def make_bins(first: date, last: date) -> tuple[str, list[Bin]]:
         label = f"wk {cur:%-d %b}" if grain == "week" else f"{cur:%a %-d %b}"
         bins.append(Bin(cur, cur + size, label, f"{cur:%-d %b}"))
         cur += size
-    return grain, bins
+    return Bins(grain, bins)
 
 
 def category_bins(shorts: Sequence[str], labels: Sequence[str]) -> list[Bin]:

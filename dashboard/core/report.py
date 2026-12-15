@@ -272,20 +272,27 @@ def week_url(week: str | None) -> str:
     return "/report" + (f"?week={week}" if week else "")
 
 
-def picker(reports: list[Report], index: int | None) -> tuple[list[Chip], str | None, str | None]:
+@dataclass(frozen=True)
+class Picker:
+    chips: list[Chip]
+    earlier: str | None
+    later: str | None
+
+
+def picker(reports: list[Report], index: int | None) -> Picker:
     """The week chips and the Earlier and Later links (None where there is nowhere to go)."""
     count = len(reports)
     if not count:
-        return [], None, None
+        return Picker([], None, None)
     now = index is None
     at = count - 1 if index is None else index
     start = min(max(at - 2, 0), max(count - 6, 0))
     chips = [Chip(week_label(r.week), week_url(r.week), i == index) for i, r in enumerate(reports) if start <= i < start + 6]
     if now:
-        return chips, week_url(reports[-1].week), None
+        return Picker(chips, week_url(reports[-1].week), None)
     earlier = week_url(reports[at - 1].week) if at > 0 else None
     later = week_url(reports[at + 1].week) if at + 1 < count else week_url(NOW)
-    return chips, earlier, later
+    return Picker(chips, earlier, later)
 
 
 # -- the factory half, derived from stored Runs and Work items

@@ -44,7 +44,7 @@ def test_the_headlines_say_the_counts() -> None:
 def test_every_chart_has_a_label_and_one_column_per_bin() -> None:
     today90 = timezone.now().date()  # 90 days span 13 or 14 Monday weeks, by weekday
     seed()
-    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", len(make_bins(today90 - timedelta(days=89), today90)[1]))):
+    for query, bins in (("", 30), ("?window=7d", 7), ("?window=90d", len(make_bins(today90 - timedelta(days=89), today90).bins))):
         body = get(query)
         found = charts(body)
         assert len(found) == 6

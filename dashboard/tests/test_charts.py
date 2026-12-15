@@ -54,23 +54,25 @@ def test_log_position_spans_the_axis_and_clamps() -> None:
 
 
 def test_bins_are_days_up_to_31_days() -> None:
-    grain, bins = make_bins(date(2026, 11, 11), date(2026, 12, 11))  # 31 days
-    assert grain == "day"
+    binned = make_bins(date(2026, 11, 11), date(2026, 12, 11))  # 31 days
+    bins = binned.bins
+    assert binned.grain == "day"
     assert len(bins) == 31
     assert bins[0].start == date(2026, 11, 11)
     assert all((b.end - b.start).days == 1 for b in bins)
 
 
 def test_bins_switch_to_weeks_from_monday_at_32_days() -> None:
-    grain, bins = make_bins(date(2026, 11, 10), date(2026, 12, 11))  # 32 days; 10 Nov is a Tuesday
-    assert grain == "week"
+    binned = make_bins(date(2026, 11, 10), date(2026, 12, 11))  # 32 days; 10 Nov is a Tuesday
+    bins = binned.bins
+    assert binned.grain == "week"
     assert bins[0].start == date(2026, 11, 9)
     assert all(b.start.weekday() == 0 and (b.end - b.start).days == 7 for b in bins)
     assert bins[-1].start <= date(2026, 12, 11) < bins[-1].end
 
 
 def test_a_chart_has_one_column_per_bin_and_tips_on_all() -> None:
-    _, bins = make_bins(date(2026, 12, 1), date(2026, 12, 7))
+    bins = make_bins(date(2026, 12, 1), date(2026, 12, 7)).bins
     chart = stacked_chart(
         title="T", headline="H", aria="A", grain="day", bins=bins,
         series=[Series("a", "var(--x)", [1, 0, 2, 0, 0, 0, 3])],
@@ -87,7 +89,7 @@ def test_a_known_lead_time_sits_where_the_log_axis_puts_it() -> None:
 
     from core.charts import LEAD_HIGH, LEAD_LOW, ScatterPoint, lead_time_chart
 
-    _, bins = make_bins(date(2026, 12, 1), date(2026, 12, 7))
+    bins = make_bins(date(2026, 12, 1), date(2026, 12, 7)).bins
     at = datetime(2026, 12, 4, 12, tzinfo=UTC)
     chart = lead_time_chart(
         title="T", headline="H", aria="A", first=date(2026, 12, 1), last=date(2026, 12, 7), grain="day", bins=bins,
