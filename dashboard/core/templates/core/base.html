@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Factory · {{ tab.label }}{% if tab.key == "now" %} ({{ waiting }}){% else %} · Now ({{ waiting }}){% endif %}</title>
+  <link rel="icon" type="image/svg+xml" href="{% static 'core/favicon.svg' %}">
   <link rel="stylesheet" href="{% static 'core/tokens.css' %}">
   <link rel="stylesheet" href="{% static 'core/shell.css' %}">
   <script src="{% static 'core/htmx-2.0.4.min.js' %}" defer></script>
