@@ -303,6 +303,72 @@ expect("a.service is still failing" in log.read_text(), "a reminder goes out aft
 (tmp / "notify.sh").unlink()
 log.unlink()
 expect(run("c.service") == 0 and not log.exists(), "no notifier: no alert, exit 0")
+
+# Filing an incident: GitHub and the token are stubbed, ntfy is a script.
+import json as _json
+rl = ff.relay()
+cfgdir = tmp / "cfg"; cfgdir.mkdir()
+(cfgdir / "apps.json").write_text(_json.dumps({"board": "o/board", "apps": [
+    {"name": "x", "repo": "o/x"}, {"name": "factory-host", "repo": "o/software-factory"}]}))
+rl.CONFIG_DIR = cfgdir
+ff.relay = lambda: rl
+tok = tmp / "token.sh"; tok.write_text("#!/bin/sh\necho tkn\n"); tok.chmod(0o755)
+ff.TOKEN_CMD = tok
+filed = []
+class Stub:
+    broken = False
+    def __init__(self, token): expect(token == "tkn", "token comes from the token script")
+    def create(self, repo, title, body, labels):
+        if Stub.broken: raise RuntimeError("GitHub down")
+        filed.append((repo, title, body, labels))
+rl.GitHub = Stub
+def tb(exc, extra=""):
+    return ("Dec 15 13:00:00 h python3[12]: Traceback (most recent call last):\n"
+            f"Dec 15 13:00:00 h python3[12]: {exc}\n{extra}"
+            "Dec 15 13:00:01 h systemd[1]: factory-relay.service: Failed with result 'exit-code'.\n")
+ff.STATE = tmp / "state2"
+(tmp / "notify.sh").write_text(f'#!/bin/sh\necho "$2" >> {log}\n'); (tmp / "notify.sh").chmod(0o755)
+log.unlink(missing_ok=True)
+ff.journal = lambda unit: tb("KeyError: 'glitchtip_project'")
+ff.main("r.service")
+expect(len(filed) == 1 and filed[0][0] == "o/board" and filed[0][3] == ["incident", "app:software-factory"],
+       f"the first failure files an incident with both labels: {filed}")
+expect("r.service" in filed[0][1] and "KeyError" in filed[0][1], "the title names the unit and the error")
+ff.main("r.service")
+expect(len(filed) == 1, "the same fingerprint files once")
+ff.journal = lambda unit: tb("ValueError: boom")
+ff.main("r.service")
+expect(len(filed) == 2, "a new fingerprint in the same unit files again")
+# masking
+ff.journal = lambda unit: tb("OSError: GET http://h/x?token=abc", "mail me@example.com order 123456789\n")
+ff.main("m.service")
+body = filed[-1][2]
+expect("me@example.com" not in body and "123456789" not in body and "token=abc" not in body, f"the body is masked: {body}")
+expect("<email>" in body and "<number>" in body and "?<query>" in body, "the mask markers are there")
+# the daily cap
+for i in range(10):
+    ff.journal = lambda unit, i=i: tb(f"Err{i}Error: x")
+    ff.main(f"cap{i}.service")
+expect(len(filed) == rl.MAX_NEW_PER_DAY, f"the daily cap holds: {len(filed)}")
+# filing fails: ntfy says so, retried next time, exit 0 through the CLI path
+Stub.broken = True
+n = len(filed)
+st = _json.loads((ff.STATE / "incidents.json").read_text()); st["count"] = 0
+(ff.STATE / "incidents.json").write_text(_json.dumps(st))
+log.unlink(missing_ok=True)
+ff.journal = lambda unit: tb("RuntimeError: new")
+ff.main("fail.service")
+expect(len(filed) == n and "filing failed" in log.read_text(), "a failed filing still alerts, saying so")
+Stub.broken = False
+ff.main("fail.service")
+expect(len(filed) == n + 1, "a failed filing is retried by the next failure")
+# no notifier: filing still works
+(tmp / "notify.sh").unlink()
+ff.journal = lambda unit: tb("LookupError: nonotify")
+ff.main("nn.service")
+expect(len(filed) == n + 2, "filing works with no ntfy script")
+# the real script exits 0 with no config at all
+expect(run("z.service") == 0, "exits 0 when filing is impossible")
 sys.exit(bad and 1)
 PY
 
