@@ -142,7 +142,7 @@ class RunData:
 
 
 class Collector:
-    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: dict[tuple[str, int], str], run_pages: int = RUN_PAGES):
+    def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: dict[tuple[str, int], str], *, run_pages: int = RUN_PAGES):
         self.client = client
         self.board = board
         self.repos = repos
@@ -159,7 +159,7 @@ class Collector:
     def _changed(self, updated_at: str | None) -> bool:
         return self.since is None or (ts(updated_at) or self.now) >= self.since - MARGIN
 
-    def _pages(self, path: str, stop_before: datetime | None = None, key: str | None = None) -> list[dict[str, Any]]:
+    def _pages(self, path: str, *, stop_before: datetime | None = None, key: str | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         sep = "&" if "?" in path else "?"
         for page in range(1, MAX_PAGES + 1):
@@ -240,7 +240,7 @@ class Collector:
         for p in self._recent_and_open(f"/repos/{repo}/pulls"):
             self._pull(repo, p)
 
-    def _pull(self, repo: str, p: dict[str, Any], detail: dict[str, Any] | None = None) -> None:
+    def _pull(self, repo: str, p: dict[str, Any], *, detail: dict[str, Any] | None = None) -> None:
         """`detail` is the PR as `/pulls/<n>` returns it; a list entry has no `mergeable_state`, so it is fetched."""
         branch = p["head"]["ref"]
         origin = origin_of(branch, repo, self.board)
@@ -431,7 +431,7 @@ def write(collector: Collector, started: datetime, duration: float) -> Collectio
     return collection
 
 
-def run_collection(client: Client, board: str, repos: list[str], backfill_since: datetime | None = None) -> Collection:
+def run_collection(client: Client, board: str, repos: list[str], *, backfill_since: datetime | None = None) -> Collection:
     """One collection: read the cache and the last success, fetch everything, then write once.
 
     `backfill_since` replaces the last success as the anchor: the same code path, over the whole history from then on.
@@ -443,6 +443,6 @@ def run_collection(client: Client, board: str, repos: list[str], backfill_since:
     last = Collection.objects.filter(ok=True, low_rate_limit=False).order_by("-started_at").first()
     known = {(w.repo, w.number): w.kind for w in WorkItem.objects.all()}
     since = backfill_since or (last.started_at if last else None)
-    collector = Collector(client, board, repos, started, since, known, BACKFILL_RUN_PAGES if backfill_since else RUN_PAGES)
+    collector = Collector(client, board, repos, started, since, known, run_pages=BACKFILL_RUN_PAGES if backfill_since else RUN_PAGES)
     collector.collect()
     return write(collector, started, time.monotonic() - t0)

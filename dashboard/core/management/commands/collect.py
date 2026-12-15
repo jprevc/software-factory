@@ -47,7 +47,7 @@ class Command(BaseCommand):
         if options["pings"]:
             drain(client, cfg["board"], configured_repos(cfg), Path(options["pings"]).expanduser(), self.stdout.write)
             return
-        collection = run_collection(client, cfg["board"], configured_repos(cfg), since)
+        collection = run_collection(client, cfg["board"], configured_repos(cfg), backfill_since=since)
         local = collect_local(client, cfg, Paths.default(path.parent), timezone.now())
         bump_stamp()  # last: Now's open tabs redraw once everything above is in
         note = " (rate limit low: collected only what Now needs)" if collection.low_rate_limit else ""
