@@ -74,7 +74,7 @@ bin/factory-token --store FACTORY_APP_ID                   # the App ID from ste
 bin/factory-token --store FACTORY_APP_KEY < ~/Downloads/<app>.private-key.pem
 ```
 
-Put `bin/` on your `PATH` (or link `factory-token` into `~/.local/bin`): the setup skill in step 6 runs it for you. `factory-token --status` shows what is saved and which repos have it. When the token is renewed, `factory-token --all` sets it on every factory repo again.
+The setup skill in step 6 finds `factory-token` in the plugin and runs it for you. To use it in a terminal as above without the repo's path, put `bin/` on your `PATH`, or use the plugin's copy at `~/.claude/plugins/cache/software-factory/software-factory/<version>/bin/factory-token`. `factory-token --status` shows what is saved and which repos have it. When the token is renewed, `factory-token --all` sets it on every factory repo again.
 
 Your fork runs the factory on itself too (through `.github/workflows/self.yml`) and runs the sweeps, so give it the secrets as well:
 
@@ -94,24 +94,24 @@ claude plugin install software-factory@software-factory
 claude plugin install mattpocock-skills@claude-plugins-official
 ```
 
-The factory's skills wrap [Matt Pocock's skills](https://github.com/mattpocock/skills), and the setup in the next step needs both plugins. The runners on Actions install their own copies.
+The factory's skills wrap [Matt Pocock's skills](https://github.com/mattpocock/skills), and the setup in the next step needs both plugins (it stops and tells you if the second is missing). The runners on Actions install their own copies.
 
 ### 6. Connect each app repo
 
 Open Claude Code in the app repo and run:
 
 ```
-/setup-matt-pocock-skills
 /software-factory:setup-software-factory
 ```
 
-The first sets up the issue tracker (GitHub) and the triage labels with their default names: the factory matches `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix` exactly. The second reads the repo's CI and check command, and drafts:
+It checks that `mattpocock-skills` is installed, then reads the repo's CI and check command, and drafts:
 
+- the issue tracker docs (GitHub Issues) and the triage labels with their default names, when the repo has none: the factory matches `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix` exactly. (`GLOSSARY.md` and `docs/adr/` stay with Matt Pocock's `/setup-matt-pocock-skills`, which you can run any time);
 - `.github/workflows/factory.yml`, the **caller**: one file that forwards the repo's events to the router in your fork. It never needs to change when the factory does;
 - `.github/factory-setup.sh`, if the checks need something on the runner, such as a database (the runner already has uv and Node 22);
 - a check command in the repo's `CLAUDE.md`, which is the one the agents run;
 - for a repo with a web UI, the before/after screenshot setup (see [`agents/screenshots.md`](agents/screenshots.md));
-- the factory's own labels: `agent-working`, `needs-grilling` and `later`.
+- the labels: the five triage labels, and the factory's own `agent-working`, `needs-grilling` and `later`.
 
 It shows you the draft and waits for your confirmation. Then it opens a PR, sets the secrets with `factory-token`, and ends with a checklist of what is left to you. Merge the PR.
 
