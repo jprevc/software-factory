@@ -8,7 +8,10 @@ from django.core.management import call_command
 
 from core.github import Client
 from core.local import (
+    HostRow,
     Paths,
+    PushState,
+    UnitState,
     autodeploy_apps,
     collect_local,
     deployed_at,
@@ -88,8 +91,8 @@ def test_each_run_appends_only_lines_past_the_last_stored_at(tmp_path: Path) -> 
 
 # -- host state
 
-def rows(result: str = "success", paused: Sequence[str] = ()) -> dict[str, dict]:
-    return {"unit:factory-relay": {"result": result}, **{f"paused:{p}": {} for p in paused}, "relay": {"filed_count": 1}}
+def rows(result: str = "success", paused: Sequence[str] = ()) -> dict[str, HostRow]:
+    return {"unit:factory-relay": UnitState(result), **{f"paused:{p}": {} for p in paused}, "relay": {"filed_count": 1}}
 
 
 def test_a_changed_unit_result_appends_one_event_and_no_change_appends_none() -> None:
@@ -117,9 +120,18 @@ def test_read_host(tmp_path: Path) -> None:
         return "Result=success\nExecMainStatus=0\n" if args[0] == "show" else "active\n"
 
     got = read_host(tmp_path, tmp_path, systemctl)
-    assert got["unit:factory-relay"] == {"result": "success", "exit": "0", "last": "", "timer": "active"}
-    assert got["push"] == {"active": "active"}
+    assert got["unit:factory-relay"] == UnitState("success", "0", "", "active")
+    assert got["push"] == PushState("active")
     assert got["paused:autodeploy-paused-web"] == {} and got["relay"] == {"filed_count": 3}
+
+
+def test_store_host_writes_the_same_json_for_every_row_kind() -> None:
+    store_host({"unit:a": UnitState("success", "0", "", "active"), "unit:b": UnitState("unknown (OSError)"),
+                "push": PushState("active"), "paused:flag": {}, "relay": {"filed_count": 1}}, T0)
+    stored = {h.key: h.value for h in HostState.objects.all()}
+    assert stored == {"unit:a": {"result": "success", "exit": "0", "last": "", "timer": "active"},
+                      "unit:b": {"result": "unknown (OSError)"}, "push": {"active": "active"},
+                      "paused:flag": {}, "relay": {"filed_count": 1}}
 
 
 # -- Reports
