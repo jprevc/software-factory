@@ -14,8 +14,6 @@ The software factory is a set of GitHub Actions workflows and a [Claude Code](ht
 
 <sub>The dashboard's Now tab, with one lane per repo. Cards marked "You" need the owner; Shipped holds what merged in the last day. Synthetic demo data from <code>scripts/demo_data.py</code>.</sub>
 
-The factory builds itself. In its first week (8–15 December 2026), this repository merged 114 pull requests, and the factory's own agents opened 74 of them from issues and review comments.
-
 ## What it does
 
 The factory runs five feedback loops. Each one starts from an event on GitHub or on the host, and each ends with an issue or a PR for you.
