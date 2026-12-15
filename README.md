@@ -50,7 +50,7 @@ A small Django app (server-rendered, htmx, hand-written CSS and SVG charts, no J
 
 Each work item's path from issue to PR to merge, newest first, across every repo. Filter it by kind, repo or time window.
 
-![The Activity tab: a timeline per work item, each showing filed, PR opened and merged, across the blog, shop, store and software-factory repos](docs/images/activity-dark.png)
+![The Activity tab: a timeline per work item, each showing filed, PR opened and merged, across the api, blog, shop and store repos](docs/images/activity-dark.png)
 
 ### Metrics
 

@@ -13,7 +13,7 @@ from core.models import Collection, Deploy, Event, HostState, Report, Run, Usage
 
 rng = random.Random(7)
 now = timezone.now()
-REPOS = ["demo/shop", "demo/blog", "demo/software-factory"]
+REPOS = ["demo/shop", "demo/blog", "demo/api"]
 KINDS = ["triage", "implement", "implement", "steward", "audit"]
 RESULTS = ["ready", "pr", "pr", "stuck", "needs-info", "none (no result line)"]
 TITLES = {
@@ -23,9 +23,9 @@ TITLES = {
     "demo/blog": ["Draft preview 404s after a rename", "Add an RSS feed per tag", "Image uploads lose EXIF rotation",
                   "Show reading time on posts", "Sitemap lists unpublished posts", "Lazy-load images below the fold",
                   "Comment form accepts empty bodies", "Dark mode for code blocks"],
-    "demo/software-factory": ["Steward replies twice to one review", "Show the PR's CI state on its Card", "Relay files a duplicate on restart",
-                              "Add a 14-day window to Metrics", "Triage misses issues edited after labelling", "Cap a Sweep's Pitches per kind",
-                              "Report shows cost in the wrong week", "Link each Run to its log"],
+    "demo/api": ["Rate-limit the login endpoint", "Add cursor pagination to /orders", "Return 404, not 500, for unknown IDs",
+                 "Document the webhook payloads", "Speed up the bookings report query", "Add idempotency keys to POST /payments",
+                 "Token refresh fails at midnight UTC", "Serve the API under /v2"],
 }
 SHIPPED = ["Fix the tax rounding on refunds", "Add search to the order list", "Validate the coupon expiry date", "Show the courier on shipped orders",
            "Fix the broken link in the receipt email", "Add a low-stock alert", "Sort products by newest", "Fix currency on the invoice PDF",
@@ -76,7 +76,7 @@ for repo, number, title, hours in (
     ("demo/shop", 40, "Checkout keeps the basket after login", 1),
     ("demo/shop", 41, "Show delivery dates at checkout", 4),
     ("demo/shop", 42, "Fix the VAT line on B2B invoices", 9),
-    ("demo/software-factory", 40, "Steward reads review threads in order", 5),
+    ("demo/api", 40, "Validate dates in the bookings filter", 5),
 ):
     shipped = now - timedelta(hours=hours)
     WorkItem.objects.create(kind="issue", repo=repo, number=number, title=title, url=f"https://example.invalid/{repo}/{number}",
