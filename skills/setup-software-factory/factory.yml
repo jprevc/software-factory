@@ -28,6 +28,9 @@ on:
 jobs:
   factory:
     uses: jprevc/software-factory/.github/workflows/factory.yml@main
+    # In a repo owned by an organization, name the humans the factory obeys (default: the repo owner):
+    # with:
+    #   allowed_actors: "alice,bob"
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}

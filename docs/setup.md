@@ -17,7 +17,7 @@ What each loop does is in the [README](../README.md#what-it-does), and how each 
 - The [`gh` CLI](https://cli.github.com), logged in to the account that owns your repos.
 - The repos you want the factory on (the factory calls them **app repos**). Each needs a check command (tests, linters) and a CI workflow that runs it. The agents run that command before they open a PR.
 
-The factory acts only on issues and comments by the account that owns the repo, and on its own GitHub App's. On a repo owned by an organization, that is the organization, so the factory is built for repos on a personal account.
+The factory acts only on issues, comments and reviews by the account that owns the repo, and on its own GitHub App's. On a repo owned by an organization that account is the organization, which no human is, so list the humans the factory should obey with the caller's `allowed_actors` input (see [Repos owned by an organization](#repos-owned-by-an-organization)).
 
 ## Stage 1: issues become PRs
 
@@ -223,6 +223,25 @@ The daily sweep runs from your fork's own Actions (`.github/workflows/sweep.yml`
 [`config/sweep.json`](../config/sweep.json) sets how many undecided pitches a repo may have (`cap`), the usage level above which sweeps skip their turn (`usage_threshold`, in percent), and repos to leave out (`skip`). To try it at once, run **factory-sweep** from the fork's Actions tab with one repo.
 
 The security sweep runs from the board's caller (stage 2), so its logs stay private.
+
+## Repos owned by an organization
+
+`github.repository_owner` is the organization on such a repo, so the factory would ignore everyone. In the repo's `.github/workflows/factory.yml`, name the humans it obeys:
+
+```yaml
+jobs:
+  factory:
+    uses: <you>/software-factory/.github/workflows/factory.yml@main
+    with:
+      allowed_actors: "alice,bob"
+    secrets:
+      # ...as before
+```
+
+- The value is comma-separated logins. A space after a comma is fine, and case doesn't matter. Empty or unset means the repo owner, as on a personal account.
+- Only those logins (and the factory's own app, `<org>-factory`, which you create under the organization) start runs or reach an agent: their issues, comments, reviews and PRs. The organization's name, other members and strangers on a public repo are ignored, so list only people you trust with the agent's access to the repo.
+- Organization secrets work: set `CLAUDE_CODE_OAUTH_TOKEN`, `FACTORY_APP_ID` and `FACTORY_APP_KEY` once as organization secrets and every repo that is allowed to see them gets them. `bin/factory-token` sets repo secrets and isn't needed then.
+- The board, the sweeps and the dashboard still run for the account that owns this fork.
 
 ## Billing
 

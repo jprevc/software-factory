@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Writes the PR's conversation, reviews and inline comments, filtered to the owner and the factory's apps, to
-# <dir>/{comments,reviews,threads}.json. Usage: feed <pr> <dir>. Needs GH_TOKEN, GH_REPO, OWNER.
+# <dir>/{comments,reviews,threads}.json. Usage: feed <pr> <dir>. Needs GH_TOKEN, GH_REPO, OWNER; ACTORS (comma-separated logins) is optional.
 set -euo pipefail
 pr=$1 dir=$2
 here=$(dirname "$0")
 mkdir -p "$dir"
-fetch() { gh api --paginate "repos/$GH_REPO/$1?per_page=100" | jq -s 'add // []' | jq --arg owner "$OWNER" -f "$here/filter.jq"; }
+fetch() { gh api --paginate "repos/$GH_REPO/$1?per_page=100" | jq -s 'add // []' | jq --arg owner "$OWNER" --arg actors "${ACTORS:-}" -f "$here/filter.jq"; }
 fetch "issues/$pr/comments" > "$dir/comments.json"
 fetch "pulls/$pr/reviews" > "$dir/reviews.json"
 fetch "pulls/$pr/comments" > "$dir/threads.json"
