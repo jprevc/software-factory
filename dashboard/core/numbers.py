@@ -298,6 +298,48 @@ class SecurityCounts:
     to_incident: int = 0
 
 
+@dataclass
+class OutcomeRow:
+    kind: str
+    runs: int
+    results: dict[str, int]
+    cost: float
+    median_minutes: float
+    median_turns: float
+
+
+@dataclass
+class MergedPr:
+    repo: str
+    number: int
+    title: str
+    url: str
+    hours_to_merge: float | None
+    rounds: int
+
+
+@dataclass
+class WaitingItem:
+    repo: str
+    number: int
+    title: str
+    url: str
+    kind: str
+    labels: list[str]
+
+
+@dataclass
+class TopRun:
+    repo: str
+    issue: int | None
+    kind: str
+    result: str
+    url: str
+    cost: float
+    turns: int | None
+    tools: dict[str, int]
+
+
 def pitch_numbers(window: Window) -> dict[str, PitchCounts]:
     """Per Pitch kind, what the Owner did with Pitches in ``window``, from Work items and label Events only."""
     out: dict[str, PitchCounts] = {}
@@ -351,28 +393,27 @@ def report_numbers(window: Window) -> dict[str, Any]:
     runs = [r for r, _ in runs_in(window)]
     data = factory_numbers(window)
     cost = sum(r.cost_usd or 0 for r in runs)
-    by_kind = []
+    by_kind: list[OutcomeRow] = []
     for kind in KIND_ORDER:
         k = [r for r in runs if r.kind == kind]
         if k:
-            by_kind.append({
-                "kind": kind, "runs": len(k), "results": dict(Counter(r.result or "none" for r in k).most_common()),
-                "cost": round(sum(r.cost_usd or 0 for r in k), 2),
-                "median_minutes": round(statistics.median((r.duration_s or 0) / 60 for r in k), 1),
-                "median_turns": statistics.median(r.turns or 0 for r in k),
-            })
+            by_kind.append(OutcomeRow(
+                kind=kind, runs=len(k), results=dict(Counter(r.result or "none" for r in k).most_common()),
+                cost=round(sum(r.cost_usd or 0 for r in k), 2),
+                median_minutes=round(statistics.median((r.duration_s or 0) / 60 for r in k), 1),
+                median_turns=statistics.median(r.turns or 0 for r in k),
+            ))
     agent_prs = list(WorkItem.objects.filter(kind=WorkItem.Kind.AGENT_PR))
     merged = [p for p in agent_prs if p.state == "merged" and window.index(p.closed_at) is not None]
     rounds = Counter(r.work_item_id for r in Run.objects.filter(kind=Run.Kind.STEWARD, work_item__kind=WorkItem.Kind.AGENT_PR))
     merged_out = [
-        {"repo": p.repo, "number": p.number, "title": p.title, "url": p.url,
-         "hours_to_merge": round(_hours(p.created_at, p.closed_at), 1) if p.created_at and p.closed_at else None,
-         "rounds": rounds[p.pk]}
+        MergedPr(p.repo, p.number, p.title, p.url,
+                 round(_hours(p.created_at, p.closed_at), 1) if p.created_at and p.closed_at else None, rounds[p.pk])
         for p in sorted(merged, key=lambda p: (p.closed_at is None, p.closed_at))
     ]
-    hours: list[float] = [m["hours_to_merge"] for m in merged_out if isinstance(m["hours_to_merge"], float)]
+    hours: list[float] = [m.hours_to_merge for m in merged_out if m.hours_to_merge is not None]
     waiting = [
-        {"repo": w.repo, "number": w.number, "title": w.title, "url": w.url, "kind": w.kind, "labels": w.labels}
+        WaitingItem(w.repo, w.number, w.title, w.url, w.kind, w.labels)
         for w in WorkItem.objects.filter(state="open", kind__in=[WorkItem.Kind.ISSUE, WorkItem.Kind.AGENT_PR, WorkItem.Kind.INCIDENT])
         .order_by("repo", "number")
         if w.kind == WorkItem.Kind.AGENT_PR or WAITING_LABELS & set(w.labels)
@@ -394,13 +435,13 @@ def report_numbers(window: Window) -> dict[str, Any]:
         },
         "pitches": {k: asdict(v) for k, v in pitches.items()},
         "security": {k: asdict(v) for k, v in security.items()},
-        "outcomes": by_kind,
-        "merged": merged_out,
-        "waiting": waiting,
+        "outcomes": [asdict(o) for o in by_kind],
+        "merged": [asdict(m) for m in merged_out],
+        "waiting": [asdict(w) for w in waiting],
         "top_runs": [
-            {"repo": r.repo, "issue": r.work_item.number if r.work_item else None, "kind": r.kind, "result": r.result,
-             "url": r.url, "cost": round(r.cost_usd or 0, 2), "turns": r.turns,
-             "tools": dict(sorted(r.tools.items(), key=lambda x: -x[1])[:5])}
+            asdict(TopRun(
+                r.repo, r.work_item.number if r.work_item else None, r.kind, r.result, r.url,
+                round(r.cost_usd or 0, 2), r.turns, dict(sorted(r.tools.items(), key=lambda x: -x[1])[:5])))
             for r in top
         ],
         "skills": dict(skills.most_common()),
