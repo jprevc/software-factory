@@ -49,19 +49,13 @@ Install [the Claude GitHub App](https://github.com/apps/claude) on your account,
 
 Stage 1 works without it. With it, the agents push as `<app-name>[bot]`, the factory keeps its PRs up to date with the default branch, and stages 2–4 need it.
 
-1. Go to **Settings → Developer settings → GitHub Apps → New GitHub App**. Name it, for example, `<you>-factory`. Turn **Webhook** off for now (the dashboard's live updates use it later; see [`host/README.md`](../host/README.md)).
-2. Under **Repository permissions**, set:
-   - **Contents**: Read and write
-   - **Issues**: Read and write
-   - **Pull requests**: Read and write
-   - **Actions**: Read
-   - **Checks**: Read
+1. Run `bin/factory-token --create-app` in a terminal of your own. It opens GitHub in your browser with the app already filled in: click **Create GitHub App**. It is named `<you>-factory`, has the webhook off (the dashboard's live updates use one later; see [`host/README.md`](../host/README.md)), can be installed only on your account, and has these repository permissions:
+   - **Contents**, **Issues**, **Pull requests**: Read and write
+   - **Actions**, **Checks**: Read
    - **Metadata**: Read (GitHub sets this)
 
-   The workflows mint 1-hour tokens with only what each job needs, and never with the Workflows permission ([ADR 0014](adr/0014-agent-tokens-never-carry-workflows.md)).
-3. Set **Where can this GitHub App be installed?** to "Only on this account", and create it. Note its **App ID**.
-4. Under **Private keys**, generate a key. Your browser downloads a `.pem` file: it's the app's password, so keep it out of every repo.
-5. Under **Install App**, install it on your account with "All repositories". The sweeps find your app repos through this installation.
+   The workflows mint 1-hour tokens with only what each job needs, and never with the Workflows permission ([ADR 0014](adr/0014-agent-tokens-never-carry-workflows.md)). The command saves the App ID and private key in your keyring (the key never touches disk), so there is nothing to copy or download.
+2. It then opens the app's install page: install it on your account with "All repositories". The sweeps find your app repos through this installation.
 
 ### 4. Save your secrets in your keyring
 
@@ -70,8 +64,6 @@ Each app repo needs up to three Actions secrets. [`bin/factory-token`](../bin/fa
 ```sh
 claude setup-token                                         # prints a long-lived token for your subscription
 bin/factory-token --store                                  # paste it: saved as CLAUDE_CODE_OAUTH_TOKEN
-bin/factory-token --store FACTORY_APP_ID                   # the App ID from step 3
-bin/factory-token --store FACTORY_APP_KEY < ~/Downloads/<app>.private-key.pem
 ```
 
 The setup skill in step 6 finds `factory-token` in the plugin and runs it for you. To use it in a terminal as above without the repo's path, put `bin/` on your `PATH`, or use the plugin's copy at `~/.claude/plugins/cache/software-factory/software-factory/<version>/bin/factory-token`. `factory-token --status` shows what is saved and which repos have it. When the token is renewed, `factory-token --all` sets it on every factory repo again.
