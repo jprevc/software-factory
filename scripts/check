@@ -110,7 +110,7 @@ else
 fi
 
 echo "== actions pinned: every third-party uses: is a full commit SHA (or a docker sha256 digest)"
-# Own (jprevc/software-factory/...@main) and local (./) references are exempt.
+# Own (jprevc/software-factory/...) and local (./) references are exempt here; the next check pins own refs.
 unpinned() {
   grep -rnE '^\s*(-\s+)?uses:' "$@" \
     | grep -vE 'uses:\s+(\./|jprevc/software-factory/)' \
@@ -123,6 +123,25 @@ probe=$(mktemp -d)
 printf 'x:\n  - uses: actions/checkout@v4\n  - uses: a/b@0123abc\n  - uses: docker://x/y:1\n  - uses: ./local\n  - uses: jprevc/software-factory/.github/actions/z@main\n' > "$probe/w.yml"
 n=$(unpinned "$probe" --include='*.yml' | wc -l); rm -rf "$probe"
 [ "$n" = 3 ] || { echo "the pinning check misses an unpinned uses:"; exit 1; }
+
+echo "== own refs: every jprevc/software-factory/... uses: is @main (or @\$FACTORY_RELEASE on a Release commit)"
+# A Release commit rewrites every @main to @vX.Y.Z with one substitution, so on main they must all be exactly @main.
+want=${FACTORY_RELEASE:-main}
+badown() {
+  grep -rnE '^\s*(-\s+)?uses:\s+jprevc/software-factory/' "$@" \
+    | grep -vE "uses:\s+jprevc/software-factory/[^@[:space:]]+@${want//./\\.}(\s|\$)" || true
+}
+out=$(badown .github skills/setup-software-factory/factory.yml --include='*.yml')
+[ -z "$out" ] || { echo "$out"; echo "own refs above are not @$want"; exit 1; }
+# The check itself must catch another ref, and under FACTORY_RELEASE, @main.
+probe=$(mktemp -d)
+printf 'x:\n  - uses: jprevc/software-factory/.github/actions/x@v1\n' > "$probe/v1.yml"
+printf 'x:\n  - uses: jprevc/software-factory/.github/actions/x@main\n' > "$probe/main.yml"
+printf 'x:\n  - uses: jprevc/software-factory/.github/actions/x@v9.9.9\n' > "$probe/rel.yml"
+n1=$(want=main badown "$probe/v1.yml" | wc -l); n2=$(want=main badown "$probe/main.yml" | wc -l)
+n3=$(want=v9.9.9 badown "$probe/main.yml" | wc -l); n4=$(want=v9.9.9 badown "$probe/rel.yml" | wc -l)
+rm -rf "$probe"
+[ "$n1 $n2 $n3 $n4" = "1 0 1 0" ] || { echo "the own-ref check is wrong: $n1 $n2 $n3 $n4 (want 1 0 1 0)"; exit 1; }
 
 echo "== json and yaml parse"
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
