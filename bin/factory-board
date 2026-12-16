@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 LABELS = ("incident", "retro", "report", "security")
@@ -135,18 +136,28 @@ def origin_repo() -> str:
     return found
 
 
-def read_state(repo: str) -> tuple[dict[str, bool] | None, set[str], str | None, bool]:
+@dataclass
+class RepoState:
+    """What exists on the board repo now. info is None when the repo is missing."""
+
+    info: dict[str, bool] | None = None
+    labels: set[str] = field(default_factory=set)
+    workflow: str | None = None
+    has_secret: bool = False
+
+
+def read_state(repo: str) -> RepoState:
     r = gh("api", f"repos/{repo}")
     if r.returncode:
         if "Not Found" in r.stderr or "404" in r.stderr:
-            return None, set(), None, False
+            return RepoState()
         raise BoardError(f"gh api repos/{repo} failed: {r.stderr.strip()}")
     info = {"private": json.loads(r.stdout)["private"]}
     labels = set(gh_ok("api", f"repos/{repo}/labels", "--paginate", "-q", ".[].name").split())
     w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
     workflow = base64.b64decode(json.loads(w.stdout)["content"]).decode() if w.returncode == 0 else None
     secrets = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name").stdout.split()
-    return info, labels, workflow, SECRET in secrets
+    return RepoState(info, labels, workflow, SECRET in secrets)
 
 
 def put_workflow(repo: str, content: str) -> None:
@@ -160,8 +171,8 @@ def put_workflow(repo: str, content: str) -> None:
 
 def init(repo: str, factory: str, ref: str) -> None:
     wanted = render(factory, ref)
-    info, labels, workflow, has_secret = read_state(repo)
-    steps = decide(info, labels, workflow, wanted, has_secret)
+    state = read_state(repo)
+    steps = decide(state.info, state.labels, state.workflow, wanted, state.has_secret)
     for step, what in steps:
         if what == "fine":
             print(f"{step}: already fine")
