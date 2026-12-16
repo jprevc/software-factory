@@ -121,6 +121,8 @@ To skip triage on an issue you've already thought through, label it `ready-for-a
 
 ### If nothing happens
 
+Run `bin/factory-doctor <owner/repo>` first: it checks the caller, secrets, labels, CI names and apps below, and prints the fix for each failure.
+
 | What you see | Likely cause |
 |---|---|
 | No run starts on the app repo's **Actions** tab | The caller isn't on the default branch yet (merge the setup PR), or someone other than the repo owner opened the issue or added the label. |
