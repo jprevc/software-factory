@@ -5,7 +5,7 @@ A Claude Code plugin and a set of GitHub workflows that run Matt Pocock's skills
 ## Repos and identities
 
 **App repo**:
-A repo the factory works on. It holds a **Caller** and runs the factory's workflows from this repo's `main`.
+A repo the factory works on. It holds a **Caller** and runs the factory's workflows from this repo's `main` or from a **Release**.
 _Avoid_: client repo, target repo
 
 **Router**:
@@ -23,6 +23,14 @@ _Avoid_: tracker, private repo
 **Owner**:
 The person who owns the App repos, plans, reviews and merges. Only the Owner's issues, comments and reviews start runs, and the Factory app's count as the Owner's.
 _Avoid_: user, maintainer
+
+**Adopter**:
+Someone other than this repo's Owner who runs the factory on their own App repos. They are the Owner of those repos.
+_Avoid_: user, customer
+
+**Release**:
+A `vX.Y.Z` tag of this repo whose workflows, actions and skills all name that same tag. The **major tag** `vN` points at the latest Release a Caller written for `vN` still works with: same inputs, secrets, permissions and labels.
+_Avoid_: version (that is ambiguous with the plugin's version), deploy
 
 **Factory app**:
 The GitHub App `<owner>-factory`. The host and the workflows mint 1-hour tokens from it, and its pushes start CI.
@@ -127,7 +135,7 @@ _Avoid_: job, session
 
 **Deploy**:
 One attempt by autodeploy to roll an app's merged change out on bosgame: deployed, failed, or held back by red CI.
-_Avoid_: release, rollout
+_Avoid_: release (that is a factory tag), rollout
 
 **Event**:
 One dated thing that happened to a Work item or an app (opened, Run, comment, merged, closed, Deploy), as the dashboard's activity lists it.
