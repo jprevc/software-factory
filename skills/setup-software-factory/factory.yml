@@ -1,5 +1,6 @@
 # Software factory. This file forwards the repo's events to the factory and never needs to change:
 # what runs is decided in jprevc/software-factory/.github/workflows/factory.yml.
+# The router ref below is `v1` (a Release) for Adopters, or `main` when this repo's owner is the factory repo's owner.
 # - Label one of your own issues `needs-triage`: the factory checks it and writes an agent brief.
 # - Label one `ready-for-agent`: a PR comes back, and the steward keeps it mergeable and answers
 #   your reviews until you merge.
