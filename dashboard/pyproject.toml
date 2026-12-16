@@ -24,6 +24,12 @@ extend = "../pyproject.toml"
 
 [tool.ruff.lint]
 extend-select = ["DJ"]
+# Django boilerplate: a docstring on a magic method, a nested Meta or __init__ repeats the name.
+extend-ignore = ["D105", "D106", "D107"]
+
+[tool.ruff.lint.extend-per-file-ignores]
+"core/apps.py" = ["D1"]
+"factory_dashboard/wsgi.py" = ["D100"]
 
 [tool.mypy]
 python_version = "3.12"

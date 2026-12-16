@@ -1,3 +1,5 @@
+"""The tables: Work items, Events, Runs, Deploys, Reports and what the collector keeps."""
+
 from django.db import models
 
 ASKED_YOU_RESULTS = frozenset({"needs-info", "grill", "human", "large", "close"})
@@ -5,6 +7,8 @@ STUCK_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled"})
 
 
 class WorkItem(models.Model):
+    """An issue or PR the factory tracks, with its kind, state and labels."""
+
     class Kind(models.TextChoices):
         ISSUE = "issue"
         AGENT_PR = "agent_pr"
@@ -48,6 +52,8 @@ class WorkItem(models.Model):
 
 
 class Event(models.Model):
+    """Something that happened to a Work item (a label, a comment, a merge) or on the host (a deploy)."""
+
     # Deploys and host changes belong to no Work item.
     work_item = models.ForeignKey(WorkItem, on_delete=models.CASCADE, null=True, related_name="events")
     # "event:<id>" for an issue event, "comment:<id>" for a comment, "deploy:…" and "host:…" for the local ones.
@@ -76,6 +82,8 @@ class UsageReading(models.Model):
 
 
 class Run(models.Model):
+    """One workflow Run, with its job, result, cost and turns."""
+
     class Kind(models.TextChoices):
         TRIAGE = "triage"
         IMPLEMENT = "implement"
@@ -112,6 +120,7 @@ class Run(models.Model):
 
     @property
     def is_round(self) -> bool:
+        """Returns whether this is a Steward Run on a PR, which is one Round."""
         item = self.work_item
         return self.kind == self.Kind.STEWARD and item is not None and item.kind in (WorkItem.Kind.AGENT_PR, WorkItem.Kind.OTHER_PR)
 
@@ -122,6 +131,7 @@ class Run(models.Model):
 
     @property
     def asked_you(self) -> bool:
+        """Returns whether the Run ended by asking the Owner something."""
         return self.result in ASKED_YOU_RESULTS
 
 
@@ -171,6 +181,8 @@ class Report(models.Model):
 
 
 class Collection(models.Model):
+    """One collection of GitHub state: when it ran, how long it took, and how many API calls and errors it had."""
+
     started_at = models.DateTimeField()
     duration_s = models.FloatField(default=0)
     api_calls = models.PositiveIntegerField(default=0)
@@ -186,6 +198,8 @@ class Collection(models.Model):
 
 
 class EtagCache(models.Model):
+    """A GitHub response kept with its ETag so an unchanged URL costs no rate limit."""
+
     url = models.CharField(max_length=500, primary_key=True)
     etag = models.CharField(max_length=200)
     body = models.TextField()

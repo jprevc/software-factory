@@ -80,10 +80,12 @@ jobs:
 
 
 class BoardError(Exception):
+    """Raised when init can't go on; the message says why and what to do."""
     pass
 
 
-def render(factory: str, ref: str = "main") -> str:
+def render_caller_workflow(factory: str, ref: str = "main") -> str:
+    """Returns the board's caller workflow text, with the factory fork and its ref filled in."""
     return CALLER.replace("@FACTORY@", factory).replace("@REF@", ref)
 
 
@@ -93,7 +95,7 @@ def parse_remote(url: str) -> str | None:
     return f"{m[1]}/{m[2]}" if m else None
 
 
-def decide(
+def decide_init_steps(
     repo: Mapping[str, bool] | None, labels: Collection[str], workflow: str | None, wanted: str, has_secret: bool
 ) -> list[tuple[str, str]]:
     """What init must do. repo: None (missing) or {"private": bool}; labels: names that exist;
@@ -112,22 +114,26 @@ def decide(
     return steps
 
 
-def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+def run_github_cli(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Returns the finished `gh` run for args, its output captured as text; stdin is fed to it when given."""
     return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
 
 
-def gh_ok(*args: str, stdin: str | None = None) -> str:
-    r = gh(*args, stdin=stdin)
+def run_github_cli_or_fail(*args: str, stdin: str | None = None) -> str:
+    """Returns what `gh` printed on stdout; raises BoardError with its error text when `gh` fails."""
+    r = run_github_cli(*args, stdin=stdin)
     if r.returncode:
         raise BoardError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()}")
     return r.stdout
 
 
-def full(repo: str) -> str:
-    return repo if "/" in repo else f"{gh_ok('api', 'user', '-q', '.login').strip()}/{repo}"
+def qualify_repo_name(repo: str) -> str:
+    """Returns the repo as owner/name, adding the logged-in user's login to a bare name."""
+    return repo if "/" in repo else f"{run_github_cli_or_fail('api', 'user', '-q', '.login').strip()}/{repo}"
 
 
 def origin_repo() -> str:
+    """Returns owner/name of this checkout's `origin`; raises BoardError when it can't be told."""
     r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "remote", "get-url", "origin"],
                        capture_output=True, text=True)
     found = parse_remote(r.stdout) if r.returncode == 0 else None
@@ -147,40 +153,43 @@ class RepoState:
 
 
 def read_state(repo: str) -> RepoState:
-    r = gh("api", f"repos/{repo}")
+    """Returns what exists of the board repo now: an empty RepoState when the repo is missing, BoardError on any other failure."""
+    r = run_github_cli("api", f"repos/{repo}")
     if r.returncode:
         if "Not Found" in r.stderr or "404" in r.stderr:
             return RepoState()
         raise BoardError(f"gh api repos/{repo} failed: {r.stderr.strip()}")
     info = {"private": json.loads(r.stdout)["private"]}
-    labels = set(gh_ok("api", f"repos/{repo}/labels", "--paginate", "-q", ".[].name").split())
-    w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
+    labels = set(run_github_cli_or_fail("api", f"repos/{repo}/labels", "--paginate", "-q", ".[].name").split())
+    w = run_github_cli("api", f"repos/{repo}/contents/{WORKFLOW}")
     workflow = base64.b64decode(json.loads(w.stdout)["content"]).decode() if w.returncode == 0 else None
-    secrets = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name").stdout.split()
+    secrets = run_github_cli("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name").stdout.split()
     return RepoState(info, labels, workflow, SECRET in secrets)
 
 
 def put_workflow(repo: str, content: str) -> None:
+    """Writes the caller workflow to the board repo's default branch, replacing the file already there."""
     args = ["api", "-X", "PUT", f"repos/{repo}/contents/{WORKFLOW}", "-f", "message=Set the factory's caller workflow",
             "-f", f"content={base64.b64encode(content.encode()).decode()}"]
-    w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
+    w = run_github_cli("api", f"repos/{repo}/contents/{WORKFLOW}")
     if w.returncode == 0:
         args += ["-f", f"sha={json.loads(w.stdout)['sha']}"]
-    gh_ok(*args)
+    run_github_cli_or_fail(*args)
 
 
-def init(repo: str, factory: str, ref: str) -> None:
-    wanted = render(factory, ref)
+def init_board(repo: str, factory: str, ref: str) -> None:
+    """Creates or repairs each part of the board, printing one line per step; raises BoardError when a step fails."""
+    wanted = render_caller_workflow(factory, ref)
     state = read_state(repo)
-    steps = decide(state.info, state.labels, state.workflow, wanted, state.has_secret)
+    steps = decide_init_steps(state.info, state.labels, state.workflow, wanted, state.has_secret)
     for step, what in steps:
         if what == "fine":
             print(f"{step}: already fine")
             continue
         if step == "repo":
-            gh_ok("repo", "create", repo, "--private", "--add-readme")
+            run_github_cli_or_fail("repo", "create", repo, "--private", "--add-readme")
         elif step.startswith("label "):
-            gh_ok("label", "create", step[6:], "-R", repo)
+            run_github_cli_or_fail("label", "create", step[6:], "-R", repo)
         elif step == WORKFLOW:
             put_workflow(repo, wanted)
         else:
@@ -196,6 +205,7 @@ def init(repo: str, factory: str, ref: str) -> None:
 
 
 def main(argv: Sequence[str]) -> None:
+    """Runs the factory-board command line; exits with the error message when init fails."""
     p = argparse.ArgumentParser(prog="factory-board", description="Create or repair the factory's private board.")
     p.add_argument("command", choices=["init"])
     p.add_argument("repo", nargs="?")
@@ -203,8 +213,8 @@ def main(argv: Sequence[str]) -> None:
     p.add_argument("--ref", default="main")
     a = p.parse_args(argv)
     try:
-        repo = full(a.repo or "factory-board")
-        init(repo, a.factory or origin_repo(), a.ref)
+        repo = qualify_repo_name(a.repo or "factory-board")
+        init_board(repo, a.factory or origin_repo(), a.ref)
     except BoardError as e:
         sys.exit(f"factory-board: {e}")
 

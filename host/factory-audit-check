@@ -30,14 +30,17 @@ BLOCK = re.compile(r"<!-- factory-audit:v1 (.*?) -->", re.S)
 
 
 def metric_keys() -> set[str]:
+    """Returns the metric keys named in config/report-metrics.json."""
     return {m["key"] for m in json.loads(METRICS.read_text())["metrics"]}
 
 
 def is_number(v: object) -> bool:
+    """Returns True for an int or a float, but not for a bool."""
     return isinstance(v, int | float) and not isinstance(v, bool)
 
 
-def problems(audit: object, pr_opened: bool) -> list[str]:
+def find_audit_problems(audit: object, pr_opened: bool) -> list[str]:
+    """Returns each way the audit breaks the audit.json shape, empty when it is valid; pr_opened says whether the agent wrote a PR."""
     if not isinstance(audit, dict):
         return ["audit.json is not an object"]
     out: list[str] = []
@@ -79,7 +82,8 @@ def problems(audit: object, pr_opened: bool) -> list[str]:
     return out
 
 
-def check(board: str | Path) -> list[str]:
+def check_board_audit(board: str | Path) -> list[str]:
+    """Returns the problems with BOARD/audit.json, empty when it is fine; a missing or unparsable file is one problem."""
     board = Path(board)
     try:
         audit = json.loads((board / "audit.json").read_text())
@@ -88,10 +92,11 @@ def check(board: str | Path) -> list[str]:
     except ValueError as e:
         return [f"audit.json is not JSON: {e}"]
     pr = board / "pr" / "software-factory"
-    return problems(audit, (pr / "title.txt").is_file() and (pr / "body.md").is_file())
+    return find_audit_problems(audit, (pr / "title.txt").is_file() and (pr / "body.md").is_file())
 
 
-def embed(audit: Mapping[str, Any], pr_url: str = "") -> str:
+def render_embed_block(audit: Mapping[str, Any], pr_url: str = "") -> str:
+    """Returns the hidden comment block that holds the audit, with pr_url set on every `changed` item when given."""
     audit = json.loads(json.dumps(audit))
     for item in audit.get("changed", []):
         if pr_url:
@@ -100,23 +105,25 @@ def embed(audit: Mapping[str, Any], pr_url: str = "") -> str:
     return f"<!-- factory-audit:v1 {text} -->"
 
 
-def extract(comment: str) -> object:
+def extract_embedded_audit(comment: str) -> object:
+    """Returns the audit JSON held in the comment's hidden block, or None when it has no block."""
     m = BLOCK.search(comment)
     return json.loads(m.group(1)) if m else None
 
 
 def main(argv: Sequence[str]) -> int:
+    """Runs the check, embed or extract command in argv and returns the exit code: 1 for problems found, 2 for a bad command line."""
     if len(argv) >= 3 and argv[1] == "check":
-        found = check(argv[2])
+        found = check_board_audit(argv[2])
         if found:  # nothing at all on a pass: audit-check treats any output as a problem
             print("\n".join(found))
         return 1 if found else 0
     if len(argv) >= 3 and argv[1] == "embed":
         audit = json.loads((Path(argv[2]) / "audit.json").read_text())
-        print(embed(audit, argv[3] if len(argv) > 3 else ""))
+        print(render_embed_block(audit, argv[3] if len(argv) > 3 else ""))
         return 0
     if len(argv) == 3 and argv[1] == "extract":
-        print(json.dumps(extract(Path(argv[2]).read_text())))
+        print(json.dumps(extract_embedded_audit(Path(argv[2]).read_text())))
         return 0
     print(__doc__)
     return 2

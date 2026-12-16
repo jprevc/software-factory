@@ -1,3 +1,5 @@
+"""Django settings for the factory dashboard."""
+
 import os
 from pathlib import Path
 

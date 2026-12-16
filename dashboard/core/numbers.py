@@ -59,6 +59,7 @@ class Window:
 
 
 def default_window() -> str:
+    """Returns the Config tab's default Metrics window."""
     return current().metrics_window
 
 
@@ -85,6 +86,7 @@ class RunNumbers:
 
     @property
     def total(self) -> int:
+        """Returns the total across all kinds and bins."""
         return sum(sum(v) for v in self.by_kind.values())
 
 
@@ -109,10 +111,12 @@ class LeadTime:
 
     @property
     def seconds(self) -> float:
+        """Returns how long the item took, in seconds, never below 0."""
         return max(0.0, (self.end - self.start).total_seconds())
 
     @property
     def name(self) -> str:
+        """Returns the item as "app#12"."""
         return f"{short_repo(self.repo)}#{self.number}"
 
 
@@ -127,6 +131,7 @@ class RoundNumbers:
 
     @property
     def per_pr(self) -> float:
+        """Returns the average number of Rounds per PR, 0 when there are no PRs."""
         return self.rounds / self.prs if self.prs else 0.0
 
 
@@ -285,6 +290,8 @@ def _in(window: Window, moment: datetime | None) -> bool:
 
 @dataclass
 class PitchCounts:
+    """How many Pitches were filed, approved, parked and declined."""
+
     filed: int = 0
     approved: int = 0
     parked: int = 0
@@ -293,6 +300,8 @@ class PitchCounts:
 
 @dataclass
 class SecurityCounts:
+    """How many Security findings were filed, closed and turned into Incidents."""
+
     filed: int = 0
     closed: int = 0
     to_incident: int = 0
@@ -300,6 +309,8 @@ class SecurityCounts:
 
 @dataclass
 class OutcomeRow:
+    """The Runs of one kind: how many, how they ended, what they cost, and their median minutes and turns."""
+
     kind: str
     runs: int
     results: dict[str, int]
@@ -310,6 +321,8 @@ class OutcomeRow:
 
 @dataclass
 class MergedPr:
+    """An Agent PR that merged, with how long it took and how many Rounds."""
+
     repo: str
     number: int
     title: str
@@ -320,6 +333,8 @@ class MergedPr:
 
 @dataclass
 class WaitingItem:
+    """An item waiting on the Owner, with its kind and labels."""
+
     repo: str
     number: int
     title: str
@@ -330,6 +345,8 @@ class WaitingItem:
 
 @dataclass
 class TopRun:
+    """One of the costliest Runs, with its result, cost and turns."""
+
     repo: str
     issue: int | None
     kind: str

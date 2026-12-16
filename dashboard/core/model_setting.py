@@ -17,6 +17,7 @@ MIXED = "mixed"
 
 
 def config_dir() -> Path:
+    """Returns the directory holding the Dashboard app's files."""
     return Path(os.environ.get("FACTORY_RELAY_CONFIG") or Path.home() / ".config" / "factory-relay")
 
 
@@ -29,17 +30,21 @@ def missing_reason() -> str:
 
 
 def make_client() -> Client:
+    """Returns a GitHub client signed in as the Dashboard app."""
     return Client(urllib_transport, mint_dashboard_token())
 
 
 @dataclass
 class Reading:
+    """What the setting holds across the installed repos: one shared value, or Mixed with the repos that differ, or an error."""
+
     value: str = ACCOUNT_DEFAULT  # the shared value, or MIXED
     differing: list[str] | None = None  # repos off the most common value, when mixed
     error: str = ""
 
     @property
     def label(self) -> str:
+        """Returns the value as the Owner sees it: "Mixed", or the value's label."""
         return "Mixed" if self.value == MIXED else LABELS.get(self.value, self.value)
 
 

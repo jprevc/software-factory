@@ -14,6 +14,8 @@ LABELS = {"five_hour": "Five-hour", "seven_day": "Weekly"}
 
 @dataclass(frozen=True)
 class Gauge:
+    """One Usage gauge: a window's label, how full it is (None when unknown) and when it resets."""
+
     label: str
     pct: int | None  # None: no reading, or the window has reset since
     hot: bool
@@ -24,6 +26,8 @@ class Gauge:
 
 @dataclass(frozen=True)
 class UsageBlock:
+    """The Usage panel: how old the reading is, whether it is stale, and a gauge per window."""
+
     has_reading: bool
     age: str
     stale: bool
@@ -31,6 +35,7 @@ class UsageBlock:
 
 
 def span(d: timedelta) -> str:
+    """Returns the duration as "42 min", "3 h 05 min" or "2 d 4 h"."""
     m = max(0, int(d.total_seconds() // 60))
     if m < 60:
         return f"{m} min"
@@ -51,6 +56,7 @@ def _time(value: Any) -> datetime | None:
 
 
 def humanise(key: str) -> str:
+    """Returns the window's label ("Weekly"), or the key spelled out in words when it has none."""
     return LABELS.get(key) or key.replace("_", " ").capitalize()
 
 
@@ -62,6 +68,7 @@ def _percent(value: Any) -> int | None:
 
 
 def usage_block(usage: dict[str, Any] | None, *, now: datetime | None = None) -> UsageBlock:
+    """Returns the panel for a Usage reading, with an empty gauge per window when there is no reading."""
     now = now or timezone.now()
     taken = _time((usage or {}).get("taken_at"))
     windows = (usage or {}).get("windows")

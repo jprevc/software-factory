@@ -58,33 +58,36 @@ def spool_name(event: str, payload: object) -> str | None:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    """Takes GitHub webhook deliveries and spools one empty file for each worth keeping."""
     secret: bytes = b""
     queue: Path = Path()
     seen: collections.OrderedDict[str, None] = collections.OrderedDict()
 
-    def reply(self, code: int) -> None:
+    def send_empty_reply(self, code: int) -> None:
+        """Sends a response with the status code and no body."""
         self.send_response(code)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_POST(self) -> None:
+        """Spools the file for a signed delivery to /github and replies 204 (also for a repeat); 403 for a bad signature, 404 for another path, 411 or 413 for a bad length."""
         if self.path != "/github":
-            return self.reply(404)
+            return self.send_empty_reply(404)
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
-            return self.reply(411)
+            return self.send_empty_reply(411)
         if not 0 <= length <= MAX_BODY:
             self.close_connection = True
-            return self.reply(413)
+            return self.send_empty_reply(413)
         body = self.rfile.read(length)
         want = "sha256=" + hmac.new(self.secret, body, hashlib.sha256).hexdigest()
         got = self.headers.get("X-Hub-Signature-256", "")
         if not hmac.compare_digest(want.encode(), got.encode()):
-            return self.reply(403)
+            return self.send_empty_reply(403)
         delivery = self.headers.get("X-GitHub-Delivery", "")
         if delivery and delivery in self.seen:
-            return self.reply(204)
+            return self.send_empty_reply(204)
         event = self.headers.get("X-GitHub-Event", "")
         try:
             payload = json.loads(body)
@@ -99,19 +102,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.seen[delivery] = None
             while len(self.seen) > RECENT:
                 self.seen.popitem(last=False)
-        self.reply(204)
+        self.send_empty_reply(204)
 
-    def _other(self) -> None:
-        self.reply(404)
+    def _reply_not_found(self) -> None:
+        """Replies 404: only POST to /github is served."""
+        self.send_empty_reply(404)
 
-    do_GET = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _other
+    do_GET = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _reply_not_found
 
     def log_message(self, format: str, *args: object) -> None:
+        """Prints the request line to stderr and nothing else, so no header or body is ever logged."""
         # Only our own "<event> <file name>" lines and the request line: never a header or body.
         print(format % args, file=sys.stderr, flush=True)
 
 
 def main() -> None:
+    """Serves the Ping receiver on 127.0.0.1 until stopped; exits when the secret file is empty."""
     home = Path.home()
     secret_file = Path(os.environ.get("FACTORY_PING_SECRET_FILE", home / ".config/factory-ping/secret"))
     secret = secret_file.read_bytes().strip()

@@ -1,3 +1,5 @@
+"""The `collect` command: reads the factory's state from GitHub into the database."""
+
 import json
 import os
 from datetime import UTC, datetime
@@ -24,13 +26,17 @@ def configured_repos(cfg: dict[str, Any]) -> list[str]:
 
 
 class Command(BaseCommand):
+    """Collects the factory's state from GitHub into the database."""
+
     help = "Collect the factory's state from GitHub into the database."
 
     def add_arguments(self, parser: Any) -> None:
+        """Adds the --pings and --since options."""
         parser.add_argument("--pings", metavar="DIR", help="drain this Ping spool: fetch only the items its files name")
         parser.add_argument("--since", help="backfill: read every issue, PR and run since this date (YYYY-MM-DD)")
 
     def handle(self, *args: Any, **options: Any) -> None:
+        """Runs one collection and prints what it did, or fails when apps.json cannot be read."""
         path = Path(os.environ.get("FACTORY_APPS_JSON") or Path.home() / ".config" / "factory-relay" / "apps.json")
         try:
             cfg = json.loads(path.read_text())

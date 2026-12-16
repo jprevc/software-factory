@@ -24,7 +24,7 @@ def retro(monkeypatch: Any, thread: list[dict[str, Any]]) -> str:
     note = comment(9, "jprevc", "factory: fix this", "2026-01-02", 1)
     def fake_http(method: str, url: str, token: str) -> list[dict[str, Any]]:
         return [*thread, note] if url.endswith("/pulls/1/comments?per_page=100") else []
-    monkeypatch.setattr(relay, "http", fake_http)
+    monkeypatch.setattr(relay, "request_json", fake_http)
     notes = relay.retro_notes(Gh(), "jprevc/app", 1, "jprevc")
     return str(relay.retro_body("jprevc/app", {"number": 1, "title": "t", "html_url": "h"}, notes, ["jprevc/app"]))
 

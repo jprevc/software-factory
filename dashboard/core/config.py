@@ -9,6 +9,8 @@ from .models import DisplaySettings
 
 @dataclass(frozen=True)
 class Setting:
+    """One Config tab setting: which DisplaySettings field it edits, on which tab, and its allowed range or choices."""
+
     name: str  # the DisplaySettings field
     group: str  # the tab it affects
     label: str
@@ -18,18 +20,22 @@ class Setting:
 
     @property
     def default(self) -> int | str:
+        """Returns the setting's default value."""
         return getattr(DisplaySettings(), self.name)
 
     @property
     def default_text(self) -> str:
+        """Returns the default as shown to the Owner: a choice's label, or the number."""
         return self.choices.get(str(self.default), str(self.default)) if not self.high else str(self.default)
 
     @property
     def range_text(self) -> str:
+        """Returns the allowed range as "1–50", or "" for a choice setting."""
         return f"{self.low}\u2013{self.high}" if self.high else ""
 
     @property
     def choices(self) -> dict[str, str]:
+        """Returns the value-to-label map of a choice setting's options."""
         from . import activity, numbers  # they read current() from this module
 
         return {k: v[0] for k, v in activity.WINDOWS.items()} if self.group == "Activity" else {k: k for k in numbers.WINDOW_DAYS}
@@ -55,6 +61,8 @@ def current() -> DisplaySettings:
 
 
 class ConfigForm(forms.Form):
+    """The Config tab's form, one field per setting."""
+
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
         for s in SETTINGS:
@@ -64,4 +72,5 @@ class ConfigForm(forms.Form):
                 self.fields[s.name] = forms.ChoiceField(choices=list(s.choices.items()), label=s.label, help_text=s.help)
 
     def save(self) -> None:
+        """Saves the form's values as the display settings."""
         DisplaySettings.objects.update_or_create(id=1, defaults=self.cleaned_data)

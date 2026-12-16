@@ -28,6 +28,8 @@ BAR_STEP, BAR_HEIGHT = 10, 24
 
 @dataclass(frozen=True)
 class Metric:
+    """A metric a Report tracks: its key, label, unit and whether higher or lower is better."""
+
     key: str
     label: str
     unit: str
@@ -35,6 +37,7 @@ class Metric:
 
     @property
     def is_sessions(self) -> bool:
+        """Returns whether the metric comes from the sessions totals."""
         return self.key in SESSION_KEYS
 
 
@@ -49,6 +52,7 @@ def metrics() -> list[Metric]:
 
 
 def metric(key: str) -> Metric:
+    """Returns the metric with this key, or a plain one named by the key when none is configured."""
     return next((m for m in metrics() if m.key == key), Metric(key, key, "", "none"))
 
 
@@ -88,6 +92,8 @@ VERDICT_WORDS = {MET: "Met", MOVED: "Moved", NOT_MOVED: "Not moved", WORSE: "Wor
 
 @dataclass(frozen=True)
 class Verdict:
+    """How a ledger item came out: its start, the next Report's actual value, and its target."""
+
     kind: str
     start: float | None  # the item's from, or its week's value
     actual: float | None  # the next Report's value
@@ -95,6 +101,7 @@ class Verdict:
 
     @property
     def word(self) -> str:
+        """Returns the verdict as the word the ledger shows: "Met", "Moved", "Not moved", "Worse" or "Judged in the next Report"."""
         return VERDICT_WORDS[self.kind]
 
 
@@ -130,6 +137,8 @@ def verdict(item: dict[str, Any], week: Report, following: Report | None) -> Ver
 
 @dataclass
 class LedgerRow:
+    """One line of the Reports ledger: what changed or what was asked of the Owner, in a week, and how it came out."""
+
     week: str
     week_label: str
     kind: str  # Changed, For you, Nothing or Answer
@@ -149,6 +158,7 @@ class LedgerRow:
 
 
 def week_label(week: str) -> str:
+    """Returns the week as the day and month it starts on, such as "9 Dec"."""
     d = date.fromisoformat(week)
     return f"{d.day} {d:%b}"
 
@@ -206,6 +216,8 @@ def ledger_rows(reports: list[Report], selected: str | None) -> dict[str, list[L
 
 @dataclass
 class BoardRow:
+    """One row of the Report board: a metric, its value, the change since last week and a bar per week."""
+
     label: str
     value: str
     change: str = ""
@@ -214,6 +226,7 @@ class BoardRow:
 
     @property
     def width(self) -> int:
+        """Returns the width the row's bars take, one step per bar."""
         return len(self.bars) * BAR_STEP
 
 
@@ -263,17 +276,22 @@ def board(reports: list[Report], index: int | None, live: dict[str, float] | Non
 
 @dataclass(frozen=True)
 class Chip:
+    """A week chip on the Report picker: its label, link and whether it is the one shown."""
+
     label: str
     url: str
     current: bool = False
 
 
 def week_url(week: str | None) -> str:
+    """Returns the URL of the Report for the week, or of the live one when there is no week."""
     return "/report" + (f"?week={week}" if week else "")
 
 
 @dataclass(frozen=True)
 class Picker:
+    """The Report picker: the week chips and the Earlier and Later links."""
+
     chips: list[Chip]
     earlier: str | None
     later: str | None
@@ -299,6 +317,8 @@ def picker(reports: list[Report], index: int | None) -> Picker:
 
 @dataclass
 class KindRow:
+    """The Runs of one kind in a Report's period: how many, how they ended, what they cost, and their medians."""
+
     kind: str
     runs: int
     results: list[tuple[str, int]]
@@ -309,6 +329,8 @@ class KindRow:
 
 @dataclass
 class PrRow:
+    """A merged PR in a Report's period, with how long and how many Rounds it took."""
+
     title: str
     url: str
     ref: str
@@ -318,6 +340,8 @@ class PrRow:
 
 @dataclass
 class FactoryEvidence:
+    """The factory's own numbers behind a Report: Runs by kind, the costliest Runs, merged PRs and totals."""
+
     by_kind: list[KindRow]
     expensive: list[Run]
     merged: list[PrRow]

@@ -12,6 +12,8 @@ GOOD, PART, DOWN = "Healthy", "Impaired", "Down"
 
 @dataclass(frozen=True)
 class Line:
+    """One line of the host's status: its name, a note, its state and the colour of its dot."""
+
     name: str
     note: str
     state: str  # Healthy, Impaired, Down, or "n open"

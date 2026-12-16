@@ -36,6 +36,8 @@ WAITING_LABELS = {
 
 @dataclass
 class Row:
+    """A Card on the pipeline: an origin issue and its PR, the stage it is at and why it waits on the Owner, if it does."""
+
     origin: WorkItem
     pr: WorkItem | None
     stage: str
@@ -50,10 +52,12 @@ class Row:
 
     @property
     def item(self) -> WorkItem:
+        """Returns the PR when there is one, else the origin issue."""
         return self.pr or self.origin
 
     @property
     def kind(self) -> str:
+        """Returns "pr" when the Card has a PR, else its origin's kind."""
         return "pr" if self.pr else self.origin.kind
 
     @property
@@ -94,6 +98,7 @@ class Row:
 
 
 def short(repo: str) -> str:
+    """Returns the repo's name without its owner."""
     return repo.rsplit("/", 1)[-1]
 
 
@@ -120,6 +125,7 @@ def attributed_app(origin: WorkItem, cfg: dict[str, Any]) -> str | None:
 
 
 def app_order(cfg: dict[str, Any]) -> list[str]:
+    """Returns the app names in the order apps.json lists them."""
     return [a["name"] for a in cfg.get("apps", [])]
 
 
@@ -301,6 +307,8 @@ class Ghost:
 
 @dataclass
 class KanbanRow:
+    """One app's row on the Kanban: its Cards by Column, the ghost Cards below them, and how many need the Owner."""
+
     app: str
     cells: list[list[Row]]  # one list of Cards per Column
     ghosts: list[list[Ghost]]  # one list per Column, below its Cards

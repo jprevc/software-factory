@@ -31,8 +31,8 @@ def test_parse_caller():
 
 
 def test_matching():
-    assert doctor.missing(("a", "b"), ["a"]) == ["b"]
-    assert doctor.unmatched(["CI", "x"], ["CI"]) == ["x"]
+    assert doctor.find_missing(("a", "b"), ["a"]) == ["b"]
+    assert doctor.find_unmatched(["CI", "x"], ["CI"]) == ["x"]
 
 
 def test_app_signal():
@@ -61,8 +61,8 @@ def fake_gh(secrets, labels, workflows, caller=CALLER, target_vis="PUBLIC"):
 
 
 def statuses(monkeypatch, **kw):
-    monkeypatch.setattr(doctor, "gh", fake_gh(**kw))
-    return {name: s for s, name, _ in doctor.run("me/app")}
+    monkeypatch.setattr(doctor, "run_github_cli", fake_gh(**kw))
+    return {name: s for s, name, _ in doctor.run_checks("me/app")}
 
 
 def test_all_ok(monkeypatch):
@@ -80,6 +80,6 @@ def test_failures(monkeypatch):
 def test_no_caller_and_unreadable_repo(monkeypatch, capsys):
     s = statuses(monkeypatch, secrets=[], labels=[], workflows=[], caller=None)
     assert s["caller"] == "FAIL" and "ci names" not in s
-    monkeypatch.setattr(doctor, "gh", lambda *a: (1, "", "not found"))
+    monkeypatch.setattr(doctor, "run_github_cli", lambda *a: (1, "", "not found"))
     assert doctor.main(["x", "me/app"]) == 1
     assert "FAIL" in capsys.readouterr().out

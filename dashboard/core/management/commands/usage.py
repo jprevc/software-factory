@@ -1,3 +1,5 @@
+"""The `usage` command: takes one Usage reading and saves it."""
+
 import os
 import subprocess
 from datetime import datetime, timedelta
@@ -15,13 +17,17 @@ TIMEOUT_S = 150
 
 
 def reading_script() -> Path:
+    """Returns the path of the usage-reading script."""
     return Path(os.environ.get("FACTORY_USAGE_READING") or Path(__file__).resolve().parents[4] / ".github/actions/usage-gate/usage-reading")
 
 
 class Command(BaseCommand):
+    """Takes a Usage reading and stores it."""
+
     help = "Take one Usage reading with the shared usage-reading script and save it."
 
     def handle(self, *args: Any, **options: Any) -> None:
+        """Runs the usage-reading script and saves its reading, or reports why it could not."""
         try:
             out = subprocess.run([str(reading_script())], capture_output=True, text=True, timeout=TIMEOUT_S).stdout
         except (OSError, subprocess.TimeoutExpired) as e:

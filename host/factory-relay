@@ -51,11 +51,13 @@ RETRO_HUNK_LINES = 12
 DRY = "--dry-run" in sys.argv
 
 
-def log(*a: object) -> None:
+def print_log_line(*a: object) -> None:
+    """Prints the line and flushes at once, so the journal shows it as it happens."""
     print(*a, flush=True)
 
 
-def http(method: str, url: str, token: str, body: Mapping[str, Any] | None = None) -> Any:
+def request_json(method: str, url: str, token: str, body: Mapping[str, Any] | None = None) -> Any:
+    """Returns the JSON an HTTP request is answered with, or None for an empty answer; raises RuntimeError with the status on an HTTP error."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {token}")
@@ -71,8 +73,9 @@ def http(method: str, url: str, token: str, body: Mapping[str, Any] | None = Non
     return json.loads(raw) if raw else None
 
 
-def ntfy(title: str, msg: str, prio: str = "default") -> None:
-    log(f"ntfy [{prio}] {title}: {msg}")
+def send_ntfy(title: str, msg: str, prio: str = "default") -> None:
+    """Logs the notification and sends it through the host's notifier when there is one; only logs on a dry run."""
+    print_log_line(f"ntfy [{prio}] {title}: {msg}")
     if not DRY and NTFY.exists():
         subprocess.run([str(NTFY), title, msg, prio], check=False)
 
@@ -83,7 +86,8 @@ def github_token() -> str:
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def parse_time(s: str) -> datetime:
+def parse_iso_time(s: str) -> datetime:
+    """Returns the datetime of an ISO timestamp, a trailing Z included."""
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
@@ -108,7 +112,7 @@ def scrub_line(text: str, limit: int = 300) -> str:
     return text[:indent] + scrub(text, limit)
 
 
-def frames_of(exc: Mapping[str, Any], packages: Collection[str] = ()) -> list[str]:
+def list_app_frames(exc: Mapping[str, Any], packages: Collection[str] = ()) -> list[str]:
     """The app's frames: GlitchTip's in-app ones, plus the app's own packages installed into
     site-packages (a plugin), which GlitchTip counts as library code."""
     frames = ((exc.get("stacktrace") or {}).get("frames")) or []
@@ -121,7 +125,7 @@ def frames_of(exc: Mapping[str, Any], packages: Collection[str] = ()) -> list[st
     return out
 
 
-def digest(app: Mapping[str, Any], gt: Mapping[str, Any], issue: Mapping[str, Any], event: Mapping[str, Any]) -> str:
+def build_issue_body(app: Mapping[str, Any], gt: Mapping[str, Any], issue: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     """Markdown body for a GlitchTip issue: types, scrubbed messages, frames. Nothing else."""
     tags = {t["key"]: t["value"] for t in event.get("tags", [])}
     lines = [
@@ -143,7 +147,7 @@ def digest(app: Mapping[str, Any], gt: Mapping[str, Any], issue: Mapping[str, An
         lines += ["", "### Exception (outermost first)"]
         for exc in excs:
             lines += ["", f"`{exc.get('type')}`: {scrub(exc.get('value')) or '(no message)'}", ""]
-            lines += frames_of(exc, app.get("frame_packages", ())) or ["- (no frames)"]
+            lines += list_app_frames(exc, app.get("frame_packages", ())) or ["- (no frames)"]
     else:
         lines += ["", "### Message", "", scrub(event.get("message") or issue.get("title"))]
     excerpt = log_excerpt(app, issue.get("lastSeen")) if app.get("log_excerpt") else ""
@@ -173,7 +177,7 @@ def release_line(app: Mapping[str, Any], release: str | None) -> str | None:
 def log_excerpt(app: Mapping[str, Any], around: str | None) -> str:
     """The app's container log from LOG_BEFORE before the event to just after it: scrubbed line by
     line, repeats collapsed, the last LOG_LINES lines. Only for apps with "log_excerpt": true."""
-    t = parse_time(around) if around else datetime.now(UTC)
+    t = parse_iso_time(around) if around else datetime.now(UTC)
     rows = []
     # A deploy keeps the old container as <name>-previous until the next one: its log covers
     # errors from just before the deploy.
@@ -183,7 +187,7 @@ def log_excerpt(app: Mapping[str, Any], around: str | None) -> str:
                                 "--until", (t + LOG_AFTER).isoformat(), c],
                                capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
-            log(f"{c}: docker logs failed: {e}")
+            print_log_line(f"{c}: docker logs failed: {e}")
             continue
         for line in (r.stdout + r.stderr).splitlines():
             ts, _, msg = line.partition(" ")
@@ -204,26 +208,33 @@ def log_excerpt(app: Mapping[str, Any], around: str | None) -> str:
 # ---------------------------------------------------------------- github
 
 class GitHub:
+    """The factory app's access to the GitHub issues API."""
     def __init__(self, token: str) -> None:
+        """Keeps the installation token that every request is made with."""
         self.token = token
 
-    def issue(self, repo: str, n: int) -> dict[str, Any]:
-        return http("GET", f"https://api.github.com/repos/{repo}/issues/{n}", self.token)
+    def get_issue(self, repo: str, n: int) -> dict[str, Any]:
+        """Returns GitHub's record of issue n in the repo."""
+        return request_json("GET", f"https://api.github.com/repos/{repo}/issues/{n}", self.token)
 
-    def create(self, repo: str, title: str, body: str, labels: Sequence[str]) -> dict[str, Any]:
+    def create_issue(self, repo: str, title: str, body: str, labels: Sequence[str]) -> dict[str, Any]:
+        """Returns the new issue's `number` and `html_url`; on a dry run it files nothing and returns number 0."""
         if DRY:
-            log(f"--- would file on {repo}: {title}\n{body}\n---")
+            print_log_line(f"--- would file on {repo}: {title}\n{body}\n---")
             return {"number": 0, "html_url": "(dry run)"}
-        return http("POST", f"https://api.github.com/repos/{repo}/issues", self.token,
+        return request_json("POST", f"https://api.github.com/repos/{repo}/issues", self.token,
                     {"title": title, "body": body, "labels": labels})
 
 
-def labels(app: Mapping[str, Any]) -> list[str]:
+def build_incident_labels(app: Mapping[str, Any]) -> list[str]:
+    """Returns the labels of an incident for the app: `incident` and `app:<repo name>`."""
     return ["incident", "app:" + app["repo"].split("/")[1]]
 
 
 class Budget:
+    """How many issues may still be filed: per app in this run, and across all apps today."""
     def __init__(self, state: dict[str, Any]) -> None:
+        """Starts today's count over when the saved state is from an earlier day."""
         today = date.today().isoformat()
         if state.get("filed_day") != today:
             state["filed_day"], state["filed_count"] = today, 0
@@ -231,6 +242,7 @@ class Budget:
         self.run: dict[str, int] = {}
 
     def allows(self, app: str) -> bool:
+        """Returns True when the app may file another issue in this run and today."""
         return self.run.get(app, 0) < MAX_NEW_PER_RUN and self.state["filed_count"] < MAX_NEW_PER_DAY
 
     def spend(self, app: str) -> None:
@@ -263,7 +275,7 @@ STRANGER = "(a comment by someone else)"
 STRANGER_EDITED = "(a comment by someone else, edited after your note)"
 
 
-def thread_entry(t: Mapping[str, Any], trusted: Collection[str], note_at: str) -> tuple[str | None, str]:
+def quote_thread_comment(t: Mapping[str, Any], trusted: Collection[str], note_at: str) -> tuple[str | None, str]:
     """(login, text) of a thread comment. For someone else's comment, login is None and text is a
     placeholder line when it can't be quoted: deleted user, or edited after the note (unseen by the owner).
     A quoted stranger's comment (login given back) has its HTML comments stripped: GitHub hides them."""
@@ -282,13 +294,13 @@ def retro_notes(gh: GitHub, repo: str, n: int, owner: str) -> list[dict[str, Any
     api = f"https://api.github.com/repos/{repo}"
     notes = []
     trusted = trusted_logins(owner)
-    for c in http("GET", f"{api}/issues/{n}/comments?per_page=100", gh.token):
+    for c in request_json("GET", f"{api}/issues/{n}/comments?per_page=100", gh.token):
         if c["user"]["login"] == owner and RETRO_PREFIX.match(c["body"] or ""):
             notes.append({"where": "conversation", "url": c["html_url"], "body": c["body"]})
-    for r in http("GET", f"{api}/pulls/{n}/reviews?per_page=100", gh.token):
+    for r in request_json("GET", f"{api}/pulls/{n}/reviews?per_page=100", gh.token):
         if r["user"]["login"] == owner and RETRO_PREFIX.match(r["body"] or ""):
             notes.append({"where": "review", "url": r["html_url"], "body": r["body"]})
-    inline = http("GET", f"{api}/pulls/{n}/comments?per_page=100", gh.token)
+    inline = request_json("GET", f"{api}/pulls/{n}/comments?per_page=100", gh.token)
     for c in inline:
         if (c["user"] or {}).get("login") == owner and RETRO_PREFIX.match(c["body"] or ""):
             line = c.get("line") or c.get("original_line")
@@ -299,11 +311,12 @@ def retro_notes(gh: GitHub, repo: str, n: int, owner: str) -> list[dict[str, Any
                       and t["created_at"] < c["created_at"] and not RETRO_PREFIX.match(t["body"] or "")]
             notes.append({"where": f"`{c['path']}`" + (f" line {line}" if line else ""),
                           "url": c["html_url"], "body": c["body"], "hunk": hunk,
-                          "thread": [thread_entry(t, trusted, c["created_at"]) for t in thread]})
+                          "thread": [quote_thread_comment(t, trusted, c["created_at"]) for t in thread]})
     return notes
 
 
 def retro_body(repo: str, pr: Mapping[str, Any], notes: Sequence[Mapping[str, Any]], repos: Sequence[str]) -> str:
+    """Returns the markdown body of a retro issue: the PR, the factory's repos, and each of the owner's notes with its diff hunk and earlier thread."""
     outcome = "merged" if pr.get("merged_at") else "closed unmerged"
     out = [f"Retro on {repo}#{pr['number']} \"{pr['title']}\" ({outcome}): {pr['html_url']}", "",
            "Factory repos: " + ", ".join(f"`{r}`" for r in repos),
@@ -330,22 +343,22 @@ def check_retros(cfg: Mapping[str, Any], gh: GitHub, state: dict[str, Any]) -> N
     since = state.setdefault("retro_since", datetime.now(UTC).isoformat())
     seen = state.setdefault("retro_prs", {})
     for repo in repos:
-        prs = http("GET", f"https://api.github.com/repos/{repo}/pulls?state=closed&sort=updated"
+        prs = request_json("GET", f"https://api.github.com/repos/{repo}/pulls?state=closed&sort=updated"
                           f"&direction=desc&per_page=30", gh.token)
         for pr in prs:
             key = f"{repo}#{pr['number']}"
-            if key in seen or not pr["closed_at"] or parse_time(pr["closed_at"]) < parse_time(since):
+            if key in seen or not pr["closed_at"] or parse_iso_time(pr["closed_at"]) < parse_iso_time(since):
                 continue
             notes = retro_notes(gh, repo, pr["number"], owner)
             if notes:
-                created = gh.create(cfg["board"], f"Retro: {key} {pr['title']}"[:200],
+                created = gh.create_issue(cfg["board"], f"Retro: {key} {pr['title']}"[:200],
                                     retro_body(repo, pr, notes, repos), ["retro"])
-                log(f"retro: {key}, {len(notes)} notes -> {created['html_url']}")
+                print_log_line(f"retro: {key}, {len(notes)} notes -> {created['html_url']}")
             if not DRY:
                 seen[key] = pr["closed_at"]
     # Forget PRs closed long ago: the `since` check keeps them out anyway.
     cutoff = datetime.now(UTC) - timedelta(days=60)
-    for key in [k for k, at in seen.items() if parse_time(at) < cutoff]:
+    for key in [k for k, at in seen.items() if parse_iso_time(at) < cutoff]:
         del seen[key]
 
 
@@ -353,10 +366,11 @@ def check_retros(cfg: Mapping[str, Any], gh: GitHub, state: dict[str, Any]) -> N
 
 def check_glitchtip(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, state: dict[str, Any], budget: Budget,
                     gt_token: str) -> None:
+    """Files an issue on the board for each unresolved error of the app in GlitchTip that is new or has come back since its issue was closed, within the filing budget."""
     gt = cfg["glitchtip"]
     base = gt["url"].rstrip("/")
     tracked = state.setdefault("glitchtip", {})
-    issues = http("GET", f"{base}/api/0/projects/{gt['org']}/{app['glitchtip_project']}/issues/"
+    issues = request_json("GET", f"{base}/api/0/projects/{gt['org']}/{app['glitchtip_project']}/issues/"
                   "?query=is:unresolved&limit=100", gt_token)
     for iss in issues:
         if iss.get("level") not in FILED_LEVELS:
@@ -367,21 +381,21 @@ def check_glitchtip(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, 
         if rec:
             if not rec.get("closed_at"):
                 continue
-            if parse_time(iss["lastSeen"]) < parse_time(rec["closed_at"]) + REGRESSION_GRACE:
+            if parse_iso_time(iss["lastSeen"]) < parse_iso_time(rec["closed_at"]) + REGRESSION_GRACE:
                 continue
             regression_of = rec["issue"]
         if not budget.allows(app["name"]):
-            log(f"{key}: over the filing budget, next run")
+            print_log_line(f"{key}: over the filing budget, next run")
             continue
-        event = http("GET", f"{base}/api/0/issues/{iss['id']}/events/latest/", gt_token)
-        body = digest(app, {**gt, "url": gt.get("public_url", base)}, iss, event)
+        event = request_json("GET", f"{base}/api/0/issues/{iss['id']}/events/latest/", gt_token)
+        body = build_issue_body(app, {**gt, "url": gt.get("public_url", base)}, iss, event)
         title = scrub(iss.get("title"), 100)
         if regression_of:
             body = f"Regression: #{regression_of} was closed, and this error came back.\n\n" + body
             title = f"Regression: {title}"
-        created = gh.create(cfg["board"], title, body, labels(app))
+        created = gh.create_issue(cfg["board"], title, body, build_incident_labels(app))
         budget.spend(app["name"])
-        log(f"{key}: filed {created['html_url']}")
+        print_log_line(f"{key}: filed {created['html_url']}")
         if not DRY:
             tracked[key] = {"repo": cfg["board"], "issue": created["number"], "filed_at": datetime.now(UTC).isoformat()}
 
@@ -392,31 +406,33 @@ def sync_closed(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, stat
     for key, rec in state.get("glitchtip", {}).items():
         if not key.startswith(app["name"] + ":") or rec.get("closed_at"):
             continue
-        gh_issue = gh.issue(rec.get("repo", cfg["board"]), rec["issue"])
+        gh_issue = gh.get_issue(rec.get("repo", cfg["board"]), rec["issue"])
         if gh_issue["state"] != "closed":
             continue
         gt_id = key.split(":", 1)[1]
-        log(f"{key}: #{rec['issue']} closed, resolving in GlitchTip")
+        print_log_line(f"{key}: #{rec['issue']} closed, resolving in GlitchTip")
         if not DRY:
-            http("PUT", f"{base}/api/0/issues/{gt_id}/", gt_token, {"status": "resolved"})
+            request_json("PUT", f"{base}/api/0/issues/{gt_id}/", gt_token, {"status": "resolved"})
             rec["closed_at"] = gh_issue["closed_at"]
 
 
 # ---------------------------------------------------------------- containers and http
 
-def inspect(name: str) -> dict[str, Any] | None:
+def inspect_container(name: str) -> dict[str, Any] | None:
+    """Returns docker's inspect record of the container, or None when there is no such container."""
     r = subprocess.run(["docker", "inspect", name], capture_output=True, text=True)
     return json.loads(r.stdout)[0] if r.returncode == 0 else None
 
 
 def check_runtime(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, state: dict[str, Any], budget: Budget) -> None:
+    """Files an issue when one of the app's containers restarted, and sends ntfy when one is gone, stopped, unhealthy or back, or when the app's health URL stops or resumes answering."""
     seen = state.setdefault("containers", {})
     for name in app.get("containers", []):
-        c = inspect(name)
+        c = inspect_container(name)
         prev = seen.get(name)
         if not c:
             if not prev or prev.get("running", True):
-                ntfy(f"{app['name']}: container {name} is gone", "docker inspect finds no such container", "high")
+                send_ntfy(f"{app['name']}: container {name} is gone", "docker inspect finds no such container", "high")
             seen[name] = {"running": False}
             continue
         st = c["State"]
@@ -441,16 +457,16 @@ def check_runtime(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, st
                 f"<!-- factory-relay container={name} -->",
             ])
             if budget.allows(app["name"]):
-                created = gh.create(cfg["board"], f"{name} restarted: {reason}", body, labels(app))
+                created = gh.create_issue(cfg["board"], f"{name} restarted: {reason}", body, build_incident_labels(app))
                 budget.spend(app["name"])
-                log(f"{name}: filed {created['html_url']}")
+                print_log_line(f"{name}: filed {created['html_url']}")
         if prev and prev.get("running", True) != running:
             if running:
-                ntfy(f"{app['name']}: {name} is running again", st["StartedAt"][:19])
+                send_ntfy(f"{app['name']}: {name} is running again", st["StartedAt"][:19])
             else:
-                ntfy(f"{app['name']}: {name} stopped", f"status {st['Status']}, exit {st.get('ExitCode')}", "high")
+                send_ntfy(f"{app['name']}: {name} stopped", f"status {st['Status']}, exit {st.get('ExitCode')}", "high")
         if prev and health == "unhealthy" and prev.get("health") != "unhealthy":
-            ntfy(f"{app['name']}: {name} is unhealthy", "docker healthcheck failing", "high")
+            send_ntfy(f"{app['name']}: {name} is unhealthy", "docker healthcheck failing", "high")
         seen[name] = now
 
     url = app.get("health_url")
@@ -466,16 +482,17 @@ def check_runtime(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, st
         h = state.setdefault("http", {}).setdefault(app["name"], {"down_runs": 0, "alerted": False})
         h["down_runs"] = 0 if ok else h["down_runs"] + 1
         if h["down_runs"] >= 2 and not h["alerted"]:
-            ntfy(f"{app['name']} is down", f"{url} has not answered for two checks", "urgent")
+            send_ntfy(f"{app['name']} is down", f"{url} has not answered for two checks", "urgent")
             h["alerted"] = True
         elif ok and h["alerted"]:
-            ntfy(f"{app['name']} is back up", url)
+            send_ntfy(f"{app['name']} is back up", url)
             h["alerted"] = False
 
 
 # ---------------------------------------------------------------- main
 
 def main() -> int:
+    """Runs one relay pass over every app and the retro check, saves the state, and returns 1 if any step failed, else 0."""
     cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
     gh = GitHub(github_token())
     gt_token = (CONFIG_DIR / "glitchtip-token").read_text().strip()
@@ -502,12 +519,12 @@ def main() -> int:
                 step()
             except Exception as e:  # one app's outage must not stop the others
                 failed = True
-                log(f"{app['name']}: {type(e).__name__}: {e}")
+                print_log_line(f"{app['name']}: {type(e).__name__}: {e}")
     try:
         check_retros(cfg, gh, state)
     except Exception as e:
         failed = True
-        log(f"retro: {type(e).__name__}: {e}")
+        print_log_line(f"retro: {type(e).__name__}: {e}")
     if not DRY:
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=1))

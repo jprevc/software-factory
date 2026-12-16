@@ -1,3 +1,5 @@
+"""The dashboard's pages: one view per tab, and the health check."""
+
 import json
 import os
 import subprocess
@@ -48,6 +50,8 @@ from .usage import HOT, usage_block
 
 @dataclass(frozen=True)
 class Tab:
+    """A tab of the dashboard: its key, label and URL."""
+
     key: str
     label: str
     url: str
@@ -99,6 +103,7 @@ def _context(key: str) -> dict[str, Any]:
 
 
 def now(request: HttpRequest) -> HttpResponse:
+    """Returns the Now tab."""
     return render(request, "core/now.html", _context("now") | {"worktrees": _worktrees(request), "stamp": current_stamp()})
 
 
@@ -249,6 +254,7 @@ def _deploy_chart(data: numbers.FactoryNumbers) -> StackedChart:
 
 
 def metrics(request: HttpRequest) -> HttpResponse:
+    """Returns the Metrics tab for the window and repos in the query."""
     names = numbers.repo_names()
     selected = [r for r in names if r in request.GET.getlist("repo")]
     window = numbers.make_window(request.GET.get("window", ""), timezone.now().date(), numbers.earliest_day())
@@ -295,6 +301,7 @@ def _ledger(reports: list[Report], selected: str | None, shown: int) -> tuple[li
 
 
 def report(request: HttpRequest) -> HttpResponse:
+    """Returns the Report tab for the week in the query, or the live Report."""
     reports = list(Report.objects.order_by("week"))
     param = request.GET.get("week", "")
     now = param == rep.NOW
@@ -404,6 +411,7 @@ def config(request: HttpRequest) -> HttpResponse:
 
 
 def healthz(request: HttpRequest) -> HttpResponse:
+    """Returns "ok" when the database answers, else a 503."""
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
