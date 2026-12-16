@@ -25,7 +25,9 @@ import json
 import subprocess
 import sys
 import webbrowser
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from typing import NoReturn
 
 import factory_app
 import gi
@@ -43,15 +45,15 @@ ROUTER = "software-factory/.github/workflows/factory.yml@"
 TRIGGERS = (".github/workflows/factory.yml", ".github/workflows/self.yml")
 
 
-def gh(*args, stdin=None):
+def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
 
 
-def saved(name=NAME):
+def saved(name: str = NAME) -> str | None:
     return Secret.password_lookup_sync(SCHEMA, {"name": name}, None)
 
 
-def store(name=NAME):
+def store(name: str = NAME) -> None:
     if name not in NAMES:
         sys.exit(f"factory-token: unknown secret {name}; one of {', '.join(NAMES)}")
     if sys.stdin.isatty():
@@ -67,12 +69,12 @@ def store(name=NAME):
     print(f"factory-token: {name} saved in the keyring. `factory-token --all` sets it on your factory repos.")
 
 
-def save(name, value):
+def save(name: str, value: str) -> None:
     Secret.password_store_sync(SCHEMA, {"name": name}, Secret.COLLECTION_DEFAULT, f"software-factory {name}",
                                value, None)
 
 
-def create_app(force=False):
+def create_app(force: bool = False) -> None:
     have = [n for n in NAMES[1:] if saved(n)]
     if have and not force:
         sys.exit(f"factory-token: {' and '.join(have)} already saved; --create-app --force replaces them")
@@ -80,7 +82,7 @@ def create_app(force=False):
     if not user:
         sys.exit("factory-token: gh isn't logged in (`gh auth login`)")
 
-    def ready(url):
+    def ready(url: str) -> None:
         print(f"factory-token: opening {url} (open it yourself if no browser appears). Waiting up to 5 minutes.")
         webbrowser.open(url)
 
@@ -98,20 +100,20 @@ def create_app(force=False):
         print("(no browser opened: use the link above)")
 
 
-def owner():
+def owner() -> str:
     return gh("api", "user", "-q", ".login").stdout.strip()
 
 
-def full(repo):
+def full(repo: str) -> str:
     return repo if "/" in repo else f"{owner()}/{repo}"
 
 
-def has_secret(repo):
+def has_secret(repo: str) -> bool:
     r = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name")
     return NAME in r.stdout.split()
 
 
-def runs_factory(repo):
+def runs_factory(repo: str) -> bool:
     for path in TRIGGERS:
         r = gh("api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw")
         if r.returncode == 0 and ROUTER in r.stdout:
@@ -119,17 +121,17 @@ def runs_factory(repo):
     return False
 
 
-def factory_repos():
+def factory_repos() -> list[str]:
     r = gh("repo", "list", owner(), "--limit", "1000", "--no-archived", "--json", "nameWithOwner")
     if r.returncode:
         sys.exit(f"factory-token: gh repo list failed: {r.stderr.strip()}")
     repos = [x["nameWithOwner"] for x in json.loads(r.stdout)]
     with ThreadPoolExecutor(8) as pool:
         keep = pool.map(lambda repo: has_secret(repo) or runs_factory(repo), repos)
-    return [repo for repo, k in zip(repos, keep) if k]
+    return [repo for repo, k in zip(repos, keep, strict=True) if k]
 
 
-def set_on(repos):
+def set_on(repos: Sequence[str]) -> NoReturn:
     values = {n: v for n in NAMES if (v := saved(n))}
     if NAME not in values:
         sys.exit("factory-token: no token saved. Run `factory-token --store` in a terminal first.")
@@ -147,7 +149,7 @@ def set_on(repos):
     sys.exit(1 if failed else 0)
 
 
-def status():
+def status() -> None:
     print("keyring: " + ", ".join(f"{n} {'saved' if saved(n) else 'missing'}" for n in NAMES))
     for repo in factory_repos():
         r = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[] | .name + \" \" + .updated_at")
@@ -155,7 +157,7 @@ def status():
         print(f"{repo}: " + ", ".join(f"{n} {have[n][:10] if n in have else 'missing'}" for n in NAMES))
 
 
-def main(args):
+def main(args: Sequence[str]) -> None:
     if not args or args[0] in ("-h", "--help"):
         print(__doc__.strip())
     elif args and args[0] == "--store" and len(args) <= 2:

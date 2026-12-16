@@ -23,6 +23,8 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 LABELS = ("incident", "retro", "report", "security")
@@ -81,17 +83,19 @@ class BoardError(Exception):
     pass
 
 
-def render(factory, ref="main"):
+def render(factory: str, ref: str = "main") -> str:
     return CALLER.replace("@FACTORY@", factory).replace("@REF@", ref)
 
 
-def parse_remote(url):
+def parse_remote(url: str) -> str | None:
     """owner/name of a GitHub remote URL (https or ssh), or None."""
     m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url.strip())
     return f"{m[1]}/{m[2]}" if m else None
 
 
-def decide(repo, labels, workflow, wanted, has_secret):
+def decide(
+    repo: Mapping[str, bool] | None, labels: Collection[str], workflow: str | None, wanted: str, has_secret: bool
+) -> list[tuple[str, str]]:
     """What init must do. repo: None (missing) or {"private": bool}; labels: names that exist;
     workflow: the caller now on the board, or None; returns [(step, "created" | "repaired" | "fine")]."""
     if repo is not None and not repo["private"]:
@@ -108,22 +112,22 @@ def decide(repo, labels, workflow, wanted, has_secret):
     return steps
 
 
-def gh(*args, stdin=None):
+def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
 
 
-def gh_ok(*args, stdin=None):
+def gh_ok(*args: str, stdin: str | None = None) -> str:
     r = gh(*args, stdin=stdin)
     if r.returncode:
         raise BoardError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()}")
     return r.stdout
 
 
-def full(repo):
+def full(repo: str) -> str:
     return repo if "/" in repo else f"{gh_ok('api', 'user', '-q', '.login').strip()}/{repo}"
 
 
-def origin_repo():
+def origin_repo() -> str:
     r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "remote", "get-url", "origin"],
                        capture_output=True, text=True)
     found = parse_remote(r.stdout) if r.returncode == 0 else None
@@ -132,21 +136,31 @@ def origin_repo():
     return found
 
 
-def read_state(repo):
+@dataclass
+class RepoState:
+    """What exists on the board repo now. info is None when the repo is missing."""
+
+    info: dict[str, bool] | None = None
+    labels: set[str] = field(default_factory=set)
+    workflow: str | None = None
+    has_secret: bool = False
+
+
+def read_state(repo: str) -> RepoState:
     r = gh("api", f"repos/{repo}")
     if r.returncode:
         if "Not Found" in r.stderr or "404" in r.stderr:
-            return None, set(), None, False
+            return RepoState()
         raise BoardError(f"gh api repos/{repo} failed: {r.stderr.strip()}")
     info = {"private": json.loads(r.stdout)["private"]}
     labels = set(gh_ok("api", f"repos/{repo}/labels", "--paginate", "-q", ".[].name").split())
     w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
     workflow = base64.b64decode(json.loads(w.stdout)["content"]).decode() if w.returncode == 0 else None
     secrets = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name").stdout.split()
-    return info, labels, workflow, SECRET in secrets
+    return RepoState(info, labels, workflow, SECRET in secrets)
 
 
-def put_workflow(repo, content):
+def put_workflow(repo: str, content: str) -> None:
     args = ["api", "-X", "PUT", f"repos/{repo}/contents/{WORKFLOW}", "-f", "message=Set the factory's caller workflow",
             "-f", f"content={base64.b64encode(content.encode()).decode()}"]
     w = gh("api", f"repos/{repo}/contents/{WORKFLOW}")
@@ -155,10 +169,10 @@ def put_workflow(repo, content):
     gh_ok(*args)
 
 
-def init(repo, factory, ref):
+def init(repo: str, factory: str, ref: str) -> None:
     wanted = render(factory, ref)
-    info, labels, workflow, has_secret = read_state(repo)
-    steps = decide(info, labels, workflow, wanted, has_secret)
+    state = read_state(repo)
+    steps = decide(state.info, state.labels, state.workflow, wanted, state.has_secret)
     for step, what in steps:
         if what == "fine":
             print(f"{step}: already fine")
@@ -181,7 +195,7 @@ def init(repo, factory, ref):
           "(docs/how-it-works.md, loop 2).")
 
 
-def main(argv):
+def main(argv: Sequence[str]) -> None:
     p = argparse.ArgumentParser(prog="factory-board", description="Create or repair the factory's private board.")
     p.add_argument("command", choices=["init"])
     p.add_argument("repo", nargs="?")

@@ -10,7 +10,14 @@ ignore = ["E501"]  # line length is the formatter's job
 
 [tool.mypy]
 python_version = "3.12"
-# Most code isn't annotated; still type-check the bodies of unannotated functions.
+mypy_path = "bin"
 check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
+
+# PyGObject has no stubs; bin/factory-token imports it for the keyring.
+[[tool.mypy.overrides]]
+module = ["gi", "gi.repository"]
+ignore_missing_imports = true

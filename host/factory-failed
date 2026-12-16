@@ -22,8 +22,10 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 
 NTFY = Path(os.environ.get("FACTORY_NTFY", Path.home() / ".local/bin/notify-ntfy.sh"))
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "factory-failed"
@@ -38,7 +40,7 @@ EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)):")
 ERRORISH = re.compile(r"error|exception|traceback|fail|fatal", re.I)
 
 
-def relay():
+def relay() -> ModuleType:
     """The relay's module, for its masking and labels: it has no .py suffix, and it sits beside this script."""
     path = str(Path(__file__).resolve().parent / "factory-relay")
     loader = importlib.machinery.SourceFileLoader("factory_relay", path)
@@ -64,12 +66,12 @@ def error_line(log: str) -> tuple[str, str]:
     return "", lines[-1] if lines else ""
 
 
-def fingerprint(unit: str, log: str, scrub) -> str:
+def fingerprint(unit: str, log: str, scrub: Callable[[str], str]) -> str:
     kind, line = error_line(log)
     return f"{unit}|{kind or scrub(line)}"
 
 
-def incident(unit: str, log: str, rl) -> tuple[str, str]:
+def incident(unit: str, log: str, rl: ModuleType) -> tuple[str, str]:
     """Title and masked body: nothing from the journal reaches GitHub unscrubbed."""
     _, line = error_line(log)
     title = f"{unit} failed: {rl.scrub(line, 100)}".rstrip(": ")
