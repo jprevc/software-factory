@@ -1,7 +1,7 @@
 # The adapter for factory-shots (tools/): how to start this app, and which pages to shoot.
 serve  = "scripts/demo-server {port} {db}"
 health = "/healthz"
-host   = "bosgame:8600"  # the dashboard only answers to this host
+host   = "factory.test:8600"  # the dashboard only answers to this host; scripts/demo-server sets it
 [pages]
 now = "/"
 activity = "/activity"

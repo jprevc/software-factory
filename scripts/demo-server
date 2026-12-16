@@ -4,7 +4,8 @@
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: scripts/demo-server <port> <db>" >&2; exit 2; }
 port=$1
-export FACTORY_DASHBOARD_DB=$2 FACTORY_DASHBOARD_DEBUG=1
+# A fixed made-up host, so no tracked file needs a real one: .factory/shots.toml's host matches it.
+export FACTORY_DASHBOARD_DB=$2 FACTORY_DASHBOARD_DEBUG=1 FACTORY_CANONICAL_HOST=factory.test:8600
 cd "$(dirname "$0")/../dashboard"
 uv run --quiet --project . python manage.py migrate --noinput >/dev/null
 uv run --quiet --project . python manage.py shell -c "exec(open('../scripts/demo_data.py').read())"

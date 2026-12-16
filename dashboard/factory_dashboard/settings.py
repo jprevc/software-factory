@@ -8,7 +8,7 @@ SECRET_KEY = "factory-dashboard-lan-only-no-sessions-no-secrets"
 DEBUG = os.environ.get("FACTORY_DASHBOARD_DEBUG") == "1"
 ALLOWED_HOSTS = ["*"]
 
-CANONICAL_HOST = "bosgame:8600"
+CANONICAL_HOST = os.environ.get("FACTORY_CANONICAL_HOST") or "bosgame:8600"  # host.env sets it (docs/setup.md)
 
 INSTALLED_APPS = [
     "django.contrib.staticfiles",

@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=%h/Documents/git/software-factory/host/factory-ping
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=/bin/sh -c 'exec "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/host/factory-ping"'
 Environment=FACTORY_PING_SECRET_FILE=%h/.config/factory-ping/secret
 Restart=on-failure
 RestartSec=10

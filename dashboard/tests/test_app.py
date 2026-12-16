@@ -48,3 +48,20 @@ def test_settings_configure_wal_without_atomic_requests(settings: Settings) -> N
     assert db["OPTIONS"]["transaction_mode"] == "IMMEDIATE"
     assert db["OPTIONS"]["timeout"] == 20
     assert not db.get("ATOMIC_REQUESTS")
+
+
+def test_host_names_follow_the_environment() -> None:
+    import os
+    import subprocess
+    import sys
+
+    code = "import django; django.setup(); from factory_dashboard import settings; from core import local; print(settings.CANONICAL_HOST, local.FACTORY_REPO)"
+
+    def names(**env: str) -> str:
+        base = {k: v for k, v in os.environ.items() if k not in ("FACTORY_CANONICAL_HOST", "FACTORY_REPO")}
+        base["DJANGO_SETTINGS_MODULE"] = "factory_dashboard.settings"
+        out = subprocess.run([sys.executable, "-c", code], env=base | env, capture_output=True, text=True, check=True, cwd=Path(__file__).parent.parent)
+        return out.stdout.strip()
+
+    assert names() == "bosgame:8600 jprevc/software-factory"
+    assert names(FACTORY_CANONICAL_HOST="box.lan:9000", FACTORY_REPO="me/factory") == "box.lan:9000 me/factory"

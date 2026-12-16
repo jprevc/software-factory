@@ -6,7 +6,7 @@ A Django project (ADR 0012). Python 3.12, managed with `uv`.
 
     uv run --project dashboard python manage.py runserver
 
-The database is `~/.local/state/factory-dashboard/db.sqlite3`; set `FACTORY_DASHBOARD_DB` to use another file (tests use `:memory:`). Any Host other than `bosgame:8600` redirects there, so browse a dev server via `curl -H 'Host: bosgame:8600'` or an `/etc/hosts` entry, or hit `/healthz`, which is exempt.
+The database is `~/.local/state/factory-dashboard/db.sqlite3`; set `FACTORY_DASHBOARD_DB` to use another file (tests use `:memory:`). Any Host other than `FACTORY_CANONICAL_HOST` (default `bosgame:8600`, set in `host.env`) redirects there, so browse a dev server via `curl -H 'Host: bosgame:8600'` or an `/etc/hosts` entry, or hit `/healthz`, which is exempt.
 
 ## Collect
 
@@ -45,7 +45,7 @@ The factory installs nothing here; the Owner does, during the cutover.
 
         curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=~/.local/bin UV_NO_MODIFY_PATH=1 sh
 
-2. Clone the repo to `~/Documents/git/software-factory` and set up the venv and database:
+2. Clone the repo to `~/Documents/git/software-factory` (or set `FACTORY_CHECKOUT` in `~/.config/factory-relay/host.env`, which `deploy-factory-host` creates; see [docs/setup.md](../docs/setup.md#set-these-in-hostenv)) and set up the venv and database:
 
         cd ~/Documents/git/software-factory/dashboard
         ~/.local/bin/uv sync --locked --no-dev
