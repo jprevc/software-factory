@@ -76,9 +76,9 @@ Repos with Python code (a `pyproject.toml` or `*.py` files).
     disallow_untyped_defs = true
     disallow_incomplete_defs = true
 
-A test function returns `-> None`; a fixture's parameters and return carry real types. Remove any override that loosens these flags for any module, tests included.
+Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count too: the check command lists them by shebang (`#!` line containing `python3`, whatever the path) and passes them to `mypy` beside the `.py` files, so none escapes the run. A test function returns `-> None`; a fixture's parameters and return carry real types. Remove any override that loosens these flags for any module, tests included.
 
-**Source:** https://github.com/jprevc/software-factory/pull/49#discussion_r4892500638
+**Source:** https://github.com/jprevc/software-factory/pull/49#discussion_r4892500638, refined on https://github.com/jprevc/software-factory/pull/253#discussion_r4941913053
 
 ## A docstring or comment opens with what the code returns
 
