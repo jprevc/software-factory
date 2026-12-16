@@ -7,10 +7,13 @@ cd "$(dirname "$0")/.."
 echo "== python: ruff and mypy"
 # The tool versions are pinned once, in dashboard/pyproject.toml's dev group.
 py_files=()
-for f in $(grep -l '^#!/usr/bin/env python3' host/* bin/* scripts/* 2>/dev/null); do
-  py_files+=("$f")
+# Every Python file, whatever its shebang or suffix.
+for f in $(grep -l '^#!.*python3' host/* bin/* scripts/* 2>/dev/null) bin/*.py scripts/*.py host/*.py; do
+  [ -f "$f" ] && py_files+=("$f")
 done
-uv run --quiet --locked --project dashboard ruff check "${py_files[@]}"
+# demo_data.py imports the dashboard's models, so the dashboard step type-checks it with its Django plugin.
+mapfile -t py_files < <(printf '%s\n' "${py_files[@]}" | sort -u | grep -v '^scripts/demo_data.py$')
+uv run --quiet --locked --project dashboard ruff check "${py_files[@]}" scripts/demo_data.py
 uv run --quiet --locked --project dashboard mypy --scripts-are-modules "${py_files[@]}"
 
 echo "== dashboard"
@@ -18,7 +21,7 @@ dash() { uv run --quiet --locked --project "$ROOT/dashboard" "$@"; }
 ROOT=$PWD
 export FACTORY_DASHBOARD_DB=:memory:
 dash ruff check dashboard
-(cd dashboard && dash mypy .)
+(cd dashboard && dash mypy . ../scripts/demo_data.py --disallow-untyped-defs --disallow-incomplete-defs)
 (cd dashboard && dash pytest -q)
 (cd dashboard && dash python manage.py check)
 (cd dashboard && dash python manage.py makemigrations --check --dry-run)

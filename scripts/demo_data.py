@@ -7,9 +7,17 @@ Add a row here when a page needs data it doesn't show yet.
 import random
 from datetime import timedelta
 
+from core.models import (
+    Collection,
+    Deploy,
+    Event,
+    HostState,
+    Report,
+    Run,
+    UsageReading,
+    WorkItem,
+)
 from django.utils import timezone
-
-from core.models import Collection, Deploy, Event, HostState, Report, Run, UsageReading, WorkItem
 
 rng = random.Random(7)
 now = timezone.now()

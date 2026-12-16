@@ -9,7 +9,7 @@ import secrets
 import threading
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 NEW_APP = "https://github.com/settings/apps/new"
@@ -23,7 +23,7 @@ class AppError(Exception):
     """Nothing was saved; the message says why."""
 
 
-def manifest(user, redirect_url):
+def manifest(user: str, redirect_url: str) -> dict[str, Any]:
     return {
         "name": f"{user}-factory",
         "url": REPO_URL,
@@ -34,7 +34,7 @@ def manifest(user, redirect_url):
     }
 
 
-def form_page(man, state):
+def form_page(man: Mapping[str, Any], state: str) -> str:
     action = f"{NEW_APP}?state={urllib.parse.quote(state)}"
     return (
         "<!doctype html><meta charset=utf-8><title>Create the factory app</title>"
@@ -45,7 +45,7 @@ def form_page(man, state):
     )
 
 
-def callback_code(query, state):
+def callback_code(query: str, state: str) -> str:
     """The `code` of a callback's query string, or AppError when the state is wrong or the code missing."""
     q = urllib.parse.parse_qs(query)
     got = q.get("state", [""])[0]
@@ -57,7 +57,7 @@ def callback_code(query, state):
     return code
 
 
-def post_conversion(code):
+def post_conversion(code: str) -> dict[str, Any]:
     req = urllib.request.Request(CONVERSION.format(code=urllib.parse.quote(code)), data=b"", method="POST",
                                  headers={"Accept": "application/vnd.github+json"})
     try:
@@ -67,7 +67,7 @@ def post_conversion(code):
         raise AppError(f"GitHub refused the code ({type(e).__name__}): not saving anything") from None
 
 
-def convert(code, post: Callable[[str], dict[str, Any]] = post_conversion):
+def convert(code: str, post: Callable[[str], dict[str, Any]] = post_conversion) -> tuple[str, str, str]:
     """Exchange the code: (app id, private key, the app's page)."""
     data = post(code)
     try:
@@ -76,14 +76,14 @@ def convert(code, post: Callable[[str], dict[str, Any]] = post_conversion):
         raise AppError("GitHub's answer has no id or key: not saving anything") from None
 
 
-def wait_for_callback(user, timeout=300, on_ready: Callable[[str], None] = print):
+def wait_for_callback(user: str, timeout: float = 300, on_ready: Callable[[str], None] = print) -> str:
     """Serve the form on 127.0.0.1 until one callback arrives; return its code. Raises AppError."""
     state = secrets.token_urlsafe(24)
     result: dict[str, Any] = {}
     done = threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
+        def do_GET(self) -> None:
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/":
                 man = manifest(user, f"http://127.0.0.1:{server.server_port}/callback")
@@ -99,7 +99,7 @@ def wait_for_callback(user, timeout=300, on_ready: Callable[[str], None] = print
             else:
                 self.reply(404, "")
 
-        def reply(self, status, body):
+        def reply(self, status: int, body: str) -> None:
             data = body.encode()
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -107,7 +107,7 @@ def wait_for_callback(user, timeout=300, on_ready: Callable[[str], None] = print
             self.end_headers()
             self.wfile.write(data)
 
-        def log_message(self, *a):
+        def log_message(self, format: str, *args: Any) -> None:
             pass
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)

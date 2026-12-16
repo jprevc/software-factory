@@ -27,8 +27,10 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 CONFIG_DIR = Path.home() / ".config/factory-relay"
 STATE_DIR = Path.home() / ".local/state/factory-relay"
@@ -49,11 +51,11 @@ RETRO_HUNK_LINES = 12
 DRY = "--dry-run" in sys.argv
 
 
-def log(*a):
+def log(*a: object) -> None:
     print(*a, flush=True)
 
 
-def http(method, url, token, body=None):
+def http(method: str, url: str, token: str, body: Mapping[str, Any] | None = None) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {token}")
@@ -69,25 +71,25 @@ def http(method, url, token, body=None):
     return json.loads(raw) if raw else None
 
 
-def ntfy(title, msg, prio="default"):
+def ntfy(title: str, msg: str, prio: str = "default") -> None:
     log(f"ntfy [{prio}] {title}: {msg}")
     if not DRY and NTFY.exists():
         subprocess.run([str(NTFY), title, msg, prio], check=False)
 
 
-def github_token():
+def github_token() -> str:
     """The factory app's installation token (factory-github-token caches it), or the old personal token."""
     return subprocess.run([str(Path.home() / ".local/bin/factory-github-token")],
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def parse_time(s):
+def parse_time(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
 # ---------------------------------------------------------------- scrubbing
 
-def scrub(text, limit=300):
+def scrub(text: object, limit: int = 300) -> str:
     """Leave the shape of a message, not its data."""
     if not text:
         return ""
@@ -100,13 +102,13 @@ def scrub(text, limit=300):
     return t[:limit] + ("…" if len(t) > limit else "")
 
 
-def scrub_line(text, limit=300):
+def scrub_line(text: str, limit: int = 300) -> str:
     """scrub() for a log line: keeps the indentation a traceback needs."""
     indent = len(text) - len(text.lstrip())
     return text[:indent] + scrub(text, limit)
 
 
-def frames_of(exc, packages=()):
+def frames_of(exc: Mapping[str, Any], packages: Collection[str] = ()) -> list[str]:
     """The app's frames: GlitchTip's in-app ones, plus the app's own packages installed into
     site-packages (a plugin), which GlitchTip counts as library code."""
     frames = ((exc.get("stacktrace") or {}).get("frames")) or []
@@ -119,7 +121,7 @@ def frames_of(exc, packages=()):
     return out
 
 
-def digest(app, gt, issue, event):
+def digest(app: Mapping[str, Any], gt: Mapping[str, Any], issue: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     """Markdown body for a GlitchTip issue: types, scrubbed messages, frames. Nothing else."""
     tags = {t["key"]: t["value"] for t in event.get("tags", [])}
     lines = [
@@ -159,7 +161,7 @@ def digest(app, gt, issue, event):
     return "\n".join(lines)
 
 
-def release_line(app, release):
+def release_line(app: Mapping[str, Any], release: str | None) -> str | None:
     """`core-plugin` releases name one commit per deployed repo: the app's, then its `deploy_also`."""
     repos = [app["repo"], *(d["repo"] for d in app.get("deploy_also", []))]
     parts = (release or "").split("-")
@@ -168,7 +170,7 @@ def release_line(app, release):
     return None
 
 
-def log_excerpt(app, around):
+def log_excerpt(app: Mapping[str, Any], around: str | None) -> str:
     """The app's container log from LOG_BEFORE before the event to just after it: scrubbed line by
     line, repeats collapsed, the last LOG_LINES lines. Only for apps with "log_excerpt": true."""
     t = parse_time(around) if around else datetime.now(UTC)
@@ -202,13 +204,13 @@ def log_excerpt(app, around):
 # ---------------------------------------------------------------- github
 
 class GitHub:
-    def __init__(self, token):
+    def __init__(self, token: str) -> None:
         self.token = token
 
-    def issue(self, repo, n):
+    def issue(self, repo: str, n: int) -> dict[str, Any]:
         return http("GET", f"https://api.github.com/repos/{repo}/issues/{n}", self.token)
 
-    def create(self, repo, title, body, labels):
+    def create(self, repo: str, title: str, body: str, labels: Sequence[str]) -> dict[str, Any]:
         if DRY:
             log(f"--- would file on {repo}: {title}\n{body}\n---")
             return {"number": 0, "html_url": "(dry run)"}
@@ -216,22 +218,22 @@ class GitHub:
                     {"title": title, "body": body, "labels": labels})
 
 
-def labels(app):
+def labels(app: Mapping[str, Any]) -> list[str]:
     return ["incident", "app:" + app["repo"].split("/")[1]]
 
 
 class Budget:
-    def __init__(self, state):
+    def __init__(self, state: dict[str, Any]) -> None:
         today = date.today().isoformat()
         if state.get("filed_day") != today:
             state["filed_day"], state["filed_count"] = today, 0
         self.state = state
-        self.run = {}
+        self.run: dict[str, int] = {}
 
-    def allows(self, app):
+    def allows(self, app: str) -> bool:
         return self.run.get(app, 0) < MAX_NEW_PER_RUN and self.state["filed_count"] < MAX_NEW_PER_DAY
 
-    def spend(self, app):
+    def spend(self, app: str) -> None:
         """Counts an issue once it is filed, so a failed attempt costs nothing."""
         self.run[app] = self.run.get(app, 0) + 1
         self.state["filed_count"] += 1
@@ -239,7 +241,7 @@ class Budget:
 
 # ---------------------------------------------------------------- loop 3: retro
 
-def factory_repos(cfg):
+def factory_repos(cfg: Mapping[str, Any]) -> list[str]:
     """Every repo the factory works in: each app's repos, then the factory's own."""
     repos = []
     for a in cfg["apps"]:
@@ -251,7 +253,7 @@ def factory_repos(cfg):
     return repos + ([factory] if factory not in repos else [])
 
 
-def trusted_logins(owner):
+def trusted_logins(owner: str) -> set[str]:
     """Whose words may reach the retro agent: the owner, the factory's app and the Claude app."""
     return {owner.lower(), f"{owner.lower()}-factory[bot]", "claude[bot]"}
 
@@ -261,7 +263,7 @@ STRANGER = "(a comment by someone else)"
 STRANGER_EDITED = "(a comment by someone else, edited after your note)"
 
 
-def thread_entry(t, trusted, note_at):
+def thread_entry(t: Mapping[str, Any], trusted: Collection[str], note_at: str) -> tuple[str | None, str]:
     """(login, text) of a thread comment. For someone else's comment, login is None and text is a
     placeholder line when it can't be quoted: deleted user, or edited after the note (unseen by the owner).
     A quoted stranger's comment (login given back) has its HTML comments stripped: GitHub hides them."""
@@ -275,7 +277,7 @@ def thread_entry(t, trusted, note_at):
     return (login, HTML_COMMENT.sub("", t["body"] or ""))
 
 
-def retro_notes(gh, repo, n, owner):
+def retro_notes(gh: GitHub, repo: str, n: int, owner: str) -> list[dict[str, Any]]:
     """The owner's `factory:` comments on a PR: conversation, review bodies and inline comments."""
     api = f"https://api.github.com/repos/{repo}"
     notes = []
@@ -301,7 +303,7 @@ def retro_notes(gh, repo, n, owner):
     return notes
 
 
-def retro_body(repo, pr, notes, repos):
+def retro_body(repo: str, pr: Mapping[str, Any], notes: Sequence[Mapping[str, Any]], repos: Sequence[str]) -> str:
     outcome = "merged" if pr.get("merged_at") else "closed unmerged"
     out = [f"Retro on {repo}#{pr['number']} \"{pr['title']}\" ({outcome}): {pr['html_url']}", "",
            "Factory repos: " + ", ".join(f"`{r}`" for r in repos),
@@ -321,7 +323,7 @@ def retro_body(repo, pr, notes, repos):
     return "\n".join(out)
 
 
-def check_retros(cfg, gh, state):
+def check_retros(cfg: Mapping[str, Any], gh: GitHub, state: dict[str, Any]) -> None:
     """Loop 3's trigger: a closed PR with `factory:` notes becomes one `retro` issue on the board."""
     repos = factory_repos(cfg)
     owner = repos[0].split("/")[0]
@@ -349,7 +351,8 @@ def check_retros(cfg, gh, state):
 
 # ---------------------------------------------------------------- glitchtip
 
-def check_glitchtip(cfg, app, gh, state, budget, gt_token):
+def check_glitchtip(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, state: dict[str, Any], budget: Budget,
+                    gt_token: str) -> None:
     gt = cfg["glitchtip"]
     base = gt["url"].rstrip("/")
     tracked = state.setdefault("glitchtip", {})
@@ -383,7 +386,7 @@ def check_glitchtip(cfg, app, gh, state, budget, gt_token):
             tracked[key] = {"repo": cfg["board"], "issue": created["number"], "filed_at": datetime.now(UTC).isoformat()}
 
 
-def sync_closed(cfg, app, gh, state, gt_token):
+def sync_closed(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, state: dict[str, Any], gt_token: str) -> None:
     """A closed GitHub issue resolves its GlitchTip issue, so a recurrence shows up as unresolved."""
     base = cfg["glitchtip"]["url"].rstrip("/")
     for key, rec in state.get("glitchtip", {}).items():
@@ -401,12 +404,12 @@ def sync_closed(cfg, app, gh, state, gt_token):
 
 # ---------------------------------------------------------------- containers and http
 
-def inspect(name):
+def inspect(name: str) -> dict[str, Any] | None:
     r = subprocess.run(["docker", "inspect", name], capture_output=True, text=True)
     return json.loads(r.stdout)[0] if r.returncode == 0 else None
 
 
-def check_runtime(cfg, app, gh, state, budget):
+def check_runtime(cfg: Mapping[str, Any], app: Mapping[str, Any], gh: GitHub, state: dict[str, Any], budget: Budget) -> None:
     seen = state.setdefault("containers", {})
     for name in app.get("containers", []):
         c = inspect(name)
@@ -472,7 +475,7 @@ def check_runtime(cfg, app, gh, state, budget):
 
 # ---------------------------------------------------------------- main
 
-def main():
+def main() -> int:
     cfg = json.loads((CONFIG_DIR / "apps.json").read_text())
     gh = GitHub(github_token())
     gt_token = (CONFIG_DIR / "glitchtip-token").read_text().strip()
