@@ -140,3 +140,29 @@ Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count to
     **A record is a dataclass:** a value with named parts is a dataclass (a pydantic model where it validates input), not a tuple read by index or a dict with fixed keys. A hint that nests containers more than one level deep (`dict[K, dict[str, tuple[str, set[str]]]]`) or returns a tuple of unlike things is a finding: name the parts as a dataclass, so the code reads `item.evidence`, not `item[1]`. A short-lived local tuple, such as a `for key, value in ...` pair, stays a tuple. This extends "Type hints say what the code does": the dataclass is the named type for a record.
 
 **Source:** https://github.com/jprevc/debate-skill/pull/51#discussion_r4926463941
+
+## Missing docstrings are a lint error
+
+**Kind:** check
+**Rule:** Every public module, class, function and method has a docstring, enforced by ruff's `D1` rules.
+**How:** add `"D1"` to `select` in `[tool.ruff.lint]`; the check command and CI run `ruff check`. Tests, migrations and `__init__.py` package markers name what they do, so they are exempt; in a Django repo also ignore `D105`, `D106`, `D107` (magic methods, nested `Meta`, `__init__`). Executable scripts without a `.py` suffix are passed to `ruff check` too (see "All Python code is fully annotated"). For example:
+
+    [tool.ruff.lint]
+    select = ["E", "W", "F", "I", "B", "UP", "SIM", "D1"]
+
+    [tool.ruff.lint.per-file-ignores]
+    "**/tests/**" = ["D1"]
+    "**/migrations/**" = ["D1"]
+    "**/__init__.py" = ["D104"]
+
+**Source:** https://github.com/jprevc/software-factory/pull/271#issuecomment-7762937096
+
+## Every Python file, scripts included
+
+**Kind:** standard
+**Rule:** Every Python rule binds every Python file, including extension-less scripts.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Every Python file, scripts included:** every Python rule here binds every Python file, including extension-less scripts (`bin/`, `scripts/`, `host/`); a finding in a script is a finding like any other. Ruff's `D1` rules enforce the missing docstrings in the check command.
+
+**Source:** https://github.com/jprevc/software-factory/pull/271#issuecomment-7762937096
