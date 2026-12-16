@@ -1,3 +1,5 @@
+"""Template tags and filters the pages share."""
+
 from datetime import datetime
 from typing import Any
 
@@ -60,11 +62,13 @@ def fold(i: int, shown: int) -> bool:
 
 @register.filter
 def sub(a: int, b: int) -> int:
+    """Returns `a` minus `b`."""
     return a - b
 
 
 @register.filter
 def nth(items: list[Any], i: int) -> Any:
+    """Returns the item at index `i`."""
     return items[i]
 
 

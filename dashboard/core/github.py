@@ -16,6 +16,8 @@ LOW_RATE_FRACTION = 0.2
 
 @dataclass
 class Response:
+    """What a GitHub request got back: the status, the headers and the body."""
+
     status: int
     headers: dict[str, str]  # names in lower case
     body: bytes
@@ -26,6 +28,8 @@ Transport = Callable[..., Response]
 
 
 class GitHubError(Exception):
+    """Raised when a GitHub request fails in a way the caller cannot go on from."""
+
     pass
 
 
@@ -35,6 +39,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def urllib_transport(url: str, headers: dict[str, str], *, method: str = "GET", body: bytes | None = None) -> Response:
+    """Returns the response to a request, without following redirects; an HTTP error status comes back as a Response, not an exception."""
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(urllib.request.Request(url, headers=headers, method=method, data=body), timeout=30) as resp:
@@ -64,6 +69,8 @@ def mint_dashboard_token() -> str:
 
 @dataclass
 class Client:
+    """A GitHub API client that caches by ETag and counts its calls, errors and rate limit."""
+
     transport: Transport
     token: str = ""
     cache: dict[str, tuple[str, str]] = field(default_factory=dict)  # url -> (etag, body)

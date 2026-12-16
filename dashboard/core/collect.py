@@ -70,6 +70,7 @@ def parse_job(name: str) -> tuple[str, int | str] | None:
 
 
 def ts(value: str | None) -> datetime | None:
+    """Returns the ISO timestamp as a datetime, or None when it is empty or None."""
     return datetime.fromisoformat(value) if value else None
 
 
@@ -83,6 +84,8 @@ def comment_line(body: str) -> str | None:
 
 @dataclass(frozen=True)
 class CiState:
+    """A commit's CI result: the state, and when its checks started and completed (None when unknown)."""
+
     state: str
     started_at: datetime | None
     completed_at: datetime | None
@@ -107,6 +110,8 @@ def ci_state(check_runs: list[dict[str, Any]]) -> CiState:
 
 @dataclass
 class ItemData:
+    """A tracked issue or PR as one collection read it, with its new Events, ready to store."""
+
     kind: str
     repo: str
     number: int
@@ -131,6 +136,8 @@ def _unexpired_artifacts_of(client: Client, repo: str, run_id: int) -> list[dict
 
 @dataclass
 class RunData:
+    """A workflow Run as one collection read it, with its metrics when its artifact is there, ready to store."""
+
     repo: str
     run_id: int
     job: str
@@ -142,6 +149,8 @@ class RunData:
 
 
 class Collector:
+    """Reads one collection's worth of issues, PRs and Runs from GitHub into memory, without touching the database."""
+
     def __init__(self, client: Client, board: str, repos: list[str], now: datetime, since: datetime | None, known: dict[tuple[str, int], str], *, run_pages: int = RUN_PAGES):
         self.client = client
         self.board = board
@@ -204,6 +213,7 @@ class Collector:
     # -- issues, PRs
 
     def issues(self, repo: str) -> None:
+        """Reads the repo's recently changed and open issues (not PRs) into the collector."""
         for i in self._recent_and_open(f"/repos/{repo}/issues"):
             if "pull_request" not in i:
                 self._issue(repo, i)
@@ -237,6 +247,7 @@ class Collector:
         }, changed, events))
 
     def pulls(self, repo: str) -> None:
+        """Reads the repo's recently changed and open PRs into the collector."""
         for p in self._recent_and_open(f"/repos/{repo}/pulls"):
             self._pull(repo, p)
 
@@ -387,6 +398,7 @@ def bump_stamp() -> None:
 
 
 def current_stamp() -> int:
+    """Returns the current change stamp, 0 when none has been written."""
     return ChangeStamp.objects.values_list("value", flat=True).filter(id=1).first() or 0
 
 
@@ -410,6 +422,7 @@ def linked_item(r: RunData, items: dict[tuple[str, int], WorkItem]) -> WorkItem 
 
 
 def write(collector: Collector, started: datetime, duration: float) -> Collection:
+    """Writes what the collector read to the database in one transaction and returns the Collection that records it."""
     client = collector.client
     with transaction.atomic():
         items: dict[tuple[str, int], WorkItem] = {}

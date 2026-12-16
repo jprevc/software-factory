@@ -24,6 +24,7 @@ class AppError(Exception):
 
 
 def manifest(user: str, redirect_url: str) -> dict[str, Any]:
+    """Returns the GitHub App manifest for the user's factory app: its name, permissions and redirect URL."""
     return {
         "name": f"{user}-factory",
         "url": REPO_URL,
@@ -35,6 +36,7 @@ def manifest(user: str, redirect_url: str) -> dict[str, Any]:
 
 
 def form_page(man: Mapping[str, Any], state: str) -> str:
+    """Returns the HTML page that posts the manifest to GitHub as soon as it loads."""
     action = f"{NEW_APP}?state={urllib.parse.quote(state)}"
     return (
         "<!doctype html><meta charset=utf-8><title>Create the factory app</title>"
@@ -58,6 +60,7 @@ def callback_code(query: str, state: str) -> str:
 
 
 def post_conversion(code: str) -> dict[str, Any]:
+    """Returns GitHub's answer for the manifest code (the app's id, key and page); raises AppError when GitHub refuses it."""
     req = urllib.request.Request(CONVERSION.format(code=urllib.parse.quote(code)), data=b"", method="POST",
                                  headers={"Accept": "application/vnd.github+json"})
     try:

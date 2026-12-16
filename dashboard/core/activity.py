@@ -66,6 +66,8 @@ class Stop:
 
 @dataclass
 class Thread:
+    """A conversation on the Activity tab: an issue or PR with its Events, newest last."""
+
     key: str
     kind: str
     title: str
@@ -84,10 +86,12 @@ class Thread:
 
     @property
     def kinds(self) -> set[str]:
+        """Returns the kinds the thread is filtered under: its own, plus "pr" when it has an Agent PR."""
         return {self.kind} | ({"pr"} if self.pr else set())
 
     @property
     def pr_ref(self) -> str:
+        """Returns the PR's short reference such as "app#12", or "" when the thread has no PR."""
         return f"{self.pr.repo.split('/')[-1]}#{self.pr.number}" if self.pr else ""
 
     @property
@@ -110,10 +114,12 @@ class Thread:
 
     @property
     def event_count(self) -> int:
+        """Returns how many Events the thread holds."""
         return len(self.entries)
 
 
 def short(repo: str) -> str:
+    """Returns the repo's name without its owner, "app" for "owner/app"."""
     return repo.split("/")[-1]
 
 
@@ -151,6 +157,7 @@ def day_label(at: datetime, now: datetime) -> str:
 
 
 def clock(at: datetime) -> str:
+    """Returns the time as "14:05" in local time."""
     return timezone.localtime(at).strftime("%H:%M")
 
 
@@ -321,6 +328,8 @@ def finish(thread: Thread, now: datetime) -> Thread:
 
 @dataclass(frozen=True)
 class Query:
+    """The Activity tab's filter: which kinds, repos and window it shows."""
+
     kinds: frozenset[str] = frozenset()
     repos: frozenset[str] = frozenset()
     window: str = ""  # "" is the default window, which `link` leaves out
@@ -335,6 +344,7 @@ class Query:
         return "?" + urlencode({k: v for k, v in params.items() if v})
 
     def matches(self, thread: Thread, now: datetime) -> bool:
+        """Returns whether the thread passes the filter: its latest Event is in the window, and its kind and repo are among those chosen (all, when none are)."""
         if thread.last < now - timedelta(days=WINDOWS[self.window][1]):
             return False
         if self.kinds and not self.kinds & thread.kinds:
@@ -343,6 +353,7 @@ class Query:
 
 
 def parse_query(params: Mapping[str, str]) -> Query:
+    """Returns the filter the URL's query asks for, ignoring unknown kinds and windows (an unknown window falls back to the Config tab's default)."""
     kinds = frozenset(k for k in params.get("kind", "").split(",") if k in KINDS)
     repos = frozenset(r for r in params.get("repo", "").split(",") if r)
     default = current().activity_window
@@ -351,11 +362,14 @@ def parse_query(params: Mapping[str, str]) -> Query:
 
 
 def toggled(values: Iterable[str], value: str) -> frozenset[str]:
+    """Returns the values with `value` removed if it was in them, or added if it was not."""
     return frozenset(values) ^ {value}
 
 
 @dataclass
 class Row:
+    """A thread as the Activity list shows it, with the day heading above it when the day changes."""
+
     heading: str | None
     thread: Thread
     ago: str = ""

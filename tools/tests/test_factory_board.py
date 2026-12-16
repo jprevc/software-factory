@@ -9,11 +9,11 @@ ROOT = Path(__file__).resolve().parents[2]
 board = SourceFileLoader("factory_board", str(ROOT / "bin" / "factory-board")).load_module()
 
 PRIVATE = {"private": True}
-WANTED = board.render("me/software-factory")
+WANTED = board.render_caller_workflow("me/software-factory")
 
 
 def test_render_points_both_jobs_at_the_factory_and_ref():
-    out = board.render("me/software-factory", "v2")
+    out = board.render_caller_workflow("me/software-factory", "v2")
     assert re.findall(r"uses: (\S+)", out) == [
         "me/software-factory/.github/workflows/board.yml@v2",
         "me/software-factory/.github/workflows/security-sweep.yml@v2",
@@ -39,18 +39,18 @@ def test_parse_remote_other_host():
 
 
 def test_missing_repo_creates_everything():
-    steps = board.decide(None, set(), None, WANTED, False)
+    steps = board.decide_init_steps(None, set(), None, WANTED, False)
     assert {what for _, what in steps} == {"created"}
     assert len(steps) == 1 + 4 + 1 + 1
 
 
 def test_healthy_board_changes_nothing():
-    steps = board.decide(PRIVATE, set(board.LABELS), WANTED, WANTED, True)
+    steps = board.decide_init_steps(PRIVATE, set(board.LABELS), WANTED, WANTED, True)
     assert {what for _, what in steps} == {"fine"}
 
 
 def test_missing_label_and_stale_caller_and_secret_are_repaired():
-    steps = dict(board.decide(PRIVATE, {"incident", "retro", "report", "other"}, "old", WANTED, False))
+    steps = dict(board.decide_init_steps(PRIVATE, {"incident", "retro", "report", "other"}, "old", WANTED, False))
     assert steps["label security"] == "repaired"
     assert steps["label incident"] == "fine"
     assert steps[board.WORKFLOW] == "repaired"
@@ -59,9 +59,9 @@ def test_missing_label_and_stale_caller_and_secret_are_repaired():
 
 
 def test_existing_repo_without_workflow_creates_it():
-    assert dict(board.decide(PRIVATE, set(board.LABELS), None, WANTED, True))[board.WORKFLOW] == "created"
+    assert dict(board.decide_init_steps(PRIVATE, set(board.LABELS), None, WANTED, True))[board.WORKFLOW] == "created"
 
 
 def test_public_repo_is_refused():
     with pytest.raises(board.BoardError, match="public"):
-        board.decide({"private": False}, set(), None, WANTED, False)
+        board.decide_init_steps({"private": False}, set(), None, WANTED, False)

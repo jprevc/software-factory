@@ -22,7 +22,8 @@ LABELS = (
 CALLER = ".github/workflows/factory.yml"
 
 
-def gh(*args: str) -> tuple[int, str, str]:
+def run_github_cli(*args: str) -> tuple[int, str, str]:
+    """Returns (exit code, stdout, stripped stderr) of a `gh` run with args."""
     r = subprocess.run(["gh", *args], capture_output=True, text=True)
     return r.returncode, r.stdout, r.stderr.strip()
 
@@ -43,11 +44,13 @@ def ci_names(yaml: str) -> list[str]:
     return [i.split(" #")[0].strip().strip("'\"") for i in items if i.strip()]
 
 
-def missing(wanted: Iterable[str], have: Collection[str]) -> list[str]:
+def find_missing(wanted: Iterable[str], have: Collection[str]) -> list[str]:
+    """Returns the wanted names that are not in have, in order."""
     return [w for w in wanted if w not in have]
 
 
-def unmatched(names: Iterable[str], workflow_names: Collection[str]) -> list[str]:
+def find_unmatched(names: Iterable[str], workflow_names: Collection[str]) -> list[str]:
+    """Returns the names that no workflow in workflow_names carries, in order."""
     return [n for n in names if n not in workflow_names]
 
 
@@ -61,20 +64,21 @@ def app_signal(prs: Iterable[Mapping[str, Any]]) -> bool:
     )
 
 
-def run(repo: str) -> list[tuple[str, str, str]]:
+def run_checks(repo: str) -> list[tuple[str, str, str]]:
+    """Returns one (status, name, detail) per check of the repo; status is `ok`, `FAIL` or `unknown`."""
     results: list[tuple[str, str, str]] = []  # (status, name, detail)
 
     def add(status: str, name: str, detail: str = "") -> None:
         results.append((status, name, detail))
 
-    rc, out, err = gh("repo", "view", repo, "--json", "nameWithOwner,defaultBranchRef")
+    rc, out, err = run_github_cli("repo", "view", repo, "--json", "nameWithOwner,defaultBranchRef")
     if rc:
         add("FAIL", "repo", f"can't read {repo}: {err or 'gh failed'}. Run `gh auth login`, and check the name and your access.")
         return results
     info = json.loads(out)
     full, branch = info["nameWithOwner"], info["defaultBranchRef"]["name"]
 
-    rc, out, _ = gh("api", f"repos/{full}/contents/{CALLER}?ref={branch}", "-H", "Accept: application/vnd.github.raw")
+    rc, out, _ = run_github_cli("api", f"repos/{full}/contents/{CALLER}?ref={branch}", "-H", "Accept: application/vnd.github.raw")
     yaml = out if not rc else None
     if yaml is None:
         add("FAIL", "caller", f"{CALLER} isn't on {branch}. Merge the setup PR, or add the caller from skills/setup-software-factory/factory.yml.")
@@ -83,7 +87,7 @@ def run(repo: str) -> list[tuple[str, str, str]]:
         if not target:
             add("FAIL", "caller", f"{CALLER} has no `uses: <owner>/<repo>/.github/workflows/factory.yml@main`. Restore it from skills/setup-software-factory/factory.yml.")
         else:
-            rc, out, _ = gh("repo", "view", target, "--json", "visibility")
+            rc, out, _ = run_github_cli("repo", "view", target, "--json", "visibility")
             vis = json.loads(out)["visibility"] if not rc else None
             if vis is None:
                 add("FAIL", "caller", f"the caller uses {target}, which doesn't exist. Point it at your fork of the factory.")
@@ -92,12 +96,12 @@ def run(repo: str) -> list[tuple[str, str, str]]:
             else:
                 add("ok", "caller", f"on {branch}, uses {target}")
 
-    rc, out, err = gh("secret", "list", "-R", full, "--json", "name")
+    rc, out, err = run_github_cli("secret", "list", "-R", full, "--json", "name")
     if rc:
         add("FAIL", "secrets", f"can't list secrets: {err}. You need admin on the repo.")
     else:
         have = [s["name"] for s in json.loads(out)]
-        gone = missing(SECRETS, have)
+        gone = find_missing(SECRETS, have)
         if gone:
             add("FAIL", "secrets", f"missing {', '.join(gone)}. Run `factory-token {full}` (save them first with `factory-token --store`).")
         else:
@@ -107,11 +111,11 @@ def run(repo: str) -> list[tuple[str, str, str]]:
         else:
             add("ok", "no API key", "ANTHROPIC_API_KEY is not set")
 
-    rc, out, err = gh("label", "list", "-R", full, "--limit", "200", "--json", "name")
+    rc, out, err = run_github_cli("label", "list", "-R", full, "--limit", "200", "--json", "name")
     if rc:
         add("FAIL", "labels", f"can't list labels: {err}")
     else:
-        gone = missing(LABELS, [x["name"] for x in json.loads(out)])
+        gone = find_missing(LABELS, [x["name"] for x in json.loads(out)])
         if gone:
             add("FAIL", "labels", f"missing {', '.join(gone)}. Create them: `gh label create <name> -R {full}`.")
         else:
@@ -119,19 +123,19 @@ def run(repo: str) -> list[tuple[str, str, str]]:
 
     if yaml is not None:
         names = ci_names(yaml)
-        rc, out, err = gh("workflow", "list", "-R", full, "--all", "--limit", "200", "--json", "name")
+        rc, out, err = run_github_cli("workflow", "list", "-R", full, "--all", "--limit", "200", "--json", "name")
         if rc:
             add("FAIL", "ci names", f"can't list workflows: {err}")
         elif not names:
             add("FAIL", "ci names", "the caller's workflow_run list is empty. Put your CI workflow's `name:` in it.")
         else:
-            bad = unmatched(names, [w["name"] for w in json.loads(out)])
+            bad = find_unmatched(names, [w["name"] for w in json.loads(out)])
             if bad:
                 add("FAIL", "ci names", f"no workflow named {', '.join(bad)}. Make the caller's workflow_run list match your CI `name:`.")
             else:
                 add("ok", "ci names", ", ".join(names))
 
-    rc, out, _ = gh("pr", "list", "-R", full, "--state", "all", "--limit", "30", "--json", "headRefName,author")
+    rc, out, _ = run_github_cli("pr", "list", "-R", full, "--state", "all", "--limit", "30", "--json", "headRefName,author")
     if not rc and app_signal(json.loads(out)):
         add("ok", "apps", "a bot app has pushed an agent branch")
     else:
@@ -140,17 +144,18 @@ def run(repo: str) -> list[tuple[str, str, str]]:
 
 
 def main(argv: Sequence[str]) -> int:
+    """Prints one line per check of the repo named in argv; returns 1 when any check FAILs, 2 for a bad command line, else 0."""
     if len(argv) != 2 or argv[1].startswith("-"):
         print(__doc__)
         return 2
     repo = argv[1]
     if "/" not in repo:
-        rc, out, err = gh("api", "user", "-q", ".login")
+        rc, out, err = run_github_cli("api", "user", "-q", ".login")
         if rc:
             print(f"FAIL  gh: not logged in ({err}). Run `gh auth login`.")
             return 1
         repo = f"{out.strip()}/{repo}"
-    results = run(repo)
+    results = run_checks(repo)
     for status, name, detail in results:
         print(f"{status:<7} {name}: {detail}")
     return 1 if any(r[0] == "FAIL" for r in results) else 0

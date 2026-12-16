@@ -80,6 +80,8 @@ class Bin:
 
 @dataclass(frozen=True)
 class Bins:
+    """The bins a chart is cut into, and whether each is a day or a week."""
+
     grain: str
     bins: list[Bin]
 

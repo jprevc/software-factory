@@ -45,15 +45,18 @@ ROUTER = "software-factory/.github/workflows/factory.yml@"
 TRIGGERS = (".github/workflows/factory.yml", ".github/workflows/self.yml")
 
 
-def gh(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+def run_github_cli(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Returns the finished `gh` run for args, its output captured as text; stdin is fed to it when given."""
     return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
 
 
-def saved(name: str = NAME) -> str | None:
+def read_saved_secret(name: str = NAME) -> str | None:
+    """Returns the secret saved in the keyring under name, or None when none is saved."""
     return Secret.password_lookup_sync(SCHEMA, {"name": name}, None)
 
 
-def store(name: str = NAME) -> None:
+def store_secret(name: str = NAME) -> None:
+    """Saves a secret from a hidden prompt or from stdin into the keyring; exits with a message for an unknown name or an empty value."""
     if name not in NAMES:
         sys.exit(f"factory-token: unknown secret {name}; one of {', '.join(NAMES)}")
     if sys.stdin.isatty():
@@ -65,20 +68,22 @@ def store(name: str = NAME) -> None:
     value = value.strip()
     if not value:
         sys.exit(f"factory-token: no {name} given, nothing saved")
-    save(name, value + ("\n" if name == "FACTORY_APP_KEY" else ""))
+    save_secret(name, value + ("\n" if name == "FACTORY_APP_KEY" else ""))
     print(f"factory-token: {name} saved in the keyring. `factory-token --all` sets it on your factory repos.")
 
 
-def save(name: str, value: str) -> None:
+def save_secret(name: str, value: str) -> None:
+    """Writes value into the keyring under name, replacing one already saved."""
     Secret.password_store_sync(SCHEMA, {"name": name}, Secret.COLLECTION_DEFAULT, f"software-factory {name}",
                                value, None)
 
 
 def create_app(force: bool = False) -> None:
-    have = [n for n in NAMES[1:] if saved(n)]
+    """Creates the factory's GitHub App through GitHub's manifest flow and saves its id and key in the keyring; exits with a message on any failure."""
+    have = [n for n in NAMES[1:] if read_saved_secret(n)]
     if have and not force:
         sys.exit(f"factory-token: {' and '.join(have)} already saved; --create-app --force replaces them")
-    user = owner()
+    user = read_github_login()
     if not user:
         sys.exit("factory-token: gh isn't logged in (`gh auth login`)")
 
@@ -90,8 +95,8 @@ def create_app(force: bool = False) -> None:
         app_id, pem, page = factory_app.convert(factory_app.wait_for_callback(user, on_ready=ready))
     except factory_app.AppError as e:
         sys.exit(f"factory-token: {e}")
-    save("FACTORY_APP_ID", app_id)
-    save("FACTORY_APP_KEY", pem if pem.endswith("\n") else pem + "\n")
+    save_secret("FACTORY_APP_ID", app_id)
+    save_secret("FACTORY_APP_KEY", pem if pem.endswith("\n") else pem + "\n")
     install = page.rstrip("/") + "/installations/new"
     print("factory-token: FACTORY_APP_ID and FACTORY_APP_KEY saved in the keyring.")
     print(f"Install the app on All repositories: {install}")
@@ -100,45 +105,51 @@ def create_app(force: bool = False) -> None:
         print("(no browser opened: use the link above)")
 
 
-def owner() -> str:
-    return gh("api", "user", "-q", ".login").stdout.strip()
+def read_github_login() -> str:
+    """Returns the login gh is logged in as, or an empty string when it is not logged in."""
+    return run_github_cli("api", "user", "-q", ".login").stdout.strip()
 
 
-def full(repo: str) -> str:
-    return repo if "/" in repo else f"{owner()}/{repo}"
+def qualify_repo_name(repo: str) -> str:
+    """Returns the repo as owner/name, adding the logged-in user's login to a bare name."""
+    return repo if "/" in repo else f"{read_github_login()}/{repo}"
 
 
-def has_secret(repo: str) -> bool:
-    r = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name")
+def repo_has_secret(repo: str) -> bool:
+    """Returns True when the repo already has the Claude token as an Actions secret."""
+    r = run_github_cli("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[].name")
     return NAME in r.stdout.split()
 
 
 def runs_factory(repo: str) -> bool:
+    """Returns True when one of the repo's trigger workflows calls the factory's router."""
     for path in TRIGGERS:
-        r = gh("api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw")
+        r = run_github_cli("api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw")
         if r.returncode == 0 and ROUTER in r.stdout:
             return True
     return False
 
 
 def factory_repos() -> list[str]:
-    r = gh("repo", "list", owner(), "--limit", "1000", "--no-archived", "--json", "nameWithOwner")
+    """Returns the user's repos that run the factory or have the token; exits when gh can't list the repos."""
+    r = run_github_cli("repo", "list", read_github_login(), "--limit", "1000", "--no-archived", "--json", "nameWithOwner")
     if r.returncode:
         sys.exit(f"factory-token: gh repo list failed: {r.stderr.strip()}")
     repos = [x["nameWithOwner"] for x in json.loads(r.stdout)]
     with ThreadPoolExecutor(8) as pool:
-        keep = pool.map(lambda repo: has_secret(repo) or runs_factory(repo), repos)
+        keep = pool.map(lambda repo: repo_has_secret(repo) or runs_factory(repo), repos)
     return [repo for repo, k in zip(repos, keep, strict=True) if k]
 
 
-def set_on(repos: Sequence[str]) -> NoReturn:
-    values = {n: v for n in NAMES if (v := saved(n))}
+def set_secrets_on_repos(repos: Sequence[str]) -> NoReturn:
+    """Sets every saved secret on each repo, printing one line per secret; exits 1 if any failed, else 0."""
+    values = {n: v for n in NAMES if (v := read_saved_secret(n))}
     if NAME not in values:
         sys.exit("factory-token: no token saved. Run `factory-token --store` in a terminal first.")
     failed = 0
     for repo in repos:
         for name, value in values.items():
-            r = gh("secret", "set", name, "-R", repo, stdin=value)
+            r = run_github_cli("secret", "set", name, "-R", repo, stdin=value)
             if r.returncode:
                 failed += 1
                 print(f"{repo}: {name} failed: {r.stderr.strip()}")
@@ -149,27 +160,29 @@ def set_on(repos: Sequence[str]) -> NoReturn:
     sys.exit(1 if failed else 0)
 
 
-def status() -> None:
-    print("keyring: " + ", ".join(f"{n} {'saved' if saved(n) else 'missing'}" for n in NAMES))
+def print_status() -> None:
+    """Prints which secrets the keyring has, then when each factory repo's secrets were set."""
+    print("keyring: " + ", ".join(f"{n} {'saved' if read_saved_secret(n) else 'missing'}" for n in NAMES))
     for repo in factory_repos():
-        r = gh("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[] | .name + \" \" + .updated_at")
+        r = run_github_cli("api", f"repos/{repo}/actions/secrets", "-q", ".secrets[] | .name + \" \" + .updated_at")
         have = dict(line.split(" ", 1) for line in r.stdout.split("\n") if line)
         print(f"{repo}: " + ", ".join(f"{n} {have[n][:10] if n in have else 'missing'}" for n in NAMES))
 
 
 def main(args: Sequence[str]) -> None:
+    """Runs the factory-token command line: what to do comes from args, and an unknown one exits with a message."""
     if not args or args[0] in ("-h", "--help"):
         print(__doc__.strip())
     elif args and args[0] == "--store" and len(args) <= 2:
-        store(*args[1:])
+        store_secret(*args[1:])
     elif args in (["--create-app"], ["--create-app", "--force"]):
         create_app(len(args) == 2)
     elif args == ["--status"]:
-        status()
+        print_status()
     elif args == ["--all"]:
-        set_on(factory_repos())
+        set_secrets_on_repos(factory_repos())
     elif not any(a.startswith("-") for a in args):
-        set_on([full(a) for a in args])
+        set_secrets_on_repos([qualify_repo_name(a) for a in args])
     else:
         sys.exit(f"factory-token: unknown arguments {' '.join(args)}; see --help")
 

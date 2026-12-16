@@ -1,3 +1,5 @@
+"""The dashboard's URL routes."""
+
 from django.urls import path
 
 from core import views

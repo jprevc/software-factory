@@ -25,6 +25,8 @@ _BLOCK = re.compile(r"<!--\s*factory-audit:(\S+) (.*?)-->", re.S)
 
 @dataclass
 class Paths:
+    """The host's state directories the importer reads."""
+
     config: Path  # holds apps.json and the autodeploy-paused flags
     relay: Path  # relay.json, deploys.jsonl
     report: Path  # latest.json, history.jsonl
@@ -32,6 +34,7 @@ class Paths:
 
     @classmethod
     def default(cls, config: Path) -> "Paths":
+        """Returns the paths under the config directory, each overridable by its environment variable."""
         state = Path.home() / ".local" / "state"
         return cls(
             config,
@@ -124,6 +127,8 @@ class UnitState:
 
 @dataclass
 class PushState:
+    """The state of the host's factory-ping service as systemd reports it (``active``), or "unknown"."""
+
     active: str
 
 
@@ -212,6 +217,7 @@ def _aware(value: datetime | None) -> datetime | None:
 
 
 def upsert_report(latest: dict[str, Any], comments: list[dict[str, Any]]) -> None:
+    """Stores the latest weekly Report for its board issue, with the audit from the comments when one answered it."""
     item, _ = WorkItem.objects.get_or_create(repo=latest["board"], number=latest["issue"], defaults={
         "kind": WorkItem.Kind.REPORT, "url": latest.get("url", "")})
     fields: dict[str, Any] = {
