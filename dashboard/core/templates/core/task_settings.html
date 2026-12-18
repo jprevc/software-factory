@@ -1,0 +1,32 @@
+{% extends "core/base.html" %}
+{% block content %}
+<h2>{{ task.repo }}#{{ task.number }} · {{ task.request_id }} · {{ task.role }}</h2>
+{% if error %}<p class="empty" role="alert">Refused: {{ error }}</p>{% endif %}
+<h3>Effective settings (policy version {{ effective.policy_version }})</h3>
+<table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">From</th></tr></thead>
+  <tbody>
+    <tr><td>Profile</td><td>{{ effective.profile }}</td><td>{{ effective.sources.profile }}</td></tr>
+    <tr><td>Tier</td><td>{{ effective.tier }}</td><td>{{ effective.sources.tier }}</td></tr>
+    <tr><td>Minimum tier</td><td>{{ effective.minimum_tier }}</td><td>{{ effective.sources.minimum_tier }}</td></tr>
+    <tr><td>Permissions</td><td>{{ effective.permissions|join:", " }}</td><td>{{ effective.sources.permissions }}, cut to the role{% if task.parent_id %} and its parent{% endif %}</td></tr>
+    <tr><td>Scheduling mode</td><td>{{ effective.mode }}</td><td>{{ effective.sources.mode }}</td></tr>
+    <tr><td>Priority</td><td>{{ effective.priority }}</td><td>{{ effective.sources.priority }}</td></tr>
+    <tr><td>Advice</td><td>{{ effective.advice }}</td><td>{{ effective.sources.advice }}</td></tr>
+    <tr><td>Budget (runs)</td><td>{{ effective.budget_runs }}</td><td>{{ effective.sources.budget_runs }}</td></tr>
+  </tbody>
+</table>
+<p>Repository knowledge (rules, skills, glossary) is versioned in the repository, not here.</p>
+<h3>Set an override</h3>
+<form method="post">
+  <select name="scope" aria-label="Scope"><option>global</option><option>repo</option><option>task</option></select>
+  <input name="key" aria-label="Setting" placeholder="minimum_tier"> <input name="value" aria-label="Value" placeholder="expert">
+  <button type="submit">Save</button>
+</form>
+<h3>Versions</h3>
+<table><thead><tr><th scope="col">Version</th><th scope="col">Scope</th><th scope="col">Overrides</th><th scope="col">By</th><th scope="col">When</th></tr></thead>
+  <tbody>{% for v in versions %}<tr><td>{{ v.id }}</td><td>{{ v.scope }} {{ v.scope_key }}</td><td>{{ v.values }}</td><td>{{ v.actor }}</td><td>{{ v.created_at }}</td></tr>{% empty %}<tr><td colspan="5">None saved.</td></tr>{% endfor %}</tbody></table>
+<h3>Audit</h3>
+<table><thead><tr><th scope="col">When</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Scope</th><th scope="col">Outcome</th><th scope="col">Policy version</th></tr></thead>
+  <tbody>{% for a in audit %}<tr><td>{{ a.created_at }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td>{{ a.scope }} {{ a.scope_key }}</td><td>{% if a.granted %}granted{% else %}denied: {{ a.reason }}{% endif %}</td><td>{{ a.policy_version }}</td></tr>{% empty %}<tr><td colspan="6">Nothing yet.</td></tr>{% endfor %}</tbody></table>
+{% endblock %}

@@ -68,6 +68,10 @@ Now becomes a list of what needs you, each with one tap through to GitHub to rev
   <img width="260" alt="Metrics on a phone: the charts stacked in one column" src="docs/images/metrics-phone-dark.png">
 </p>
 
+### Settings and permissions
+
+Each Task's page (`/tasks/<id>/settings`) shows the settings it runs with and which layer set each one: role defaults, then global, repo and task overrides. Roles bound permissions in code (`core/policy.py`), so an override or a child Task can only narrow them, and `merge`, `workflow_write` and the like are never granted. An agent may only raise its own Task's minimum tier or narrow its permissions. Every change and child request is audited, granted or denied, with the settings version in force, so the old decision can be rebuilt. Repository knowledge stays versioned in the repository.
+
 ### Try it
 
 All screenshots come from `scripts/demo-server`, which runs the dashboard on invented repos and numbers. To see it yourself:

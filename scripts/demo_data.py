@@ -14,6 +14,7 @@ from core.models import (
     HostState,
     Report,
     Run,
+    Task,
     UsageReading,
     WorkItem,
 )
@@ -123,3 +124,11 @@ print(f"demo data: {WorkItem.objects.count()} work items, {Run.objects.count()} 
 # A Security finding on the Board, attributed to an app by label; the base side doesn't know the kind and shows nothing.
 WorkItem.objects.create(kind="security", repo="demo/board", number=3, title="Search term is rendered unescaped", url="https://example.invalid/demo/board/3",
                         state="open", labels=["security", "app:shop", "severity:high"], created_at=now - timedelta(hours=6), updated_at=now - timedelta(hours=6))
+
+# One queued Task with an override and a denied agent request, for the Tasks and settings pages.
+from core import policy  # noqa: E402
+
+demo_task = Task.objects.create(repo="demo/blog", number=20, request_id="issue", title="Add tag pages to the sitemap", reason="Eligible: waiting for a free execution slot.")
+policy.change_overrides(policy.Actor(policy.OWNER), "repo", "demo/blog", {"priority": 2, "advice": "ask"})
+policy.change_overrides(policy.Actor(policy.OWNER), "task", str(demo_task.id), {"minimum_tier": "expert"})
+policy.change_overrides(policy.Actor("agent", demo_task.id), "task", str(demo_task.id), {"minimum_tier": "standard"})
