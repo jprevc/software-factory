@@ -299,7 +299,7 @@ def test_needs_you_lists_every_waiting_card_oldest_first_and_links_pr_or_issue()
     item(4, ["needs-info"], kind="issue")
     asked(WorkItem.objects.get(number=4), "needs-info", 5)
     item(30, [], kind="agent_pr", state="open", ci_state="green", origin_repo=REPO, origin_number=4)
-    entries = re.findall(r'<article class="nd">.*?</article>', needs_list(body()), re.S)
+    entries = re.findall(r'<article class="nd[^"]*"[^>]*>.*?</article>', needs_list(body()), re.S)
     assert "Needs you · 3" in needs_list(body())
     assert [re.findall(r"title (\d+)", e)[0] for e in entries] == ["2", "30", "1"]
     assert 'class="go" href="https://gh/2">Open issue #2' in entries[0]
