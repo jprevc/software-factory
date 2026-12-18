@@ -88,6 +88,9 @@ JSON
 echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
 scripts/test-autodeploy
 
+echo "== factory-isolation-trial: allow-list, proxy, extensions, bounds and results fixtures (no container runtime)"
+host/factory-isolation-trial selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do

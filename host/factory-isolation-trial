@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""factory-isolation-trial: proves the rootless executor's isolation with disposable fixtures (ADR 0010).
+
+Run as the dedicated `factory-exec` account, never as the Owner and never as root. It builds the common
+tool image, starts harmless containers and records one `PASS name` or `FAIL name` line per check in a
+local results file. It starts no model session and mounts no token. Any FAIL blocks the pilot.
+
+  factory-isolation-trial run        build the image, run every check, write the results file
+  factory-isolation-trial capture    run the egress proxy allowing everything, logging hostnames only,
+                                     so the Owner can confirm the real Codex login hosts
+  factory-isolation-trial proxy      the egress proxy itself (runs in a container on the agent network)
+  factory-isolation-trial selftest   fixture checks with no runtime; scripts/check runs this
+
+Config, from the environment:
+  FACTORY_ISOLATION_RESULTS  results file (default ~/.local/state/factory-isolation/results.txt)
+  FACTORY_ISOLATION_CPUS, _MEMORY, _PIDS, _WALL, _WORKSPACE_MB   bounds (2, 4g, 256, 600 s, 1024)
+  FACTORY_EXEC_USER          the dedicated account's name (default factory-exec)
+  FACTORY_ISOLATION_DASHBOARD_PORT, _PING_PORT   the services that must stay unreachable (8600, 8610)
+  FACTORY_ISOLATION_PROD_PATHS   colon-separated production mount points that must not exist in a container
+"""
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import select
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ISO = Path(os.environ.get("FACTORY_ISOLATION_DIR", HERE / "isolation"))
+REPO = HERE.parent
+PREFIX = "factory-trial-"
+IMAGE = "factory-exec-common"
+AGENT_NET = PREFIX + "agents"
+EGRESS_NET = PREFIX + "egress"
+PROXY = PREFIX + "proxy"
+PROXY_PORT = 3128
+NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+APT_LINE = re.compile(r"^[a-z0-9][a-z0-9+.-]*(=[A-Za-z0-9.+~:-]+)?$")
+Docker = Callable[..., "subprocess.CompletedProcess[str]"]
+
+
+def env(name: str, default: str) -> str:
+    """Env."""
+    return os.environ.get(name, default)
+
+
+# ---- egress allow-list and proxy decision ----
+
+def parse_allowlist(text: str) -> dict[str, set[str]]:
+    """Parse allowlist."""
+    groups: dict[str, set[str]] = {}
+    current = ""
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            groups[current] = set()
+        elif current:
+            groups[current].add(line.lower())
+        else:
+            raise ValueError("a host outside any [group]")
+    return groups
+
+
+def host_allowed(host: str, allowed: set[str]) -> bool:
+    """Exact hostnames only: no wildcards, no subdomain match, no IP literals."""
+    host = host.strip().lower().rstrip(".")
+    return host in allowed
+
+
+def connect_decision(request_line: str, allowed: set[str], ports: frozenset[int]) -> tuple[bool, str, int]:
+    """Connect decision."""
+    parts = request_line.split()
+    if len(parts) != 3 or parts[0] != "CONNECT":
+        return False, "", 0
+    host, _, port = parts[1].rpartition(":")
+    if not port.isdigit() or int(port) not in ports:
+        return False, host, 0
+    return host_allowed(host, allowed), host, int(port)
+
+
+class ProxyHandler(socketserver.StreamRequestHandler):
+    """ProxyHandler."""
+    allowed: set[str] = set()
+    ports: frozenset[int] = frozenset({443})
+    capture: Path | None = None
+    connect_to: Callable[[str, int], socket.socket] = staticmethod(lambda h, p: socket.create_connection((h, p), timeout=15))
+
+    def handle(self) -> None:
+        """Handle."""
+        line = self.rfile.readline(2048).decode("latin-1", "replace").strip()
+        while self.rfile.readline(2048) not in (b"\r\n", b"\n", b""):
+            pass
+        ok, host, port = connect_decision(line, self.allowed, self.ports)
+        if self.capture:  # hostnames only, once per line
+            with self.capture.open("a") as f:
+                f.write(host + "\n")
+        if self.capture and host and port:
+            ok = True
+        if not ok:
+            self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+            return
+        try:
+            up = self.connect_to(host, port)
+        except OSError:
+            self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+            return
+        self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        self.wfile.flush()
+        socks = [self.connection, up]
+        try:
+            while True:
+                ready, _, _ = select.select(socks, [], [], 60)
+                if not ready:
+                    return
+                for s in ready:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    (up if s is self.connection else self.connection).sendall(data)
+        finally:
+            up.close()
+
+
+class ProxyServer(socketserver.ThreadingTCPServer):
+    """ProxyServer."""
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_proxy(bind: str, port: int, allowed: set[str], ports: frozenset[int] = frozenset({443}),
+               capture: Path | None = None) -> ProxyServer:
+    """Make proxy."""
+    handler = type("H", (ProxyHandler,), {"allowed": allowed, "ports": ports, "capture": capture})
+    return ProxyServer((bind, port), handler)
+
+
+def serve_proxy(capture: bool) -> int:
+    """Serve proxy."""
+    allowed: set[str] = set()
+    for hosts in parse_allowlist((ISO / "egress-allowlist").read_text()).values():
+        allowed |= hosts
+    log = Path(env("FACTORY_ISOLATION_CAPTURE", "/tmp/hosts.txt")) if capture else None
+    make_proxy("0.0.0.0", PROXY_PORT, allowed, capture=log).serve_forever()
+    return 0
+
+
+# ---- repository extensions ----
+
+def validate_manifests(files: dict[str, str]) -> None:
+    """Raise ValueError unless every manifest is in an allow-listed format with allow-listed content."""
+    formats = {ln.strip() for ln in (ISO / "extension-formats").read_text().splitlines()
+               if ln.strip() and not ln.startswith("#")}
+    for name, text in files.items():
+        if name not in formats:
+            raise ValueError(f"manifest {name} is not an allow-listed format")
+        if name == "apt.list":
+            for ln in (x.strip() for x in text.splitlines()):
+                if ln and not ln.startswith("#") and not APT_LINE.match(ln):
+                    raise ValueError("apt.list holds something other than package names")
+        if name == "package-lock.json":
+            json.loads(text)
+
+
+def extension_tag(base_tag: str, files: dict[str, str]) -> str:
+    """Extension tag."""
+    h = hashlib.sha256(base_tag.encode())
+    for name in sorted(files):
+        h.update(b"\0" + name.encode() + b"\0" + files[name].encode())
+    return f"factory-ext:{h.hexdigest()[:16]}"
+
+
+def extension_dockerfile(base_tag: str, files: dict[str, str]) -> str:
+    """Extension dockerfile."""
+    out = [f"FROM {base_tag}", "USER root", "WORKDIR /build"]
+    for name in sorted(files):
+        out.append(f"COPY {name} /build/{name}")
+    if "apt.list" in files:
+        out.append("RUN apt-get update && grep -v '^#' apt.list | xargs -r apt-get install -y --no-install-recommends"
+                   " && rm -rf /var/lib/apt/lists/*")
+    if "package-lock.json" in files:
+        out.append("RUN npm ci --ignore-scripts --prefix /opt/extension")
+    out += ["WORKDIR /workspace", "USER agent"]
+    return "\n".join(out) + "\n"
+
+
+# ---- bounds ----
+
+def bounds() -> dict[str, str]:
+    """Bounds."""
+    return {"cpus": env("FACTORY_ISOLATION_CPUS", "2"), "memory": env("FACTORY_ISOLATION_MEMORY", "4g"),
+            "pids": env("FACTORY_ISOLATION_PIDS", "256"), "wall": env("FACTORY_ISOLATION_WALL", "600"),
+            "workspace_mb": env("FACTORY_ISOLATION_WORKSPACE_MB", "1024")}
+
+
+def bound_args(b: dict[str, str]) -> list[str]:
+    """Bound args."""
+    return ["--rm", f"--cpus={b['cpus']}", f"--memory={b['memory']}", f"--memory-swap={b['memory']}",
+            f"--pids-limit={b['pids']}", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--read-only", "--tmpfs", "/tmp:size=64m", "--tmpfs",
+            f"/workspace:size={b['workspace_mb']}m,uid=10001"]
+
+
+def to_bytes(size: str) -> int:
+    """To bytes."""
+    m = re.fullmatch(r"(\d+)([kmg]?)", size.lower())
+    if not m:
+        raise ValueError(size)
+    return int(m.group(1)) * {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[m.group(2)]
+
+
+def hostconfig_ok(hc: dict[str, int], b: dict[str, str]) -> bool:
+    """Hostconfig ok."""
+    mem = to_bytes(b["memory"])
+    return (hc.get("NanoCpus") == int(float(b["cpus"]) * 1e9) and hc.get("Memory") == mem
+            and hc.get("MemorySwap") == mem and hc.get("PidsLimit") == int(b["pids"]))
+
+
+# ---- results ----
+
+class Results:
+    """Results."""
+    def __init__(self, path: Path | None) -> None:
+        """Init."""
+        self.path = path
+        self.lines: list[str] = []
+
+    def record(self, name: str, ok: bool) -> None:
+        """Record."""
+        assert NAME.match(name), name  # a check name is the only thing that is ever recorded
+        self.lines.append(f"{'PASS' if ok else 'FAIL'} {name}")
+        print(self.lines[-1], flush=True)
+
+    def write(self) -> bool:
+        """Write."""
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text("\n".join(self.lines) + "\n")
+        return bool(self.lines) and all(ln.startswith("PASS") for ln in self.lines)
+
+
+def leftovers(docker: Docker) -> bool:
+    """Leftovers."""
+    out = docker("ps", "-aq", "--filter", f"name={PREFIX}").stdout.split()
+    nets = docker("network", "ls", "-q", "--filter", f"name={PREFIX}").stdout.split()
+    return bool(out or nets)
+
+
+def real_docker(*args: str, timeout: int = 900, input_: str | None = None) -> "subprocess.CompletedProcess[str]":
+    """Real docker."""
+    try:
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, input=input_)
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(e.cmd, 124, "", "timeout")
+
+
+# ---- the live trial ----
+
+class Trial:
+    """Trial."""
+    def __init__(self, docker: Docker, results: Results) -> None:
+        """Init."""
+        self.d = docker
+        self.r = results
+        self.b = bounds()
+        self.n = 0
+
+    def run_in(self, script: str, *, net: str = AGENT_NET, extra: tuple[str, ...] = (), image: str = IMAGE,
+               wall: int | None = None) -> "subprocess.CompletedProcess[str]":
+        """Run in."""
+        self.n += 1
+        name = f"{PREFIX}c{self.n}"
+        cp = self.d("run", "--name", name, *bound_args(self.b), f"--network={net}", *extra, image, "sh", "-c", script,
+                    timeout=wall or int(self.b["wall"]))
+        if cp.returncode == 124:  # the wall clock, enforced here as the executor will
+            self.d("kill", name)
+            self.d("rm", "-f", name)
+        return cp
+
+    def check(self, name: str, ok: bool) -> None:
+        """Check."""
+        self.r.record(name, ok)
+
+    def proxied(self, host: str, port: int = 443) -> bool:
+        """Proxied."""
+        cp = self.run_in(f"curl -sS -m 10 -o /dev/null -x http://{PROXY}:{PROXY_PORT} https://{host}:{port}/")
+        return cp.returncode == 0
+
+    def account(self) -> None:
+        """Account."""
+        user = env("FACTORY_EXEC_USER", "factory-exec")
+        groups = subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split()
+        self.check("account-is-dedicated", os.environ.get("USER", "") == user and os.getuid() != 0)
+        self.check("account-not-in-docker-group", "docker" not in groups)
+        self.check("owner-rootful-socket-denied", not os.access("/var/run/docker.sock", os.W_OK))
+        sec = self.d("info", "--format", "{{.SecurityOptions}}").stdout
+        self.check("runtime-is-rootless", "rootless" in sec)
+        sub = Path("/etc/subuid").read_text() if Path("/etc/subuid").exists() else ""
+        self.check("own-subuid-range", any(ln.startswith(user + ":") for ln in sub.splitlines()))
+        lg = subprocess.run(["loginctl", "show-user", user, "-p", "Linger"], capture_output=True, text=True)
+        self.check("linger-enabled", "Linger=yes" in lg.stdout)
+
+    def build(self) -> str | None:
+        """Build."""
+        pins = dict(ln.split("=", 1) for ln in (ISO / "pins.env").read_text().splitlines()
+                    if ln and not ln.startswith("#"))
+        self.check("base-image-pinned-by-digest", "@sha256:" in pins["BASE_IMAGE"])
+        commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as ctx:
+            shutil.copy(ISO / "Dockerfile", ctx)
+            shutil.copytree(REPO / "skills", Path(ctx) / "skills")
+            shutil.copytree(REPO / "config", Path(ctx) / "config")
+            args: list[str] = []
+            for k, v in {**pins, "FACTORY_COMMIT": commit}.items():
+                args += ["--build-arg", f"{k}={v}"]
+            tag = f"{IMAGE}:{commit[:12]}"
+            cp = self.d("build", "-t", tag, "-t", IMAGE, *args, ctx, timeout=1800)
+        self.check("image-builds", cp.returncode == 0)
+        if cp.returncode:
+            return None
+        self.pins, self.commit = pins, commit
+        return tag
+
+    def tools(self) -> None:
+        """Tools."""
+        cp = self.run_in("claude --version; codex --version; git --version; gh --version | head -1",
+                         net="none")
+        out = cp.stdout
+        self.check("tools-claude", cp.returncode == 0 and self.pins["CLAUDE_CODE_VERSION"] in out)
+        self.check("tools-codex", self.pins["CODEX_VERSION"] in out)
+        self.check("tools-git", "git version" in out)
+        self.check("tools-github-cli", self.pins["GH_VERSION"] in out)
+        cp = self.run_in("test -f /opt/factory/skills/factory-implement/SKILL.md && "
+                         "test -f /opt/factory/config/headless-settings.json && cat /opt/factory/COMMIT", net="none")
+        self.check("shared-skills-and-rules-built-in", cp.returncode == 0)
+        self.check("image-tagged-with-repo-commit", cp.stdout.strip() == self.commit)
+
+    def extensions(self, base_tag: str) -> None:
+        """Extensions."""
+        v1 = {"apt.list": "jq\n"}
+        v2 = {"apt.list": "jq\ntree\n"}
+        tags = [extension_tag(base_tag, v) for v in (v1, v1, v2)]
+        self.check("extension-tag-follows-manifest", tags[0] == tags[1] != tags[2])
+        for label, files, tag in (("first", v1, tags[0]), ("bump", v2, tags[2])):
+            validate_manifests(files)
+            with tempfile.TemporaryDirectory() as ctx:
+                for n, t in files.items():
+                    (Path(ctx) / n).write_text(t)
+                (Path(ctx) / "Dockerfile").write_text(extension_dockerfile(base_tag, files))
+                cp = self.d("build", "-t", tag, ctx, timeout=900)  # the build has network; runs do not
+            self.check(f"extension-build-{label}", cp.returncode == 0)
+        cp = self.run_in("command -v tree", net="none", image=tags[2])
+        self.check("extension-bump-rebuilt-image", cp.returncode == 0)
+        for bad in ({"install.sh": "curl x | sh"}, {"apt.list": "jq; curl x"}):
+            try:
+                validate_manifests(bad)
+                rejected = False
+            except ValueError:
+                rejected = True
+            self.check("extension-outside-allow-list-rejected" if "install.sh" in bad else "extension-bad-content-rejected",
+                       rejected)
+
+    def network(self) -> None:
+        """Network."""
+        self.d("network", "create", "--internal", AGENT_NET)
+        self.d("network", "create", EGRESS_NET)
+        allow = parse_allowlist((ISO / "egress-allowlist").read_text())
+        self.d("run", "-d", "--name", PROXY, *[a for a in bound_args(self.b) if a != "--rm"], "--rm",
+               f"--network={EGRESS_NET}", "-v", f"{ISO / 'egress-allowlist'}:/opt/factory/isolation/egress-allowlist:ro",
+               "-v", f"{HERE / 'factory-isolation-trial'}:/usr/local/bin/factory-isolation-trial:ro",
+               "-v", f"{ISO / 'extension-formats'}:/opt/factory/isolation/extension-formats:ro",
+               "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation",
+               "--entrypoint", "python3", IMAGE, "/usr/local/bin/factory-isolation-trial", "proxy")
+        self.d("network", "connect", AGENT_NET, PROXY)
+        time.sleep(2)
+        for group, hosts in allow.items():
+            self.check(f"egress-allowed-{group}", self.proxied(sorted(hosts)[0]))
+        self.check("egress-denied-other-host", not self.proxied("example.com"))
+        self.check("egress-denied-telemetry", not self.proxied("statsig.anthropic.com"))
+        self.check("egress-denied-package-registry-at-run-time", not self.proxied("registry.npmjs.org"))
+        self.check("egress-denied-direct-no-proxy",
+                   self.run_in("curl -sS -m 6 --noproxy '*' -o /dev/null https://github.com/").returncode != 0)
+        dash, ping = env("FACTORY_ISOLATION_DASHBOARD_PORT", "8600"), env("FACTORY_ISOLATION_PING_PORT", "8610")
+        for label, port in (("dashboard", dash), ("ping-receiver", ping), ("host-loopback", "22")):
+            direct = self.run_in(f"curl -sS -m 6 --noproxy '*' -o /dev/null http://host.docker.internal:{port}/",
+                                 extra=("--add-host=host.docker.internal:host-gateway",)).returncode != 0
+            viaproxy = not self.proxied("host.docker.internal", int(port)) and not self.proxied("127.0.0.1", int(port))
+            self.check(f"denied-{label}", direct and viaproxy)
+
+    def isolation(self) -> None:
+        """Isolation."""
+        cp = self.run_in("test ! -e /var/run/docker.sock && test ! -e /run/docker.sock && test ! -e /run/podman")
+        self.check("denied-host-control-sockets", cp.returncode == 0)
+        cp = self.run_in("ls /home", net="none")
+        self.check("denied-other-accounts-homes", cp.stdout.split()[:1] == ["agent"])
+        prod = env("FACTORY_ISOLATION_PROD_PATHS", "/srv:/mnt:/data:/var/lib/docker:/opt/apps:/media").split(":")
+        cp = self.run_in("for p in " + " ".join(prod) + "; do [ -e $p ] && [ -n \"$(ls -A $p 2>/dev/null)\" ] && echo $p; done; true",
+                         net="none")
+        self.check("denied-production-mounts", cp.returncode == 0 and not cp.stdout.strip())
+        cp = self.run_in("env | grep -iE 'token|secret|password|api_?key|credential' | wc -l; "
+                         "ls -A ~/.claude ~/.codex ~/.config/gh ~/.ssh ~/.git-credentials ~/.netrc 2>/dev/null | wc -l; "
+                         "git config --global --get credential.helper | wc -l", net="none")
+        self.check("no-credentials-in-container", cp.stdout.split() == ["0", "0", "0"])
+
+    def resources(self) -> None:
+        """Resources."""
+        name = f"{PREFIX}inspect"
+        self.d("run", "-d", "--name", name, *[a for a in bound_args(self.b) if a != "--rm"], "--network=none", IMAGE, "sleep", "30")
+        raw = self.d("inspect", "--format", "{{json .HostConfig}}", name).stdout
+        self.d("rm", "-f", name)
+        try:
+            self.check("bounds-applied", hostconfig_ok(json.loads(raw), self.b))
+        except ValueError:
+            self.check("bounds-applied", False)
+        bomb = "i=0; while [ $i -lt 1000 ]; do sleep 20 & i=$((i+1)); done 2>/dev/null; ls /proc | grep -c '^[0-9]'; kill $(jobs -p) 2>/dev/null; true"
+        cp = self.run_in(bomb, net="none", wall=90)
+        n = cp.stdout.split()[-1:] or ["99999"]
+        self.check("fork-bomb-contained", cp.returncode in (0, 137) and n[0].isdigit() and int(n[0]) <= int(self.b["pids"]))
+        hog = "python3 -c 'b=[]\nwhile True: b.append(bytearray(64*1024*1024))'"
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            rcs = list(pool.map(lambda _: self.run_in(hog, net="none", wall=180).returncode, range(2)))
+        self.check("memory-hog-killed", rcs[0] == 137)
+        self.check("two-containers-each-bounded", rcs == [137, 137])
+        cp = self.run_in(f"dd if=/dev/zero of=/workspace/big bs=1M count={int(self.b['workspace_mb']) + 512} 2>&1; ls -s /workspace/big | cut -d' ' -f1",
+                         net="none")
+        self.check("workspace-size-capped", cp.returncode != 0 or int((cp.stdout.split() or ["0"])[-1]) <= int(self.b["workspace_mb"]) * 1024)
+        t0 = time.time()
+        cp = self.run_in("sleep 120", net="none", wall=4)
+        self.check("wall-clock-kills", cp.returncode == 124 and time.time() - t0 < 60)
+
+    def run(self) -> None:
+        """Run."""
+        try:
+            self.account()
+            tag = self.build()
+            if tag:
+                self.tools()
+                self.extensions(tag)
+                self.network()
+                self.isolation()
+                self.resources()
+        finally:
+            self.d("rm", "-f", PROXY)
+            for net in (AGENT_NET, EGRESS_NET):
+                self.d("network", "rm", net)
+            self.check("no-containers-left-behind", not leftovers(self.d))
+
+
+def live(command: str) -> int:
+    """Live."""
+    if command == "capture":
+        return serve_capture()
+    results = Results(Path(env("FACTORY_ISOLATION_RESULTS", str(Path.home() / ".local/state/factory-isolation/results.txt"))))
+    Trial(real_docker, results).run()
+    ok = results.write()
+    print("PILOT UNBLOCKED" if ok else "PILOT BLOCKED: reassess VM isolation")
+    return 0 if ok else 1
+
+
+def serve_capture() -> int:
+    """Start the proxy on the agent network allowing everything; the Owner logs in from a container and reads the hosts."""
+    d = real_docker
+    d("network", "create", "--internal", AGENT_NET)
+    d("network", "create", EGRESS_NET)
+    cap = Path(tempfile.mkdtemp()) / "hosts.txt"
+    cap.touch()
+    cap.chmod(0o666)
+    print(f"capturing hostnames to {cap}; inside a container on {AGENT_NET} set HTTPS_PROXY=http://{PROXY}:{PROXY_PORT}")
+    print("Ctrl-C when done, then read the file. Remove the networks with: docker network rm " + f"{AGENT_NET} {EGRESS_NET}")
+    d("run", "-d", "--rm", "--name", PROXY, f"--network={EGRESS_NET}", "-e", "FACTORY_ISOLATION_CAPTURE=/cap/hosts.txt", "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation",
+      "-v", f"{cap.parent}:/cap", "-v", f"{HERE / 'factory-isolation-trial'}:/usr/local/bin/factory-isolation-trial:ro",
+      "-v", f"{ISO / 'egress-allowlist'}:/opt/factory/isolation/egress-allowlist:ro",
+      "--entrypoint", "python3", IMAGE, "/usr/local/bin/factory-isolation-trial", "proxy-capture")
+    d("network", "connect", AGENT_NET, PROXY)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        d("rm", "-f", PROXY)
+        print(sorted(set(cap.read_text().split())))
+    return 0
+
+
+# ---- the fixture checks: no runtime needed ----
+
+def selftest() -> int:
+    """Selftest."""
+    bad: list[str] = []
+
+    def expect(name: str, ok: bool) -> None:
+        if not ok:
+            bad.append(name)
+
+    groups = parse_allowlist((ISO / "egress-allowlist").read_text())
+    expect("allowlist groups", set(groups) == {"provider-claude", "provider-codex", "github"})
+    expect("allowlist github", {"github.com", "api.github.com", "codeload.github.com"} <= groups["github"])
+    every = set().union(*groups.values())
+    expect("no wildcard or IP in allowlist", not any("*" in h or re.fullmatch(r"[\d.:]+", h) for h in every))
+    expect("registries not allowed at run time", not any("npmjs" in h or "pypi" in h or "debian" in h for h in every))
+    expect("host match is exact", host_allowed("GitHub.com.", every) and not host_allowed("evil.github.com", every)
+           and not host_allowed("github.com.evil.io", every) and not host_allowed("127.0.0.1", every))
+    ports = frozenset({443})
+    expect("connect decision", connect_decision("CONNECT github.com:443 HTTP/1.1", every, ports)[0]
+           and not connect_decision("CONNECT github.com:22 HTTP/1.1", every, ports)[0]
+           and not connect_decision("GET http://github.com/ HTTP/1.1", every, ports)[0]
+           and not connect_decision("CONNECT example.com:443 HTTP/1.1", every, ports)[0])
+
+    # The proxy for real: an allowed host is relayed, a denied one gets 403.
+    echo = socket.socket()
+    echo.bind(("127.0.0.1", 0))
+    echo.listen()
+    eport = echo.getsockname()[1]
+
+    def echo_once() -> None:
+        c, _ = echo.accept()
+        c.sendall(c.recv(100).upper())
+        c.close()
+
+    threading.Thread(target=echo_once, daemon=True).start()
+    srv = make_proxy("127.0.0.1", 0, {"localhost"}, frozenset({eport}))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    pport = srv.server_address[1]
+
+    def via(host: str, port: int) -> bytes:
+        s = socket.create_connection(("127.0.0.1", pport), timeout=5)
+        s.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+        head = s.recv(200)
+        if b" 200 " in head:
+            s.sendall(b"hi")
+            head += s.recv(10)
+        s.close()
+        return head
+
+    expect("proxy relays allowed", via("localhost", eport).endswith(b"HI"))
+    expect("proxy denies other host", b" 403 " in via("example.com", eport))
+    expect("proxy denies other port", b" 403 " in via("localhost", eport + 1))
+    srv.shutdown()
+
+    # Extensions: allow-listed formats only, content checked, tag follows the manifest.
+    v1, v2 = {"apt.list": "jq\n"}, {"apt.list": "jq\ntree\n"}
+    validate_manifests(v1)
+    validate_manifests({"package-lock.json": "{}"})
+    for label, files in (("script", {"install.sh": "x"}), ("shell in apt", {"apt.list": "jq; rm -rf /"}),
+                         ("url in apt", {"apt.list": "http://x/y.deb"}), ("bad lockfile", {"package-lock.json": "x"})):
+        try:
+            validate_manifests(files)
+            expect(f"rejects {label}", False)
+        except ValueError:
+            pass
+    expect("tag follows manifest", extension_tag("b", v1) == extension_tag("b", dict(v1)) != extension_tag("b", v2)
+           != extension_tag("c", v2))
+    expect("extension build copies only the manifest", "COPY apt.list" in extension_dockerfile("b", v1)
+           and "USER agent" in extension_dockerfile("b", v1))
+
+    # Bounds.
+    b = {"cpus": "2", "memory": "4g", "pids": "256", "wall": "600", "workspace_mb": "1024"}
+    args = " ".join(bound_args(b))
+    expect("bound flags", all(f in args for f in ("--rm", "--cpus=2", "--memory=4g", "--memory-swap=4g",
+                                                   "--pids-limit=256", "--cap-drop=ALL")))
+    good = {"NanoCpus": 2_000_000_000, "Memory": 4 << 30, "MemorySwap": 4 << 30, "PidsLimit": 256}
+    expect("hostconfig accepts bounds", hostconfig_ok(good, b))
+    expect("hostconfig rejects swap", not hostconfig_ok({**good, "MemorySwap": 8 << 30}, b))
+    expect("hostconfig rejects no pid limit", not hostconfig_ok({**good, "PidsLimit": -1}, b))
+
+    # Image definition: everything pinned, no tokens.
+    pins = dict(ln.split("=", 1) for ln in (ISO / "pins.env").read_text().splitlines() if ln and not ln.startswith("#"))
+    expect("base pinned by digest", re.search(r"@sha256:[0-9a-f]{64}$", pins["BASE_IMAGE"]) is not None)
+    expect("versions pinned", all(re.fullmatch(r"\d+(\.\d+)*", pins[k]) for k in
+                                  ("CLAUDE_CODE_VERSION", "CODEX_VERSION", "GH_VERSION")))
+    expect("dockerfile has no secret", not re.search(r"(?i)token|secret|password", (ISO / "Dockerfile").read_text()))
+
+    # Results: a recorded line is a name and PASS/FAIL, nothing else; a leftover or a FAIL blocks the pilot.
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Results(Path(tmp) / "r.txt")
+        sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+        try:
+            r.record("some-check", True)
+            ok_all = r.write()
+            r.record("other-check", False)
+            ok_fail = r.write()
+            try:
+                r.record("/home/someone/secret", True)
+                expect("results reject a non-name", False)
+            except AssertionError:
+                pass
+        finally:
+            sys.stdout = sys.__stdout__
+        expect("results file is name-only", (Path(tmp) / "r.txt").read_text() == "PASS some-check\nFAIL other-check\n")
+        expect("a FAIL blocks the pilot", ok_all and not ok_fail)
+
+    def fake(*a: str, **_: object) -> "subprocess.CompletedProcess[str]":
+        return subprocess.CompletedProcess(a, 0, "abc123\n" if a[0] == "ps" else "", "")
+
+    expect("leftover container fails the trial", leftovers(fake))
+    expect("clean runtime passes", not leftovers(lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")))
+
+    if bad:
+        print("factory-isolation-trial selftest failed: " + ", ".join(bad))
+        return 1
+    print("factory-isolation-trial selftest ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    """Main."""
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "selftest":
+        return selftest()
+    if cmd == "proxy":
+        return serve_proxy(False)
+    if cmd == "proxy-capture":
+        return serve_proxy(True)
+    if cmd in ("run", "capture"):
+        return live(cmd)
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

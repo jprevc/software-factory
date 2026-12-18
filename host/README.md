@@ -105,3 +105,27 @@ Setup, by the Owner. The settings file, the key and the remote stay private: thi
 4. Run `factory-backup run` then `factory-backup verify` once by hand, and once on another machine with only the key: `rclone copyto <remote>/<file> .` then `factory-backup restore <file> <empty dir>`.
 
 Settings and their defaults are listed at the top of `host/factory-backup`.
+
+## factory-isolation-trial: proving the rootless executor (Stage 1)
+
+`host/factory-isolation-trial` builds the common tool image (`host/isolation/`) and runs harmless containers under the dedicated `factory-exec` account. It starts no model session and mounts no token. It writes one `PASS name` or `FAIL name` line per check to `~/.local/state/factory-isolation/results.txt`, with no hostnames, paths, IDs or timings. Any FAIL blocks the pilot and means reassessing VM isolation. `scripts/check` runs only `factory-isolation-trial selftest` (fixtures, no runtime); the live run is an Owner step here.
+
+What the image and network look like:
+
+- `host/isolation/pins.env` pins the base image by digest and the Claude Code, Codex and `gh` versions. Skills and rules are built in from this repo and the image is tagged with its commit.
+- Containers sit on an `--internal` Docker network. The only way out is the proxy container (`CONNECT` to the hostnames in `host/isolation/egress-allowlist`, port 443). Telemetry is switched off by env var. Package registries are allowed only while an image builds.
+- A repository extends the image with a manifest from `host/isolation/extension-formats` (`apt.list`, `package-lock.json`). The extension image is built `FROM` the common image with network, tagged by manifest hash, and rebuilt when the manifest changes.
+- Bounds: 2 CPUs, 4 GiB, no swap, 256 pids, a 1 GiB workspace, `--rm`, and a 10-minute wall clock the trial enforces itself. Override with `FACTORY_ISOLATION_*` (see the script's header).
+
+### Owner setup (once)
+
+1. Create the account: `sudo useradd --create-home --shell /bin/bash factory-exec`. Don't add it to the `docker` group. Check `grep factory-exec /etc/subuid /etc/subgid` shows its own range (`sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 factory-exec` if not).
+2. `sudo loginctl enable-linger factory-exec`.
+3. Install rootless Docker for it: `sudo apt install docker-ce-rootless-extras uidmap`, then as `factory-exec` (via `sudo machinectl shell factory-exec@`): `dockerd-rootless-setuptool.sh install`, `systemctl --user enable --now docker`, and `export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock`.
+4. Check it has no way to your rootful Docker or app data: `ls -l /var/run/docker.sock` is not writable by it, and `/home/<owner>` and the app volumes are not readable.
+5. Load the nftables backstop with the account's uid in `host/isolation/nftables.conf` (`id -u factory-exec`), then `sudo nft -f host/isolation/nftables.conf`. Persist it the way the host persists its other rules.
+6. Clone this repo as `factory-exec`. Run `host/factory-isolation-trial capture`, log in to Codex from a container on the agent network with `HTTPS_PROXY` set, stop the capture and compare the hostnames it prints with the `provider-codex` group in `host/isolation/egress-allowlist`. Fix the list if the login uses other hosts.
+7. Run `host/factory-isolation-trial run` as `factory-exec`. It prints `PILOT UNBLOCKED` only if every line is PASS.
+8. Post only the check names with PASS/FAIL on the Stage 1 issue. All PASS: close it. Any FAIL: the pilot stays blocked and you open a VM-reassessment issue.
+
+Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table inet factory_exec`, and disable lingering. Nothing else on the host changes.
