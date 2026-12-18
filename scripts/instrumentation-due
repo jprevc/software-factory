@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""List the temporary-instrumentation follow-ups whose observation window has ended.
+
+A follow-up is an open issue whose body holds `<!-- instrumentation-followup observe-until=YYYY-MM-DD -->`
+(see docs/observability.md). The Sweep runs this over its `open/` directory and pitches one decision
+(remove, retain or revise) for each line printed: `<issue number> <observe-until date>`.
+"""
+import argparse
+import re
+from datetime import date
+from pathlib import Path
+
+MARKER = re.compile(r"<!--\s*instrumentation-followup\s+observe-until=(\d{4}-\d{2}-\d{2})\s*-->")
+
+
+def due(open_dir: Path, today: date) -> list[tuple[int, date]]:
+    """The (issue number, window end) of each follow-up in open_dir that is due on `today`, by number."""
+    found = []
+    for path in open_dir.glob("issue-*.md"):
+        match = MARKER.search(path.read_text())
+        number = path.stem.removeprefix("issue-")
+        if match and number.isdigit() and date.fromisoformat(match[1]) <= today:
+            found.append((int(number), date.fromisoformat(match[1])))
+    return sorted(found)
+
+
+def main() -> None:
+    """Print the due follow-ups of the directory named on the command line."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("open_dir", type=Path, help="the Sweep's open/ directory of issue-<n>.md files")
+    parser.add_argument("--today", type=date.fromisoformat, default=date.today(), help="YYYY-MM-DD (default: today)")
+    args = parser.parse_args()
+    for number, window_end in due(args.open_dir, args.today):
+        print(number, window_end)
+
+
+if __name__ == "__main__":
+    main()
