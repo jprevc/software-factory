@@ -20,6 +20,8 @@ from django.http import (
 )
 from django.shortcuts import render
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 
 from . import activity as act
 from . import model_setting, numbers
@@ -43,8 +45,9 @@ from .config import SETTINGS, ConfigForm, current
 from .github import GitHubError, TokenError
 from .linestatus import line_status, stale_error
 from .local import configured_apps
-from .models import Collection, DisplaySettings, Report, WorkItem
+from .models import Collection, DisplaySettings, Report, Task, WorkItem
 from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
+from .tasks import notified_issue, record_delivery, signature_ok
 from .usage import HOT, usage_block
 
 
@@ -62,6 +65,7 @@ TABS = [
     Tab("activity", "Activity", "/activity"),
     Tab("metrics", "Metrics", "/metrics"),
     Tab("report", "Report", "/report"),
+    Tab("tasks", "Tasks", "/tasks"),
     Tab("config", "Config", "/config"),
 ]
 
@@ -446,3 +450,29 @@ def api_report(request: HttpRequest) -> HttpResponse:
         "board": board,
         "collected_at": (latest.started_at + timedelta(seconds=latest.duration_s)).isoformat() if latest else None,
     })
+
+
+@csrf_exempt
+@require_POST
+def notify(request: HttpRequest) -> HttpResponse:
+    """The signed notification receiver: 403 unless GitHub's signature matches, else 204 after keeping a wakeup for the issue it names."""
+    secret = str(settings.NOTIFY_SECRET).encode()
+    if not signature_ok(secret, request.body, request.headers.get("X-Hub-Signature-256", "")):
+        return HttpResponse(status=403)
+    try:
+        payload = json.loads(request.body)
+    except ValueError:
+        payload = None
+    target = notified_issue(request.headers.get("X-GitHub-Event", ""), payload)
+    delivery = request.headers.get("X-GitHub-Delivery", "")
+    if target and delivery:
+        record_delivery(delivery, *target)
+    return HttpResponse(status=204)
+
+
+def tasks(request: HttpRequest) -> HttpResponse:
+    """The Tasks tab: every Task with its status and why it is there, the live ones first."""
+    context = _context("tasks")
+    rows = sorted(Task.objects.all(), key=lambda t: (t.status in ("done", "cancelled"), t.created_at))
+    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}"} for t in rows]
+    return render(request, "core/tasks.html", context)

@@ -34,7 +34,8 @@ from typing import Any, overload
 BIG = 20_000            # characters: a tool result this large is a waste suspect
 REPEAT = 3              # the same Read this many times in a session is a waste suspect
 STATE = Path.home() / ".local/state/factory-report"
-DASHBOARD_URL = "http://bosgame:8600"
+DASHBOARD_URL = "http://127.0.0.1:8600"
+DASHBOARD_HOST = os.environ.get("FACTORY_CANONICAL_HOST") or "bosgame:8600"
 STALE_HOURS = 1         # older dashboard data gets a line at the top of the Report
 CONFIG_DIR = Path.home() / ".config/factory-relay"
 TOKEN_CMD = Path.home() / ".local/bin/factory-github-token"
@@ -303,7 +304,9 @@ def render_table(head: Sequence[str], rows: Collection[Iterable[object]]) -> str
 def fetch_report(since: dt.date, until: dt.date) -> dict[str, Any]:
     """The dashboard's /api/report for the days `since` to `until`. No fallback: a dashboard that is down fails the run."""
     url = f"{DASHBOARD_URL}/api/report?since={since.isoformat()}&until={until.isoformat()}"
-    with urllib.request.urlopen(url, timeout=30) as r:
+    # The dashboard serves this unattended read to a loopback peer only, and answers only to its canonical Host.
+    req = urllib.request.Request(url, headers={"Host": DASHBOARD_HOST})
+    with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read())
 
 

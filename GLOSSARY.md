@@ -168,3 +168,7 @@ _Avoid_: usage stats, utilization
 **Ping**:
 A signal that a Work item, or one of its Runs, changed on GitHub. It only starts a collection for that Work item or Run; its content is never stored.
 _Avoid_: webhook (that is one way a Ping arrives), notification
+
+**Task**:
+One request the Owner made on an issue (the issue itself, or a later `factory:` comment), queued in the dashboard with the reason it waits: eligible, blocked by open dependencies, or parked. It starts no agent yet, and an agent reads only the Owner's words in it.
+_Avoid_: job (that is a workflow's), ticket

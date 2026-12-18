@@ -205,6 +205,8 @@ Everything that names your host lives in one file, `~/.config/factory-relay/host
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `FACTORY_CANONICAL_HOST` | `bosgame:8600` | the only host name the dashboard answers to; any other is redirected there |
+| `FACTORY_OWNER_LOGIN` | none | the Owner's Tailscale login (e.g. `you@example.com`). The dashboard lets in only a request from a trusted proxy that carries this login in `Tailscale-User-Login`, as `tailscale serve` sets it, and answers `403` with no body to everyone else. Unset, nobody gets in. Put the dashboard behind `tailscale serve` and unset this only by leaving the dashboard down |
+| `FACTORY_TRUSTED_PROXIES` | `127.0.0.1,::1` | the peer addresses allowed to vouch for that login; a request from any other address is refused whatever headers it sends, so a direct request to :8600 cannot pose as the Owner. `/healthz` and, from loopback only, the host's own `/api/report` read need no login. The signed Ping receiver is a separate service and is not behind this gate (ADR 0013) |
 | `FACTORY_CHECKOUT` | `$HOME/Documents/git/software-factory` | where the host's clone lives; the units and deploy scripts run from it |
 | `FACTORY_SSH_HOST` | `bosgame` | what `systemd/factory-sessions.service` (the optional desktop timer) sends your Claude Code session numbers to |
 | `FACTORY_REPO` | `jprevc/software-factory` | the factory repo, which the dashboard treats apart from your apps |
