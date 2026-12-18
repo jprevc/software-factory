@@ -49,4 +49,5 @@ django_settings_module = "factory_dashboard.settings"
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "factory_dashboard.settings"
 python_files = ["test_*.py"]
+markers = ["owner_gate: keep the Owner identity gate on for this test"]
 filterwarnings = ["ignore:No directory at:UserWarning"]

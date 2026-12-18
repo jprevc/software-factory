@@ -5,7 +5,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# LAN/Tailscale only (docs/adr/0013), one Owner: no auth app, no login. The canonical-host middleware is the only gate on Host.
+# LAN/Tailscale only (docs/adr/0013), one Owner: no auth app, no login. OwnerMiddleware gates identity (the proxy's verified Tailscale login); the canonical-host middleware gates Host.
 SECRET_KEY = "factory-dashboard-lan-only-no-sessions-no-secrets"
 DEBUG = os.environ.get("FACTORY_DASHBOARD_DEBUG") == "1"
 ALLOWED_HOSTS = ["*"]
@@ -14,12 +14,17 @@ ALLOWED_HOSTS = ["*"]
 NOTIFY_SECRET = (Path(os.environ["FACTORY_NOTIFY_SECRET_FILE"]).read_text().strip() if os.environ.get("FACTORY_NOTIFY_SECRET_FILE") else os.environ.get("FACTORY_NOTIFY_SECRET", ""))
 CANONICAL_HOST = os.environ.get("FACTORY_CANONICAL_HOST") or "bosgame:8600"  # host.env sets it (docs/setup.md)
 
+# The Owner's Tailscale login, which the trusted proxy (Tailscale Serve) sets in Tailscale-User-Login; unset means nobody is let in (docs/setup.md).
+OWNER_LOGIN = os.environ.get("FACTORY_OWNER_LOGIN") or ""
+TRUSTED_PROXIES = {a.strip() for a in (os.environ.get("FACTORY_TRUSTED_PROXIES") or "127.0.0.1,::1").split(",") if a.strip()}
+
 INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "core",
 ]
 
 MIDDLEWARE = [
+    "core.middleware.OwnerMiddleware",
     "core.middleware.CanonicalHostMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
