@@ -119,6 +119,25 @@ class CapacitySample(models.Model):
         return f"{self.provider} {self.window} {self.observed_at:%Y-%m-%d %H:%M}"
 
 
+class DiagnosticEvidence(models.Model):
+    """One sanitized diagnostic result: labelled numbers or one fixed failure reason, with the definition revision that filtered it. Never a raw record."""
+
+    project = models.CharField(max_length=100, db_index=True)
+    operation = models.CharField(max_length=40, blank=True)  # a declared name; empty when the request named none the project declares
+    kind = models.CharField(max_length=10, blank=True)
+    revision = models.CharField(max_length=12, blank=True)
+    collected_at = models.DateTimeField(db_index=True)
+    source_time = models.DateTimeField(null=True)  # the newest data behind the values: freshness is measured from it
+    values = models.JSONField(default=dict)
+    failure = models.CharField(max_length=60, blank=True)
+
+    class Meta:
+        ordering = ["-collected_at"]
+
+    def __str__(self) -> str:
+        return f"{self.project} {self.operation} {self.collected_at:%Y-%m-%d %H:%M}"
+
+
 class Run(models.Model):
     """One workflow Run, with its job, result, cost and turns."""
 

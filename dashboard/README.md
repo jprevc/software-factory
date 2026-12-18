@@ -31,6 +31,14 @@ Each pass judges the queued Tasks in order (an Owner override, then the lane urg
 
 On start the scheduler checks each running Task's worker before replaying anything. A worker that survived is kept (**Recovering** ends). A lost worker with no unconfirmed remote write resumes once (**Waiting to resume**, then running). Anything uncertain, a second loss or an unreadable worker ref, shows **Owner action required** with the last confirmed evidence, and holds the slot until the Owner cancels it. Run `scheduler run --once` to try it with fixtures.
 
+## Diagnostics
+
+    uv run --project dashboard python manage.py diagnostics <project> <directory>
+
+A project declares its approved diagnostics in `.factory/diagnostics.json` (`version` 1, then `operations`), versioned with its code. Each operation names one source: `jsonl` (a log of JSON lines), `sqlite` (one fixed `select`, opened read-only) or `host` (`disk_free_fraction`, `load_per_cpu`), one `measure` (`count`, `sum`, `max`), the `labels` a result may carry, and the bounded integer `arguments` a caller may pass. The command collects each declared operation once and stores a `DiagnosticEvidence` row; agents read those rows, never the source.
+
+Collection is closed: an undeclared operation or argument, an out-of-range value, a source path that leaves the project and a query that is not a single `select` are rejected. Records are reduced to labelled numbers before storage; a label outside the declared list becomes `other`, and a failure is one fixed reason (`core.diagnostics.REASONS`), never an exception text or a record. Each row carries the definition's revision hash, when it was collected and the newest data's time, so freshness and failures show. Rows older than 14 days are pruned.
+
 ## Activity
 
 `/activity` builds its threads on each request (`core/activity.py`). Its Deployed stops need `apps.json` (`FACTORY_APPS_JSON`, as for `collect`) to know which repos autodeploy; without it a merged PR ends at Merged and every Deploy lands in a Host thread.
