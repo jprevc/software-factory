@@ -32,8 +32,8 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: Any) -> None:
         """Adds the --pings and --since options."""
-        parser.add_argument("--pings", metavar="DIR", help="drain this Ping spool: fetch only the items its files name")
-        parser.add_argument("--since", help="backfill: read every issue, PR and run since this date (YYYY-MM-DD)")
+        parser.add_argument("--pings", metavar="DIR", help="drain this Ping spool directory: fetch only the items its files name (default: collect everything)")
+        parser.add_argument("--since", help="backfill: read every issue, PR and run since this date (YYYY-MM-DD) (default: a normal incremental collection)")
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Runs one collection and prints what it did, or fails when apps.json cannot be read."""
