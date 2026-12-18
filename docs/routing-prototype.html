@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Routing under capacity shortages</title>
+<style>
+body{max-width:860px;margin:4vh auto;padding:0 16px;font:16px/1.5 system-ui;color:#192f34;background:#f6f8f7}
+section{background:white;border:1px solid #dee6e4;border-radius:12px;padding:16px;margin:14px 0}
+h1,h2,p{margin:4px 0 10px}h2{font-size:19px;color:#006658}
+button{font:inherit;font-size:14px;border:1px solid #9bb9b4;border-radius:7px;background:white;padding:6px 10px;margin:3px;cursor:pointer}
+button:hover,button.active{background:#006658;color:white}button:disabled{opacity:.45;cursor:default}
+small{color:#48635e}strong{color:#006658}summary{cursor:pointer}
+</style>
+<small>THROWAWAY PROTOTYPE · SYNTHETIC PRIVATE TASK · NO LIVE EXECUTION</small>
+<h1>Routing under capacity shortages</h1>
+<p>Can you predict which profile gets the next implementation or review attempt? Compare the same snapshot in all three modes. Each row is an alternative.</p>
+<section id="panel" aria-live="polite"></section>
+<section><h2>Free play</h2><div id="play"></div></section>
+<section><h2>Guided replay</h2><div id="tabs"></div><div id="steps"></div></section>
+<details open><summary>How to read the estimates</summary>
+<p>Both subscriptions allow this work. Each provider has Expert and Advanced profiles. The smaller of the short and weekly remaining percentages limits work. Subtract 15 points for interactive use in each window. Expert needs an estimated 10 points in each, Advanced 5. Exact fits pass. These are illustrative inputs.</p>
+<p>Automatic tries Expert first, then Advanced if allowed. More usable headroom wins within a tier. Ties use Claude first here. Fixed requests Claude Expert. The saved Experiment draw is Codex Expert. Review always uses Automatic. Both authors allow either reviewer under the shared-authorship exception.</p>
+<p>Each snapshot previews dispatch after safe reconciliation. Only the author controls simulate prior edits. A failure requests a retry. Two extra attempts are available across the task. Waiting costs none. A clock reset alone supplies no fresh reading.</p></details>
+<script>
+const initial={Claude:[50,40,true],Codex:[45,35,true],floor:5,authors:[],review:false,busy:false,fail:0}
+function decide(s,mode){
+ const pinned=s.review||mode==='Automatic'?null:mode==='Fixed'?'Claude':'Codex'
+ const reasons=[]
+ if(s.fail>2)return 'Owner action required · no retries left'
+ if(s.busy)reasons.push('local slot occupied')
+ const options=[]
+ for(const name of ['Claude','Codex']){
+  if(pinned && name!==pinned)continue
+  if(s.review && s.authors.length===1 && s.authors.includes(name)){
+   reasons.push(name+' authored the change')
+   continue
+  }
+  const [short,week,fresh]=s[name], room=Math.min(short,week)-15
+  if(!fresh)reasons.push(name+' unknown')
+  else if(room<(pinned?10:s.floor))reasons.push(name+' below required headroom')
+  else options.push({name,room})
+ }
+ if(s.busy||!options.length)return 'Wait · '+reasons.join(' · ')
+ const best=options.sort((a,b)=>b.room-a.room)[0]
+ const mixed=!s.review && s.authors.length===1 && !s.authors.includes(best.name)
+ return best.name+(best.room>=10?' Expert':' Advanced')+(mixed?' · editing adds a second author and excludes direct comparisons':'')
+}
+</script>
+<script>
+const actions={
+ 'Claude short 23%':{Claude:[23,40,true]},
+ 'Codex weekly 20%':{Codex:[45,20,true]},
+ 'Codex weekly 19%':{Codex:[45,19,true]},
+ 'Claude reset due':{Claude:[23,40,false]},
+ 'Claude refreshed':{Claude:[100,40,true]},
+ 'Codex stale':{Codex:[45,35,false]},
+ 'Codex refreshed':{Codex:[45,35,true]},
+ 'Require Expert':{floor:10},'Allow Advanced':{floor:5},
+ 'Claude edited':{authors:['Claude'],review:false},
+ 'Codex edited':{authors:['Codex'],review:false},
+ 'Both edited':{authors:['Claude','Codex'],review:false},
+ 'Review Claude work':{authors:['Claude'],review:true},
+ 'Review shared work':{authors:['Claude','Codex'],review:true},
+ 'Slot busy':{busy:true},'Slot free':{busy:false},
+ 'Agent failed':{},'Reset all':initial
+}
+const tours=[
+ ['Reserve','Compare the exact fit with one point less. Then raise the floor.','Claude short 23%','Codex weekly 20%','Codex weekly 19%','Require Expert'],
+ ['Reset','Watch Fixed while the reset is unconfirmed.','Claude short 23%','Claude reset due','Claude refreshed'],
+ ['Handoff','Codex has already edited. Watch the Experiment draw when readings go stale.','Codex edited','Codex stale','Codex refreshed'],
+ ['Review','Can Claude review its own work while Codex is unavailable? Try shared work next.','Review Claude work','Codex stale','Review shared work','Codex refreshed'],
+ ['Local pressure','Capacity changes while another job holds the only slot.','Slot busy','Claude short 23%','Slot free'],
+ ['Retries','Request the last allowed retry, then exhaust it. Does freeing a slot help?','Agent failed','Agent failed','Agent failed','Slot free']
+]
+let s=initial,tour=0,step=0
+function button(parent,label,click,active=false,disabled=false){
+ const b=document.createElement('button')
+ b.textContent=label;b.onclick=click;b.disabled=disabled
+ if(active)b.className='active'
+ parent.append(b)
+}
+function act(label,guided=false){
+ s=label==='Agent failed'?{...s,fail:s.fail+1}:{...s,...actions[label]}
+ if(guided)step++
+ else tour=-1
+ render()
+}
+function render(){
+ panel.innerHTML='<h2>'+(s.review?'Review · Automatic in every mode':'Implementation')+'</h2>'+
+ ['Claude','Codex'].map(n=>{
+ const [a,b,f]=s[n]
+ return '<div><b>'+n+'</b> · short '+a+'% · weekly '+b+'% · '+(f?'fresh · '+Math.max(0,Math.min(a,b)-15)+' points usable':'stale · capacity unknown')+'</div>'
+ }).join('')+'<p>Minimum '+(s.floor===10?'Expert':'Advanced')+' · Authors '+(s.authors.join(' + ')||'none')+' · Slot '+(s.busy?'busy':'free')+' · '+(s.fail===0?'initial attempt':s.fail>2?'budget exhausted':'retry '+s.fail+' of 2')+'</p>'+
+ ['Automatic','Fixed','Experiment'].map(m=>'<div><strong>'+m+'</strong> → '+decide(s,m)+'</div>').join('')
+ tabs.replaceChildren();steps.replaceChildren()
+ tours.forEach(([title],i)=>button(tabs,title,()=>{tour=i;step=0;s=initial;render()},tour===i))
+ if(tour<0){steps.textContent='Choose a replay to reset the snapshot.';return}
+ const [title,hint,...labels]=tours[tour]
+ steps.innerHTML='<p>'+hint+'</p>'
+ labels.forEach((l,i)=>button(steps,(i+1)+'. '+l,()=>act(l,true),i===step,i!==step))
+ if(step===labels.length)steps.append(' Replay complete.')
+}
+Object.keys(actions).forEach(l=>button(play,l,()=>act(l)))
+render()
+</script></html>
