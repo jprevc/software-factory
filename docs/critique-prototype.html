@@ -1,0 +1,55 @@
+<!doctype html><meta charset=utf-8><title>Independent critique</title>
+<style>body{max-width:740px;margin:5vh auto;padding:1em;font:17px/1.5 system-ui;color:#203238}section{background:#edf6f5;padding:18px;border-radius:12px}button{padding:10px;margin:4px;border:1px solid #08786d;border-radius:6px;color:#07695e;background:white;cursor:pointer}button[aria-selected=true],#next button{background:#07695e;color:white}button:disabled{opacity:.45}</style>
+<small>THROWAWAY PROTOTYPE · LOCAL SIMULATION</small>
+<h1>Wayfinding with an independent critique</h1>
+<p>Can either coordinator collect advice on one ticket while reserving disputed decisions for the Owner? Compare an independent opinion with a critique. Both receive the same versioned rules, skills, glossary, relevant decisions and map context.</p>
+<section id="panel"></section><h3>Try any action</h3><div id="actions"></div>
+<h3>Walkthroughs</h3><nav></nav><p id="hint"></p><div id="next"></div>
+<script>
+function start(lead='Codex'){return {lead,revision:1,advice:'Optional',decision:'Pending',closed:false}}
+function step(s,a){
+ if(a===0)return start()
+ if(a===1)return start('Claude')
+ if(s.closed)return s
+ if(a===2)return {...s,revision:s.revision+1,decision:'Pending'}
+ if(a===3 && s.advice==='Optional')return {...s,advice:'Suggested'}
+ if([10,11].includes(a) && s.decision==='Pending')
+   return {...s,mode:a===10?'Independent opinion · proposal withheld':'Critique · proposal included',sent:s.revision,advice:'Requested'}
+ if(['Requested','Queued'].includes(s.advice) && [4,5,6,12].includes(a))
+   return {...s,advice:({4:'Agree',5:'Disagree',6:'Owner continued without advice',12:'Queued'})[a]}
+ if(!['Requested','Queued'].includes(s.advice) && (a===7 || (a===8 && s.advice==='Disagree')))
+   return {...s,decision:a===7?'Keep coordinator proposal':'Adopt critic proposal'}
+ if(a===9 && s.decision!=='Pending')return {...s,closed:true}
+ return s
+}
+</script>
+<script>
+const names=['Restart with Codex','Restart with Claude','Change shared inputs','Suggest second opinion','Other provider agrees','Other provider objects','Owner continues without advice','Owner backs coordinator','Owner backs critic','Coordinator records and closes','Owner requests independent opinion','Owner requests critique','Provider unavailable · queue']
+const tours=[
+ ['Independent opinion','A suggestion alone cannot start the request.',[0,3,4,10,4,7,9]],
+ ['Reverse roles','Claude presents both views after Codex objects. The Owner decides.',[1,11,5,8,9]],
+ ['Changed context','Check the warning. A second pass is optional.',[0,11,5,2,7,9]],
+ ['Unavailable','Queue by default or proceed without optional advice.',[1,10,12,6,7,9]]]
+let state,tour,index
+function button(parent,label,fn){
+ const b=document.createElement('button');b.textContent=label;b.onclick=fn;parent.append(b);return b
+}
+function act(a){
+ const old=state;state=step(state,a)
+ panel.innerHTML='<b>Coordinator and sole writer</b> '+state.lead+' · Read-only critic '+(state.lead==='Claude'?'Codex':'Claude')+
+ '<br>'+(state.mode || 'No request')+(state.sent?' · Sent revision '+state.sent:'')+
+ (state.sent && state.sent!==state.revision?' <b>Context changed. Advice may be outdated.</b>':'')+
+ '<br>Shared snapshot '+state.revision+' · Advice · '+state.advice+'<br>Owner decision · '+state.decision+'<br>Ticket · '+(state.closed?'Closed and indexed':'Open')+'<hr>'+names[a]+(old===state?' — blocked':' — applied')
+}
+names.forEach((n,i)=>button(actions,n,()=>{next.replaceChildren();hint.textContent='Free play';act(i)}))
+function advance(){
+ act(tour[2][index++]);next.replaceChildren()
+ if(index<tour[2].length)button(next,'Next → '+names[tour[2][index]],advance)
+ else next.textContent='Walkthrough complete'
+}
+tours.forEach(t=>button(document.querySelector('nav'),t[0],e=>{
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',b===e.target))
+ tour=t;index=0;hint.textContent=t[1];advance()
+}))
+document.querySelector('nav button').click()
+</script>
