@@ -210,3 +210,69 @@ def test_the_session_command_delegates_lists_and_collects(monkeypatch: pytest.Mo
     again = StringIO()
     call_command("session", "collect", "cli", stdout=again)
     assert again.getvalue() == ""
+
+
+def test_only_a_closed_session_of_the_same_repository_and_task_can_be_continued() -> None:
+    parent = running_parent()
+    old = session_on(parent, "old")
+    with pytest.raises(sessions.Denied):
+        session_on(parent, "early", continues="old")  # the predecessor is still active
+    sessions.end(old)
+    other_task = Task.objects.create(repo="jprevc/app", number=2, request_id="issue", title="Issue 2")
+    with pytest.raises(sessions.Denied):
+        sessions.register("elsewhere", provider="claude", repo=parent.repo, task_id=other_task.pk, continues="old")
+    with pytest.raises(sessions.Denied):
+        sessions.register("foreign", provider="claude", repo="jprevc/other", task_id=parent.pk, continues="old")
+    with pytest.raises(sessions.Denied):
+        sessions.register("nowhere", provider="claude", repo=parent.repo, continues="old")
+    with pytest.raises(sessions.Denied):
+        sessions.register("ghost", provider="claude", repo=parent.repo, task_id=parent.pk, continues="missing")
+    assert session_on(parent, "new", continues="old").continues == "old"
+
+
+def test_an_unrelated_session_cannot_claim_a_completed_result_but_the_successor_collects_it_once() -> None:
+    DisplaySettings.objects.create(execution_slots=3)
+    parent = running_parent()
+    old = session_on(parent, "old")
+    child = delegation.delegate(old, role="research", ask="find it")
+    sessions.end(old)
+    scheduler.tick("s")
+    scheduler.complete(child.pk, result="found it")
+    other = Task.objects.create(repo="jprevc/app", number=2, request_id="issue", title="Issue 2")
+    AgentSession.objects.create(session_id="thief", provider="claude", repo=parent.repo, task=other, continues="old", token_hash="x", last_activity_at=timezone.now())
+    assert delegation.collect(AgentSession.objects.get(session_id="thief")) == []  # a forged chain is not trusted
+    assert [t.result for t in delegation.collect(session_on(parent, "new", continues="old"))] == ["found it"]
+    assert delegation.collect(AgentSession.objects.get(session_id="new")) == []
+
+
+def cli(*args: str, token: str) -> str:
+    out = StringIO()
+    import os
+
+    os.environ["FACTORY_SESSION_TOKEN"] = token
+    try:
+        call_command("session", *args, stdout=out)
+    finally:
+        os.environ.pop("FACTORY_SESSION_TOKEN")
+    return out.getvalue()
+
+
+def test_a_waiting_parent_releases_and_reacquires_its_slot_through_the_session_commands(started_workers: list[int]) -> None:
+    assert DisplaySettings.objects.get_or_create(pk=1)[0].execution_slots == 1
+    parent = running_parent()
+    _, token = sessions.register("s1", provider="claude", repo=parent.repo, task_id=parent.pk)
+    with pytest.raises(CommandError, match="nothing to wait for"):
+        cli("wait", "s1", token=token)
+    cli("delegate", "s1", "research", "look into it", token=token)
+    child = Task.objects.get(parent=parent)
+    assert scheduler.tick("s") is None  # the parent still holds the only slot
+    cli("wait", "s1", token=token)
+    assert scheduler.tick("s").pk == child.pk  # type: ignore[union-attr]
+    with pytest.raises(CommandError, match="no execution slot"):
+        cli("resume", "s1", token=token)  # the child holds it; the parent does not run on
+    assert Task.objects.filter(status=Task.Status.RUNNING, yielded=False).count() == 1
+    scheduler.complete(child.pk, result="five minutes")
+    assert "slot held" in cli("resume", "s1", token=token)
+    assert Task.objects.filter(status=Task.Status.RUNNING, yielded=False).count() == 1
+    assert "five minutes" in cli("collect", "s1", token=token)
+    assert started_workers == [parent.pk, child.pk]

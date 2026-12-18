@@ -55,6 +55,10 @@ class Command(BaseCommand):
         kids.add_argument("session", help="the session id")
         got = sub.add_parser("collect", help="receive results that have finished", description="Print results not yet delivered, from this session and any it continues; each is printed once.")
         got.add_argument("session", help="the session id")
+        wait = sub.add_parser("wait", help="give up the execution slot while waiting on delegated work", description="Release the slot of the session's Task while a delegated child is open; exits 1 when there is nothing to wait for.")
+        wait.add_argument("session", help="the session id")
+        res = sub.add_parser("resume", help="take an execution slot back before carrying on", description="Reacquire the slot given up by wait; exits 1 while none is free, so run it again later.")
+        res.add_argument("session", help="the session id")
         sub.add_parser("expire", help="Owner: lapse overdue claims into reconciliation", description="Move claims past their expiry to reconciling.")
         rec = sub.add_parser("reconcile", help="Owner: record what an expired holder left and free the subject", description="Free a reconciling claim.")
         rec.add_argument("claim", type=int, help="id of the claim")
@@ -64,9 +68,12 @@ class Command(BaseCommand):
         """Does the chosen action, authenticating the session where the action is a session's own."""
         action = options["action"]
         if action == "register":
-            session, token = sessions.register(options["session"], provider=options["provider"], repo=options["repo"], directory=options["directory"],
-                                               model=options["model"], reasoning=options["reasoning"], task_id=options["task"], activity=options["activity"],
-                                               continues=options["continues"])
+            try:
+                session, token = sessions.register(options["session"], provider=options["provider"], repo=options["repo"], directory=options["directory"],
+                                                   model=options["model"], reasoning=options["reasoning"], task_id=options["task"], activity=options["activity"],
+                                                   continues=options["continues"])
+            except sessions.Denied as e:
+                raise CommandError(str(e)) from e
             self.stdout.write(f"registered {session.session_id}\nFACTORY_SESSION_TOKEN={token}")
             return
         if action == "expire":
@@ -100,6 +107,14 @@ class Command(BaseCommand):
         elif action == "collect":
             for task in delegation.collect(session):
                 self.stdout.write(f"result of {task.pk} ({task.status}):\n{task.result}")
+        elif action == "wait":
+            if session.task_id is None or not delegation.yield_slot(session.task_id):
+                raise CommandError("nothing to wait for: the Task is not running or has no open delegated work")
+            self.stdout.write("slot released")
+        elif action == "resume":
+            if session.task_id is None or not delegation.reclaim_slot(session.task_id):
+                raise CommandError("no execution slot is free yet; try again shortly")
+            self.stdout.write("slot held")
         elif action == "renew":
             if not sessions.renew(options["claim"], session.session_id):
                 raise CommandError("claim is not renewable: it expired or is not yours")

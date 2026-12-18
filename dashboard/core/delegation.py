@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from django.db import transaction
 from django.utils import timezone
 
-from . import policy
+from . import policy, sessions
 from .config import current
 from .models import AgentSession, Task
 
@@ -84,10 +84,13 @@ def collect(session: AgentSession) -> list[Task]:
     The delivery is one conditional UPDATE per Task, so two sessions asking together split nothing and repeat nothing.
     """
     holders = {session.session_id}
-    current_id = session.continues
-    while current_id and current_id not in holders:  # a chain of continued sessions; the guard stops a loop
-        holders.add(current_id)
-        current_id = AgentSession.objects.filter(session_id=current_id).values_list("continues", flat=True).first() or ""
+    link = session
+    while link.continues and link.continues not in holders:  # a chain of continued sessions; the guard stops a loop
+        before = AgentSession.objects.filter(session_id=link.continues).first()
+        if before is None or not sessions.is_handoff(before.session_id, link.session_id, repo=link.repo, task=link.task):
+            break  # only a closed session of the same repository and Task hands its results on
+        holders.add(before.session_id)
+        link = before
     delivered = []
     now = timezone.now()
     for task in Task.objects.filter(requested_by__in=holders, delivered_at__isnull=True).exclude(status__in=OPEN):
