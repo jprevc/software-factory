@@ -16,9 +16,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: Any) -> None:
         """Adds the options that override where the host state is read from."""
-        parser.add_argument("--metrics-dir", help="the old dashboard's metrics cache")
-        parser.add_argument("--relay-state", help="holds deploys.jsonl")
-        parser.add_argument("--report-state", help="holds history.jsonl and latest.json")
+        parser.add_argument("--metrics-dir", help="directory of the old dashboard's metrics cache (default: under ~/.config/factory-relay, or beside $FACTORY_APPS_JSON)")
+        parser.add_argument("--relay-state", help="directory that holds deploys.jsonl (default: under ~/.config/factory-relay, or beside $FACTORY_APPS_JSON)")
+        parser.add_argument("--report-state", help="directory that holds history.jsonl and latest.json (default: under ~/.config/factory-relay, or beside $FACTORY_APPS_JSON)")
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Imports the host state and prints how many rows of each kind it added."""
