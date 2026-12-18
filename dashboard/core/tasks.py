@@ -164,7 +164,7 @@ def poll(client: Client, repos: list[str], *, trusted: frozenset[str] = frozense
             if "pull_request" not in issue:
                 targets.add((repo, issue["number"]))
     live = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED]
-    targets |= {(t.repo, t.number) for t in Task.objects.filter(status__in=live)}
+    targets |= {(t.repo, t.number) for t in Task.objects.filter(status__in=live, number__gt=0)}
     pending = list(Delivery.objects.filter(processed_at__isnull=True))
     targets |= {(d.repo, d.number) for d in pending}
     read = 0

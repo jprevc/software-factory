@@ -111,6 +111,9 @@ The run that reads a Report and changes at most two lines in this repo where a n
 
 ## Loop 5: code to pitches
 
+**Investigation**:
+The private record of one Sweep looking at one area of an App repo: the evidence it saw (only the Owner's and trusted words), the revision, and the outcome (proposed, asked, dismissed or nothing useful). The same evidence is not investigated again at the same revision; changed evidence is, and a newer revision is revisited after the cooldown. The Owner can name an area to go first, but never past an exclusion.
+
 **Sweep**:
 One Run that reads an App repo the way its maintainer would, ranks what it would change (bugs, docs, features, standards, refactors, names, dead code, slop) and files the best as Pitches, at most as many as the repo has free slots under its cap. Filing nothing is a good result. A **security Sweep** is a separate Run on the Board that looks only for Security findings.
 _Avoid_: audit (that is loop 4), scan, review
