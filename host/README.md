@@ -88,3 +88,20 @@ The Runs form's reason, and the script's stderr, name the call that failed and i
 Before it deploys, `factory-autodeploy` lists the first-parent commits between the last deployed sha and the new head, for the app's repo and each `deploy_also` repo. Each must be the merge commit of a PR whose `merged_by` is `owner` from `~/.config/factory-relay/app.json` (squash and rebase merges count). Otherwise it deploys nothing, marks the target failed so it isn't retried, writes an `unreviewed` line to `deploys.jsonl` and sends one urgent ntfy naming the repo and short shas. A PR lookup error waits for the next run; with no `owner` it deploys nothing. `--dry-run` prints the verdict per repo and writes nothing.
 
 The deploy command gets `FACTORY_DEPLOY_SHAS="<owner/repo>=<sha> ..."` and should deploy exactly those. `deploy-factory-dashboard` does; `deploy-pursegraph` and `deploy-listing-watch` still fast-forward to the branch head until the Owner updates them. `scripts/test-autodeploy` covers it with stubbed GitHub and ntfy.
+
+## factory-backup: encrypted off-host backups
+
+`factory-backup run` (nightly, `factory-backup.timer`) takes SQLite's online backup of the dashboard database, copies the config directories (`factory-relay`, `factory-dashboard`, `factory-ping`, `factory-backup` under `~/.config`), adds a manifest of row counts and sha256s, encrypts it to a gpg **public** key and copies it off-host with `rclone`. The private key never lives on bosgame, so a restore needs the Owner's key, `gpg` and this script, nothing from the lost host.
+
+`factory-backup verify` (weekly, `factory-backup-verify.timer`) fetches the newest off-host backup, restores it into a throwaway directory and checks it against its manifest. It fails when there is no backup, the newest is older than 36 h, or the backup can't be decrypted, is corrupt (a hash or row count differs, or SQLite's integrity check fails) or is incomplete (no manifest, a missing file or table). Both services name `factory-failed@` in `OnFailure=`, so a failure files an incident and sends the alert. Output carries counts and error kinds, never the remote, a key or a record.
+
+`factory-backup restore FILE DEST` unpacks into an empty directory, verifies, then **pauses the restored scheduler** and writes `RESTORED-UNRECONCILED` in `DEST`. Dispatch stays off until the Owner has reconciled surviving processes, workspaces, GitHub and consequential actions and runs `manage.py scheduler resume`. Uncertain operations are never replayed.
+
+Setup, by the Owner. The settings file, the key and the remote stay private: this repo records none of them.
+
+1. `mkdir -p ~/.config/factory-backup && umask 077`, then write `~/.config/factory-backup/env` (mode 600) with `FACTORY_BACKUP_RECIPIENT=<gpg key id>` and `FACTORY_BACKUP_REMOTE=<rclone destination>`. Import the recipient's public key on bosgame, and configure the rclone remote there.
+2. Keep the private key and its passphrase off bosgame, with the recovery notes, in the Owner's private notes.
+3. `ln -sf` `host/factory-backup` into `~/.local/bin/`, and `host/systemd/factory-backup{,-verify}.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now factory-backup.timer factory-backup-verify.timer`.
+4. Run `factory-backup run` then `factory-backup verify` once by hand, and once on another machine with only the key: `rclone copyto <remote>/<file> .` then `factory-backup restore <file> <empty dir>`.
+
+Settings and their defaults are listed at the top of `host/factory-backup`.

@@ -1,0 +1,9 @@
+[Unit]
+OnFailure=factory-failed@%n.service
+Description=Factory backup check: restore the newest off-host backup into a throwaway directory and verify it
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-backup verify
+TimeoutStartSec=30min

@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify a restore from the newest off-host backup every week
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
