@@ -363,6 +363,11 @@ class Task(models.Model):
     owner_override = models.BooleanField(default=False)
     # The Owner's or triage's guess at how hard it is (easy, medium or hard), written before an experiment allocates it; blank until then.
     difficulty = models.CharField(max_length=10, default="", blank=True)
+    # "discovery" for work a Sweep found; `depth` counts how many discovered Tasks led to this one, which bounds recursion.
+    origin = models.CharField(max_length=12, default="", blank=True)
+    depth = models.PositiveSmallIntegerField(default=0)
+    # Tasks in other repos that belong to the same finding; each keeps its own permissions, tests and PR.
+    related = models.ManyToManyField("self", symmetrical=True, blank=True)
 
     class Recovery(models.TextChoices):
         NONE = ""
@@ -401,6 +406,9 @@ class Investigation(models.Model):
     reason = models.CharField(max_length=300, default="")
     created_at = models.DateTimeField()
     task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL, related_name="investigations")
+    # Set when an outcome of "asked" waits on the Owner (what is open: a choice, a conflict or a one-way door), until they answer.
+    question = models.CharField(max_length=300, default="", blank=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at", "-id"]
@@ -451,6 +459,8 @@ class SchedulerControl(models.Model):
     paused = models.BooleanField(default=False)
     reason = models.CharField(max_length=300, default="")
     paused_at = models.DateTimeField(null=True)
+    # The Owner's separate pause for discovery: no new discovered work starts, and what already exists carries on.
+    discovery_paused = models.BooleanField(default=False)
 
     def __str__(self) -> str:
         return "paused" if self.paused else "running"

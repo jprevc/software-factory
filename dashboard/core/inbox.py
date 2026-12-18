@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from . import scheduler
 from .collect import bump_stamp
-from .models import AuditEntry, InboxEntry, Incident, Task, WorkItem
+from .models import AuditEntry, InboxEntry, Incident, Investigation, Task, WorkItem
 from .pipeline import Row
 
 KEEP_CLEARED = timedelta(hours=24)
@@ -101,10 +101,16 @@ def _incident_seen(incident: Incident) -> Seen | None:
     return Seen(key, "incident", repo=incident.repo, title="Private incident", summary="Incident is still open.", material="open")
 
 
+def _investigation_seen(inv: Investigation) -> Seen:
+    """A discovery finding the Sweep left to the Owner: an unresolved choice, a conflict or a one-way door."""
+    return Seen(f"investigation:{inv.pk}", "proposal", repo=inv.repo, title="Discovery needs your decision", summary=f"{inv.question} ({inv.reason})"[:300], material=inv.question)
+
+
 def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
     seen += [s for i in Incident.objects.filter(resolved_at=None) if (s := _incident_seen(i))]
+    seen += [_investigation_seen(i) for i in Investigation.objects.filter(outcome="asked", answered_at=None)]
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
     return seen
 
