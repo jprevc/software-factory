@@ -133,7 +133,7 @@ def test_readings_survive_a_restart() -> None:
     CapacitySample.objects.create(attempt=attempt, provider="claude", window="five_hour", observed_at=now, remaining=0.5, source="x")
     CapacitySample.objects.create(attempt=attempt, provider="claude", window="seven_day", observed_at=now, remaining=0.5, source="x")
     # A restart keeps nothing in memory: the judgement reads the rows alone.
-    assert capacity_store.dispatch_blockers(now) == []
+    assert capacity_store.eligibility(Provider.CLAUDE, public=False, mode=Mode.UNATTENDED, now=now).eligible
 
 
 def test_stale_failed_or_missing_evidence_blocks_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:

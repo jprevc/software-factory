@@ -163,6 +163,7 @@ def test_interactive_and_scheduler_requests_at_once_leave_one_claimant() -> None
     assert WorkClaim.objects.filter(subject="implementation:#1", status="active").count() == 1
 
 
+@pytest.mark.usefixtures("fresh_capacity")
 def test_scheduler_claim_and_interactive_claim_share_the_slot() -> None:
     Task.objects.create(repo="r", number=1, request_id="issue")
     assert sessions.claim("session-1", "r", "implementation", "#1")

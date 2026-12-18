@@ -1,7 +1,11 @@
 import os
 
 import pytest
+from django.utils import timezone
 from pytest_django.fixtures import Settings
+
+from core import resources
+from core.models import CapacityAttempt, CapacitySample
 
 # Tests run on in-memory SQLite and never touch ~/.local/state.
 os.environ.setdefault("FACTORY_DASHBOARD_DB", ":memory:")
@@ -24,3 +28,18 @@ def owner_gate_off(request: pytest.FixtureRequest, settings: Settings) -> None:
 def no_live_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     # No test calls a subscription: the Codex reading script is absent unless a test stubs it.
     monkeypatch.setenv("FACTORY_CODEX_READING", "/nonexistent/codex-reading")
+
+
+@pytest.fixture(autouse=True)
+def roomy_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Dispatch reads this host's CPU, memory and disk: a test sees a roomy machine unless it sets its own headroom.
+    monkeypatch.setattr(resources, "read", lambda: resources.Headroom(0.9, 0.9, 0.9))
+
+
+@pytest.fixture
+def fresh_capacity() -> None:
+    """Dispatch needs a fresh capacity reading; a test about something else asks for one with half of each window left."""
+    now = timezone.now()
+    attempt = CapacityAttempt.objects.create(provider="claude", at=now, ok=True, source="claude-haiku-probe", probe=True)
+    for window in ("five_hour", "seven_day"):
+        CapacitySample.objects.create(attempt=attempt, provider="claude", window=window, observed_at=now, remaining=0.5, source="claude-haiku-probe")

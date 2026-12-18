@@ -8,10 +8,9 @@ doubt, and waits for the Owner otherwise.
 from dataclasses import dataclass
 from datetime import datetime
 
-from django.db.models import Exists
 from django.utils import timezone
 
-from . import capacity_store, worker
+from . import dispatch, dispatcher, worker
 from .models import SchedulerControl, Task
 
 LIVE = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED]
@@ -33,21 +32,24 @@ def resume() -> None:
 
 
 def claim_next(scheduler_id: str) -> Task | None:
-    """Claims the best queued Task for `scheduler_id` and returns it, or None when paused, the one slot is taken or nothing is queued.
+    """Claims the best queued Task that can start for `scheduler_id` and returns it, or None when paused, nothing fits or nothing is queued.
 
-    The pause check, the slot check and the claim are a single UPDATE, so a pause or a rival
-    scheduler arriving between a read and the write cannot be missed.
+    The profile, the provider capacity and the execution slot are one decision (see `dispatcher`), and the claim is one
+    conditional UPDATE, so a pause or a rival scheduler arriving between a read and the write cannot be missed.
     """
-    best = Task.objects.filter(status=Task.Status.QUEUED).order_by("-priority", "created_at", "id").first()
-    if best is None:
-        return None
-    won = (
-        Task.objects.filter(pk=best.pk, status=Task.Status.QUEUED)
-        .exclude(Exists(Task.objects.filter(status=Task.Status.RUNNING)))
-        .exclude(Exists(SchedulerControl.objects.filter(pk=1, paused=True)))
-        .update(status=Task.Status.RUNNING, reason="Running.", claimed_by=scheduler_id, heartbeat_at=timezone.now())
-    )
-    return Task.objects.get(pk=best.pk) if won else None
+    return dispatcher.dispatch_next(scheduler_id)
+
+
+def set_override(task_id: int, *, on: bool = True) -> bool:
+    """Puts one queued Task ahead of every lane (or takes it back) and returns whether it was still waiting. Nothing running is touched."""
+    return bool(Task.objects.filter(pk=task_id, status__in=LIVE).update(owner_override=on))
+
+
+def set_lane(task_id: int, lane: str) -> bool:
+    """Moves one waiting Task to a queue lane and returns whether it was still waiting; raises ValueError for an unknown lane."""
+    if lane not in dispatch.LANES:
+        raise ValueError(f"lane must be one of {', '.join(dispatch.LANES)}")
+    return bool(Task.objects.filter(pk=task_id, status__in=LIVE).update(lane=lane))
 
 
 def reprioritize(task_id: int, priority: int) -> bool:
@@ -63,6 +65,7 @@ def cancel(task_id: int, *, reason: str = "Cancelled by the Owner.") -> bool:
     open_states = [*LIVE, Task.Status.RUNNING]
     if not Task.objects.filter(pk=task_id, status__in=open_states).update(status=Task.Status.CANCELLED, reason=reason, recovery=Task.Recovery.NONE):
         return False
+    dispatcher.release(task_id)
     if task.worker_ref:
         worker.stop(task.worker_ref)
     return True
@@ -102,6 +105,7 @@ def complete(task_id: int, *, note: str = "") -> None:
     Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(
         status=Task.Status.DONE, reason=note or "Done.", recovery=Task.Recovery.NONE
     )
+    dispatcher.release(task_id)
 
 
 def begin_recovery() -> int:
@@ -168,11 +172,6 @@ def tick(scheduler_id: str) -> Task | None:
     """One scheduler pass: settle workers, resume what is safe, then claim and start the next Task. Returns the Task it started, if any."""
     reconcile_workers()
     resume_waiting()
-    blockers = capacity_store.dispatch_blockers(timezone.now())
-    if blockers:
-        # Stale, failed or missing capacity evidence never reads as spare capacity: nothing starts until a fresh reading arrives.
-        Task.objects.filter(status=Task.Status.QUEUED).exclude(reason=blockers[0]).update(reason=blockers[0])
-        return None
     task = claim_next(scheduler_id)
     if task is None:
         return None
@@ -181,6 +180,7 @@ def tick(scheduler_id: str) -> Task | None:
     except worker.WorkerError as e:
         # Nothing ran: put the Task back rather than leave it holding the slot.
         Task.objects.filter(pk=task.pk).update(status=Task.Status.QUEUED, claimed_by="", reason=f"The worker would not start: {e}")
+        dispatcher.release(task.pk)
         return None
     Task.objects.filter(pk=task.pk).update(worker_ref=ref)
     return Task.objects.get(pk=task.pk)
