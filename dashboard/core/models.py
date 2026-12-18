@@ -352,6 +352,8 @@ class Task(models.Model):
     # Which queue lane it waits in: urgent, feedback, work or routine. An Owner override goes ahead of every lane.
     lane = models.CharField(max_length=10, default="work")
     owner_override = models.BooleanField(default=False)
+    # The Owner's or triage's guess at how hard it is (easy, medium or hard), written before an experiment allocates it; blank until then.
+    difficulty = models.CharField(max_length=10, default="", blank=True)
 
     class Recovery(models.TextChoices):
         NONE = ""
@@ -584,3 +586,81 @@ class WorkClaim(models.Model):
     def __str__(self) -> str:
         """Returns the subject, its holder and the status."""
         return f"{self.repo} {self.subject}: {self.holder} ({self.status})"
+
+
+class Experiment(models.Model):
+    """A randomized comparison the Owner runs: which groups, in what proportions, over which work. It never routes by past results."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "active"
+        PAUSED = "paused"
+        ENDED = "ended"
+
+    name = models.CharField(max_length=60, unique=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.ACTIVE)
+    groups = models.JSONField(default=list)  # [{"name": "a", "profile": "claude-expert", "weight": 1}, ...]
+    roles = models.JSONField(default=list)  # eligible roles; empty means every role
+    repos = models.JSONField(default=list)  # eligible repositories; empty means every repository
+    categories = models.JSONField(default=list)  # eligible anticipated difficulties; empty means all of them
+    checkpoints = models.JSONField(default=list)  # allocation counts at which the experiment pauses for the Owner to look
+    max_assignments = models.PositiveIntegerField(null=True, blank=True)  # optional limit; null is open-ended
+    pause_after_overrides = models.PositiveIntegerField(null=True, blank=True)  # optional: pause once this many were overridden
+    config_version = models.PositiveIntegerField(default=1)  # bumped with each configuration change, so deviations stay explainable
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        """Returns the name and where it stands."""
+        return f"{self.name} ({self.status})"
+
+
+class ExperimentEvent(models.Model):
+    """One change to an experiment, with the Owner's reason: created, configured, paused, resumed, ended or checkpoint."""
+
+    experiment = models.ForeignKey(Experiment, on_delete=models.CASCADE, related_name="events")
+    kind = models.CharField(max_length=12)
+    reason = models.CharField(max_length=300, default="")
+    config_version = models.PositiveIntegerField(default=1)
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the experiment and what happened."""
+        return f"{self.experiment.name}: {self.kind}"
+
+
+class ExperimentAssignment(models.Model):
+    """What one Task was allocated, kept as drawn: the original group never changes, whatever later runs on or overrides it."""
+
+    task = models.OneToOneField(Task, on_delete=models.CASCADE, related_name="assignment")
+    experiment = models.ForeignKey(Experiment, on_delete=models.PROTECT, related_name="assignments")
+    # The characteristics recorded before the draw.
+    role = models.CharField(max_length=20)
+    repo = models.CharField(max_length=100)
+    difficulty = models.CharField(max_length=10)
+    group = models.CharField(max_length=40)  # the original group
+    profile = models.CharField(max_length=40)  # that group's profile when it was drawn
+    config_version = models.PositiveIntegerField(default=1)
+    drawn_at = models.DateTimeField(auto_now_add=True)
+    # What actually ran, and an explicit Owner override with its reason.
+    actual_profile = models.CharField(max_length=40, default="", blank=True)
+    override_profile = models.CharField(max_length=40, default="", blank=True)
+    override_reason = models.CharField(max_length=300, default="", blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the Task and its original group."""
+        return f"{self.task} in {self.group}"
+
+    @property
+    def overridden(self) -> bool:
+        """True when the Owner explicitly chose another profile than the group's."""
+        return bool(self.override_profile)
+
+    @property
+    def mixed(self) -> bool:
+        """True when what ran is not the group's profile, so the result is not a direct single-profile one."""
+        return bool(self.actual_profile) and self.actual_profile != self.profile
