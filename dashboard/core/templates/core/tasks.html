@@ -1,13 +1,15 @@
 {% extends "core/base.html" %}
 {% block content %}
+{% if control.paused %}<p class="banner">Paused{% if control.reason %}: {{ control.reason }}{% endif %}. Nothing new starts or resumes until the Owner resumes the scheduler.</p>{% endif %}
 {% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
 <table>
-  <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th><th scope="col">Settings</th></tr></thead>
+  <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th><th scope="col">Evidence</th><th scope="col">Settings</th></tr></thead>
   <tbody>{% for row in tasks %}<tr>
     <td><a href="{{ row.url }}">{{ row.task.repo }}#{{ row.task.number }}</a> {{ row.task.title }}</td>
     <td>{{ row.task.request_id }}</td>
-    <td>{{ row.task.status }}</td>
+    <td>{{ row.task.status }}{% if row.view.state %} · <strong>{{ row.view.state }}</strong>{% endif %}</td>
     <td>{{ row.task.reason }}</td>
+    <td>{{ row.view.evidence }}</td>
     <td><a href="{% url 'task-settings' row.task.id %}">Effective settings</a></td>
   </tr>{% endfor %}</tbody>
 </table>

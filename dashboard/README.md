@@ -23,6 +23,12 @@ Reads `~/.config/factory-relay/apps.json` (or `FACTORY_APPS_JSON`) and fills the
 
 `collect --since <date>` runs the same code path over every issue and PR changed since that date, with their Events and comments, and over the runs and artifacts GitHub still keeps (90 days). `import_local` then imports what GitHub no longer has: the old dashboard's metrics cache (`FACTORY_METRICS_CACHE`, default `~/.local/state/factory-dashboard/metrics`; a file's mtime is the run's finish time), all of `deploys.jsonl`, `history.jsonl` as one Report per week with totals only, and `latest.json` for the latest week's detail. Override the directories with `--metrics-dir`, `--relay-state` and `--report-state`. It prints counts, to compare with the old dashboard at the cutover, and running it twice adds nothing.
 
+## Schedule
+
+`manage.py scheduler run` is the one supervised process that starts Tasks (one slot, a disposable worker started from `$FACTORY_WORKER_COMMAND`). A claim is one conditional UPDATE, so two schedulers racing for a Task yield one claim. `scheduler pause [reason]` and `resume` set the Owner's global pause in the database: it survives a restart and stops new starts and resumes, not running work. `cancel <id>` and `priority <id> <n>` touch only that Task. A worker reports `heartbeat` (alive), `progress <id> <note>` (something it confirmed) and `complete`; the Tasks tab shows them apart.
+
+On start the scheduler checks each running Task's worker before replaying anything. A worker that survived is kept (**Recovering** ends). A lost worker with no unconfirmed remote write resumes once (**Waiting to resume**, then running). Anything uncertain, a second loss or an unreadable worker ref, shows **Owner action required** with the last confirmed evidence, and holds the slot until the Owner cancels it. Run `scheduler run --once` to try it with fixtures.
+
 ## Activity
 
 `/activity` builds its threads on each request (`core/activity.py`). Its Deployed stops need `apps.json` (`FACTORY_APPS_JSON`, as for `collect`) to know which repos autodeploy; without it a merged PR ends at Merged and every Deploy lands in a Host thread.

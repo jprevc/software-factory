@@ -277,6 +277,25 @@ class Task(models.Model):
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="children")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # Scheduling: a higher priority starts first, and the oldest first among equals.
+    priority = models.SmallIntegerField(default=0)
+
+    class Recovery(models.TextChoices):
+        NONE = ""
+        RECOVERING = "recovering"  # a restart is checking whether its worker survived
+        WAITING_TO_RESUME = "waiting_to_resume"  # its worker is gone and nothing it did is in doubt: it resumes once
+        OWNER_ACTION = "owner_action"  # what happened is uncertain, so nothing replays until the Owner decides
+
+    # Set while a scheduler holds the Task; the Task is RUNNING from the claim until it finishes.
+    claimed_by = models.CharField(max_length=100, default="")
+    worker_ref = models.CharField(max_length=100, default="")  # identifies the disposable worker process
+    recovery = models.CharField(max_length=20, choices=Recovery.choices, default=Recovery.NONE, blank=True)
+    resumes = models.PositiveSmallIntegerField(default=0)  # how many times the scheduler restarted its worker
+    unconfirmed_write = models.BooleanField(default=False)  # a write outside the workspace began and was not confirmed
+    # A heartbeat only proves the worker is alive; progress is what the worker confirmed it did.
+    heartbeat_at = models.DateTimeField(null=True)
+    progress_at = models.DateTimeField(null=True)
+    progress_note = models.CharField(max_length=300, default="")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["repo", "number", "request_id"], name="task_repo_number_request")]
@@ -284,6 +303,18 @@ class Task(models.Model):
 
     def __str__(self) -> str:
         return f"{self.repo}#{self.number} {self.request_id}"
+
+
+class SchedulerControl(models.Model):
+    """The one row holding the Owner's global pause, so it survives a restart: while `paused`, no Task starts or resumes."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    paused = models.BooleanField(default=False)
+    reason = models.CharField(max_length=300, default="")
+    paused_at = models.DateTimeField(null=True)
+
+    def __str__(self) -> str:
+        return "paused" if self.paused else "running"
 
 
 class SettingsVersion(models.Model):

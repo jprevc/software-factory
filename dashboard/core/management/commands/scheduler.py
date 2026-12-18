@@ -1,0 +1,72 @@
+"""The `scheduler` command: the one supervised process that starts Tasks, and the Owner's controls over it."""
+
+import os
+import socket
+import time
+from typing import Any
+
+from django.core.management.base import BaseCommand, CommandParser
+
+from core import scheduler
+
+
+class Command(BaseCommand):
+    """Runs the scheduler, or pauses, resumes, cancels or reprioritizes work, or reports a worker's heartbeat, progress and end."""
+
+    help = "Run the scheduler (`run`), or `pause`, `resume`, `cancel`, `priority`, `heartbeat`, `progress`, `complete`."
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        """Declares one subcommand per action."""
+        sub = parser.add_subparsers(dest="action", required=True, title="actions", metavar="action")
+        run = sub.add_parser("run", help="start queued Tasks, one at a time", description="Check surviving workers, then start queued Tasks one at a time until stopped.")
+        run.add_argument("--once", action="store_true", help="make one pass and exit")
+        run.add_argument("--interval", type=int, default=30, help="seconds between passes (default: 30)")
+        pause = sub.add_parser("pause", help="stop starting Tasks; running work is left alone", description="Pause the scheduler: nothing new starts until `resume`.")
+        pause.add_argument("reason", nargs="?", default="", help="why it is paused, shown on the Tasks tab")
+        sub.add_parser("resume", help="start Tasks again after a pause", description="Lift the pause so queued Tasks start again.")
+        cancel = sub.add_parser("cancel", help="cancel a queued Task", description="Cancel a queued Task; running work is left alone.")
+        cancel.add_argument("task", type=int, help="id of the Task")
+        prio = sub.add_parser("priority", help="change a queued Task's priority", description="Set the priority of a queued Task; running work is left alone.")
+        prio.add_argument("task", type=int, help="id of the Task")
+        prio.add_argument("value", type=int, help="the new priority")
+        beat = sub.add_parser("heartbeat", help="worker: report that it is alive", description="Called by a worker to say it is alive. A heartbeat is not progress.")
+        beat.add_argument("task", type=int, help="id of the Task the worker runs")
+        prog = sub.add_parser("progress", help="worker: record confirmed progress", description="Called by a worker to record the last confirmed progress.")
+        prog.add_argument("task", type=int, help="id of the Task the worker runs")
+        prog.add_argument("note", help="what was confirmed")
+        done = sub.add_parser("complete", help="worker: report the Task finished", description="Called by a worker when its Task has finished.")
+        done.add_argument("task", type=int, help="id of the Task that finished")
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        """Does the chosen action; `run` first checks surviving workers, then keeps passing until stopped."""
+        action = options["action"]
+        task: int = options.get("task", 0)
+        if action == "run":
+            self._run(options["once"], options["interval"])
+        elif action == "pause":
+            scheduler.pause(reason=options["reason"])
+        elif action == "resume":
+            scheduler.resume()
+        elif action == "cancel":
+            self.stdout.write("cancelled" if scheduler.cancel(task) else "nothing to cancel")
+        elif action == "priority":
+            self.stdout.write("set" if scheduler.reprioritize(task, options["value"]) else "nothing to change")
+        elif action == "heartbeat":
+            scheduler.heartbeat(task)
+        elif action == "progress":
+            scheduler.record_progress(task, options["note"])
+        elif action == "complete":
+            scheduler.complete(task)
+
+    def _run(self, once: bool, interval: int) -> None:
+        """Checks surviving workers before anything replays, then passes every `interval` seconds."""
+        me = f"{socket.gethostname()}:{os.getpid()}"
+        recovering = scheduler.begin_recovery()
+        self.stdout.write(f"{me}: {recovering} running Task(s) to recover")
+        while True:
+            started = scheduler.tick(me)
+            if started:
+                self.stdout.write(f"started {started}")
+            if once:
+                return
+            time.sleep(interval)
