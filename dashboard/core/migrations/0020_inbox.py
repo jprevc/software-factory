@@ -6,8 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0017_sessions_claims'),
-        ('core', '0017_capacity'),
+        ('core', '0019_diagnostic_evidence'),
     ]
 
     operations = [
