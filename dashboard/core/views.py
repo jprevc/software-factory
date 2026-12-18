@@ -130,7 +130,7 @@ def now_body(request: HttpRequest) -> HttpResponse:
     stamp = current_stamp()
     if request.GET.get("stamp") == str(stamp):
         return HttpResponse(status=204)
-    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp})
+    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp, "partial": True})
 
 
 def activity(request: HttpRequest) -> HttpResponse:

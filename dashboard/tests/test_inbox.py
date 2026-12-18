@@ -232,5 +232,8 @@ def test_now_shows_the_needs_you_list_with_controls_and_the_count(web: WebClient
     item(7, "agent_pr", ci_state="green")
     page = web.get("/").content.decode()
     assert "Needs you · 1" in page and "Resume once" in page and "Cancel the Task" in page
-    assert web.get("/now/body").status_code == 200
+    assert "hx-swap-oob" not in page
+    partial = web.get("/now/body").content.decode()
+    assert 'hx-swap-oob="outerHTML:.tabs .n">1</span>' in partial
+    assert "(1)</title>" in partial
     assert web.get("/inbox").status_code == 404

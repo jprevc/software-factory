@@ -50,3 +50,5 @@
     {% if stale %}<p class="stale" role="status">⚠ Collection is behind: {{ stale }}</p>{% endif %}
   </section>
 </div>
+{% if partial %}<title>Factory · {{ tab.label }} ({{ waiting }})</title>
+<span class="n" hx-swap-oob="outerHTML:.tabs .n">{{ waiting }}</span>{% endif %}
