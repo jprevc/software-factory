@@ -176,3 +176,13 @@ Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count to
     **Tests conform to the code:** never add complexity to code just so a test can reach it: no constructor parameter, protocol or indirection that only a test uses (dependency injection for testing). The test conforms to the code, and not the other way around (e.g. by using `monkeypatch` to patch the real dependency: `monkeypatch.setattr(module, "HttpSource", FakeSource)`). An injection point that production code also uses stays. A parameter or abstraction whose only caller outside the definition is a test is a finding.
 
 **Source:** https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961182550
+
+## Every CLI prints a useful `--help`
+
+**Kind:** standard
+**Rule:** Every command-line program, argparse or Django management command, describes itself: the parser has a `description`, each subcommand has a `help` line and a `description`, and every argument has `help` text. `--help` then reads as documentation.
+**How:** Add this to `CODING_STANDARDS.md`:
+
+    - **A CLI explains itself in `--help`:** every `ArgumentParser` (and every Django `BaseCommand`, through `help` and `add_arguments`) has a `description`; every subparser has `help=` and `description=`; every `add_argument` has `help=` (say what the value is, its unit or choices, and its default). An argument or subcommand without help text is a finding. Run `--help` for the command and each subcommand, and read the output.
+
+**Source:** https://github.com/jprevc/software-factory/pull/329#discussion_r4980511569
