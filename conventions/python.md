@@ -170,9 +170,9 @@ Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count to
 ## Code is not bent for the sake of tests
 
 **Kind:** standard
-**Rule:** Production code takes no extra parameter, protocol, hook or layer whose only purpose is to let a test swap something in. The test conforms to the code, using `monkeypatch`.
+**Rule:** Production code takes no extra parameter, protocol, hook or layer whose only purpose is to let a test swap something in. The test conforms to the code (e.g. by using `monkeypatch`), and not the other way around.
 **How:** in `CODING_STANDARDS.md`:
 
-    **Tests conform to the code:** never add complexity to code just so a test can reach it: no constructor parameter, protocol or indirection that only a test uses (dependency injection for testing). The test patches the real dependency with `monkeypatch` (`monkeypatch.setattr(module, "HttpSource", FakeSource)`). An injection point that production code also uses stays. A parameter or abstraction whose only caller outside the definition is a test is a finding.
+    **Tests conform to the code:** never add complexity to code just so a test can reach it: no constructor parameter, protocol or indirection that only a test uses (dependency injection for testing). The test conforms to the code, and not the other way around (e.g. by using `monkeypatch` to patch the real dependency: `monkeypatch.setattr(module, "HttpSource", FakeSource)`). An injection point that production code also uses stays. A parameter or abstraction whose only caller outside the definition is a test is a finding.
 
 **Source:** https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961182550
