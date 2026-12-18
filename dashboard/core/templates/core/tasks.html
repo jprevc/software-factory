@@ -8,7 +8,10 @@
     <td><a href="{{ row.url }}">{{ row.task.repo }}#{{ row.task.number }}</a> {{ row.task.title }}</td>
     <td>{{ row.task.request_id }}</td>
     <td>{{ row.task.status }}{% if row.view.state %} · <strong>{{ row.view.state }}</strong>{% endif %}</td>
-    <td>{{ row.task.reason }}</td>
+    <td>{{ row.task.reason }}{% if row.question %}
+      <br><strong>Question:</strong> {{ row.question }}
+      <form method="post" action="{% url 'task-answer' row.task.id %}"><input type="hidden" name="answer_id" value="{{ row.token }}"><input name="text" required><button>Answer</button></form>
+    {% endif %}</td>
     <td>{% if row.decision %}
       <strong>{{ row.decision.outcome }}</strong>{% if row.decision.profile %} on {{ row.decision.profile }}{% endif %} ({{ row.decision.mode }})
       {% if row.decision.primary %}<br>Primary blocker: {{ row.decision.primary }}{% endif %}
