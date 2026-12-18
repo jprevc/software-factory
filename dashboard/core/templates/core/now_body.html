@@ -1,11 +1,14 @@
 {% load shell %}<div id="now-body" class="now" {% stamp_poll "/now/body" stamp 1 %}>
   <section class="needs" aria-label="Needs you">
     {% if needs %}<h2 class="nh">Needs you · {{ needs|length }}</h2>
-    {% for r in needs %}<article class="nd">
-      <p class="hd">{% if r.other %}{% kind_badge "pr" %}{% else %}{% kind_badge r.origin.kind r.pitch_kind r.severity %}{% endif %}<a class="ref" href="{{ r.origin.url }}">{{ r.origin|ref }}</a><span class="app">{{ r.app }} · {{ r.waiting_since|age }}</span></p>
+    {% for n in needs %}<article class="nd{% if n.urgent %} urgent{% endif %}" aria-label="{{ n.ref }}">
+      {% for r in n.rows %}<p class="hd">{% if r.other %}{% kind_badge "pr" %}{% else %}{% kind_badge r.origin.kind r.pitch_kind r.severity %}{% endif %}<a class="ref" href="{{ r.origin.url }}">{{ r.origin|ref }}</a>{% if n.urgent %}<b class="u-tag">URGENT</b>{% endif %}<span class="app">{{ r.app }} · {{ r.waiting_since|age }}</span></p>
       <p class="ti">{{ r.item.title }}</p>
       <p class="ft"><span class="job"><b>You</b> · {{ r.waiting }}</span>{% if r.pr and r.pr.ci_state == "green" %}<span class="ci ci-passed">CI passed</span>{% elif r.pr and r.pr.ci_state == "red" %}<span class="ci ci-failed">CI failed</span>{% elif r.pr and r.pr.ci_state == "pending" %}<span class="ci ci-running">CI running</span>{% endif %}</p>
       <a class="go" href="{{ r.target.url }}">{{ r.target_label }} →</a>
+      {% endfor %}{% if not n.rows %}<p class="hd"><a class="ref">{{ n.ref }}</a>{% if n.urgent %}<b class="u-tag">URGENT</b>{% endif %}</p>{% endif %}
+      {% for e, controls, label in n.entries %}<p class="ft"><span class="job"><b>You</b> · {{ label }}</span> {{ e.title }}{% if e.summary %} — {{ e.summary }}{% endif %}</p>
+      {% for c in controls %}<a class="go" href="{% url 'needs-action' e.id c.action %}">{{ c.label }}</a>{% endfor %}{% endfor %}
     </article>{% endfor %}
     {% else %}<p class="none">Nothing needs you.</p>{% endif %}
   </section>
@@ -47,3 +50,5 @@
     {% if stale %}<p class="stale" role="status">⚠ Collection is behind: {{ stale }}</p>{% endif %}
   </section>
 </div>
+{% if partial %}<title>Factory · {{ tab.label }} ({{ waiting }})</title>
+<span class="n" hx-swap-oob="outerHTML:.tabs .n">{{ waiting }}</span>{% endif %}

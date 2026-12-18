@@ -490,6 +490,40 @@ class AuditEntry(models.Model):
         return f"{self.action} by {self.actor}: {'granted' if self.granted else 'denied'}"
 
 
+class InboxEntry(models.Model):
+    """One thing that needs the Owner, or did until it cleared: kept so a repeat of the same trouble notifies only once."""
+
+    class Kind(models.TextChoices):
+        QUESTION = "question"
+        PR = "pr"
+        FAILURE = "failure"
+        INCIDENT = "incident"
+        SECURITY = "security"
+        PROPOSAL = "proposal"
+        EXPERIMENT = "experiment"
+
+    key = models.CharField(max_length=150, unique=True)  # what the entry is about, so a later look finds the same row
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    repo = models.CharField(max_length=100, default="")
+    number = models.PositiveIntegerField(null=True)  # with `repo`, the issue or PR it groups under
+    task_id = models.PositiveIntegerField(null=True)  # the Task it is about, when it is about one
+    urgent = models.BooleanField(default=False)  # a serious security concern: it notifies the moment it is seen
+    title = models.CharField(max_length=300, default="")
+    summary = models.CharField(max_length=300, default="")  # for the dashboard only; never sent outside
+    signature = models.CharField(max_length=64, default="")  # a hash of what is materially true now
+    notified_signature = models.CharField(max_length=64, default="")  # the signature last sent outside
+    notified_at = models.DateTimeField(null=True)
+    first_seen_at = models.DateTimeField()
+    resolved_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the kind and key."""
+        return f"{self.kind} {self.key}"
+
+
 class AgentSession(models.Model):
     """One interactive Claude or Codex session that registered itself: where it runs and what it is doing, never its transcript."""
 
