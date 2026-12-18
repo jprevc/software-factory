@@ -96,20 +96,20 @@ Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count to
 **Rule:** A function, private ones included, has a clear descriptive name, not a short one.
 **How:** in `CODING_STANDARDS.md`:
 
-    **Clear function names:** a function is named for what it does or returns, in full words, private functions (`_name`) too: `format_time_of_day`, not `clock`; `build_run_entry`, not `_run`. A short or cryptic name (`when`, `_kind_of`) that the reader must look up is a finding.
+    **Clear function names:** a function is named for what it does or returns, in full words, private functions (`_name`) too: `format_time_of_day`, not `clock`; `build_run_entry`, not `_run`. A short or cryptic name (`when`, `_kind_of`) that the reader must look up is a finding. Where the name cannot carry the whole intent, a docstring says the rest.
 
-**Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897088396
+**Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897088396, refined on https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961162314
 
 ## Private module-level functions, not inline ones
 
 **Kind:** standard
-**Rule:** A helper lives at module level as a private function (`_name`), not defined inside another function. Every function that does real work has a docstring saying what it does, private ones too.
+**Rule:** A helper lives at module level as a private function (`_name`), not defined inside another function. Every function whose name does not fully state its intent, and every one that does real work, has a docstring saying what it does, private ones too.
 **How:** in `CODING_STANDARDS.md`:
 
     - **Private functions, not inline ones:** a helper is a module-level `_name` function that takes what it needs as arguments, not a function defined inside another function. A nested `def` holding more than a line or two is a finding.
-    - **Functions that do real work have a docstring:** private ones too. A function with several steps, a loop, a retry or process handling, and no docstring, is a finding.
+    - **A docstring when the name can't say it all:** a function whose name does not fully state its intent has a docstring, private ones too. A function with several steps, a loop, a retry or process handling, and no docstring, is a finding.
 
-**Source:** https://github.com/jprevc/software-factory/pull/188#discussion_r4920565935, https://github.com/jprevc/software-factory/pull/188#discussion_r4920409502
+**Source:** https://github.com/jprevc/software-factory/pull/188#discussion_r4920565935, https://github.com/jprevc/software-factory/pull/188#discussion_r4920409502, refined on https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961162314
 
 ## Tests are pytest, not unittest
 
@@ -166,3 +166,13 @@ Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count to
     **Every Python file, scripts included:** every Python rule here binds every Python file, including extension-less scripts (`bin/`, `scripts/`, `host/`); a finding in a script is a finding like any other. Ruff's `D1` rules enforce the missing docstrings in the check command.
 
 **Source:** https://github.com/jprevc/software-factory/pull/271#issuecomment-7762937096
+
+## Code is not bent for the sake of tests
+
+**Kind:** standard
+**Rule:** Production code takes no extra parameter, protocol, hook or layer whose only purpose is to let a test swap something in. The test conforms to the code (e.g. by using `monkeypatch`), and not the other way around.
+**How:** in `CODING_STANDARDS.md`:
+
+    **Tests conform to the code:** never add complexity to code just so a test can reach it: no constructor parameter, protocol or indirection that only a test uses (dependency injection for testing). The test conforms to the code, and not the other way around (e.g. by using `monkeypatch` to patch the real dependency: `monkeypatch.setattr(module, "HttpSource", FakeSource)`). An injection point that production code also uses stays. A parameter or abstraction whose only caller outside the definition is a test is a finding.
+
+**Source:** https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961182550
