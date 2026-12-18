@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.db.models import Q
 from django.forms.models import model_to_dict
 from django.http import (
     Http404,
@@ -18,13 +19,13 @@ from django.http import (
     HttpResponse,
     JsonResponse,
 )
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import model_setting, numbers
+from . import model_setting, numbers, policy
 from . import report as rep
 from .charts import (
     Lane,
@@ -46,10 +47,12 @@ from .github import GitHubError, TokenError
 from .linestatus import line_status, stale_error
 from .local import configured_apps
 from .models import (
+    AuditEntry,
     Collection,
     DisplaySettings,
     Report,
     SchedulerControl,
+    SettingsVersion,
     Task,
     WorkItem,
 )
@@ -486,3 +489,29 @@ def tasks(request: HttpRequest) -> HttpResponse:
     context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
     return render(request, "core/tasks.html", context)
+
+
+def task_settings(request: HttpRequest, task_id: int) -> HttpResponse:
+    """A Task's effective settings with where each came from, the saved versions and the audit trail; POST sets one override as the Owner."""
+    task = get_object_or_404(Task, id=task_id)
+    error = ""
+    if request.method == "POST":
+        if not _same_origin(request):
+            return HttpResponse("Cross-site request refused", status=403)
+        scope = request.POST.get("scope", "")
+        keys = {"global": "", "repo": task.repo, "task": str(task.id)}
+        key = request.POST.get("key", "")
+        try:
+            if scope not in keys:
+                raise ValueError("scope must be global, repo or task")
+            decision = policy.change_overrides(policy.Actor(policy.OWNER), scope, keys[scope], {key: policy.parse_value(key, request.POST.get("value", ""))})
+            error = "" if decision.granted else decision.reason
+        except ValueError as problem:
+            error = str(problem)
+    scopes = Q(scope="global") | Q(scope="repo", scope_key=task.repo) | Q(scope="task", scope_key=str(task.id))
+    context = _context("tasks") | {
+        "task": task, "effective": policy.resolve(task), "error": error,
+        "versions": SettingsVersion.objects.filter(scopes).order_by("-id")[:20],
+        "audit": AuditEntry.objects.filter(Q(task_id=task.id) | Q(scope="global") | Q(scope="repo", scope_key=task.repo)).order_by("-id")[:30],
+    }
+    return render(request, "core/task_settings.html", context, status=422 if error else 200)

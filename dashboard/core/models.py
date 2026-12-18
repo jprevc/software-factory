@@ -272,6 +272,9 @@ class Task(models.Model):
     revision = models.CharField(max_length=64, default="")
     # The only text an agent may read: the Owner's own words, never public discussion.
     agent_input = models.JSONField(default=dict)
+    role = models.CharField(max_length=20, default="implementation")
+    # The Task this one was split from or handed off by: it can never hold more permission than its parent.
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="children")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     # Scheduling: a higher priority starts first, and the oldest first among equals.
@@ -312,3 +315,48 @@ class SchedulerControl(models.Model):
 
     def __str__(self) -> str:
         return "paused" if self.paused else "running"
+
+
+class SettingsVersion(models.Model):
+    """One saved change to the overrides at a scope: the full override set after the change, never edited afterwards."""
+
+    class Scope(models.TextChoices):
+        GLOBAL = "global"
+        REPO = "repo"
+        TASK = "task"
+
+    scope = models.CharField(max_length=10, choices=Scope.choices)
+    scope_key = models.CharField(max_length=100, default="")  # "" for global, the repo for a repo, the Task id for a task
+    values = models.JSONField(default=dict)
+    actor = models.CharField(max_length=40)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns "global v3" style text: the scope and version id."""
+        return f"{self.scope} {self.scope_key} v{self.id}".replace("  ", " ")
+
+
+class AuditEntry(models.Model):
+    """One grant or denial of a consequential action: who asked, at which scope, under which settings version, and the outcome."""
+
+    actor = models.CharField(max_length=40)
+    role = models.CharField(max_length=20, default="")
+    action = models.CharField(max_length=40)
+    scope = models.CharField(max_length=10, default="")
+    scope_key = models.CharField(max_length=100, default="")
+    granted = models.BooleanField()
+    reason = models.CharField(max_length=300, default="")
+    policy_version = models.PositiveIntegerField(default=0)  # the newest SettingsVersion id when it was decided
+    task_id = models.PositiveIntegerField(null=True)
+    detail = models.JSONField(default=dict)  # what was asked, with any credential-like value redacted
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the action, its actor and whether it was granted."""
+        return f"{self.action} by {self.actor}: {'granted' if self.granted else 'denied'}"
