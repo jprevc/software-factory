@@ -15,6 +15,7 @@ urlpatterns = [
     path("api/report", views.api_report, name="api_report"),
     path("tasks", views.tasks, name="tasks"),
     path("tasks/<int:task_id>/settings", views.task_settings, name="task-settings"),
+    path("tasks/<int:task_id>/answer", views.task_answer, name="task-answer"),
     path("github/notify", views.notify, name="notify"),
     path("healthz", views.healthz, name="healthz"),
 ]

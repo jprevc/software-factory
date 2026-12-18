@@ -13,6 +13,7 @@ from typing import Any
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from . import triage
 from .github import Client, GitHubError
 from .models import Delivery, Task
 
@@ -105,6 +106,8 @@ def judge(snap: Snapshot) -> tuple[Task.Status, str]:
         return Task.Status.CANCELLED, "The issue is closed."
     if PARKED_LABEL in snap.labels:
         return Task.Status.PARKED, f"Parked: remove the `{PARKED_LABEL}` label to resume."
+    if triage.HOSTED_LABEL in snap.labels:
+        return Task.Status.BLOCKED, "Hosted triage or implementation still holds this issue."
     if snap.blocked_by:
         return Task.Status.BLOCKED, f"Blocked by {snap.blocked_by} open {'dependency' if snap.blocked_by == 1 else 'dependencies'}."
     return Task.Status.QUEUED, "Eligible: waiting for a free execution slot."
@@ -123,6 +126,7 @@ def sync_issue(client: Client, repo: str, number: int, *, trusted: frozenset[str
     snap = read_issue(client, repo, number, trusted=trusted)
     if DECISION_LABEL in snap.labels:
         return []
+    triage.ingest_comments(repo, number, snap.agent_input["comments"], request_prefix=REQUEST_PREFIX)
     status, reason = judge(snap)
     seen = {r.request_id for r in snap.requests}
     with transaction.atomic():
@@ -142,6 +146,7 @@ def _settle(snap: Snapshot, request: Request, status: Task.Status, reason: str) 
     if snap.state != "open":
         return  # a closed issue starts nothing; its waiting Tasks are cancelled by the caller
     revision = revision_of(snap, request)
+    status, reason = triage.overlay(snap.repo, snap.number, request.request_id, revision, status, reason)
     task, created = Task.objects.get_or_create(
         repo=snap.repo,
         number=snap.number,
@@ -152,7 +157,8 @@ def _settle(snap: Snapshot, request: Request, status: Task.Status, reason: str) 
         return
     task.status, task.reason, task.title = status, reason, snap.title
     if task.revision != revision:
-        task.revision, task.agent_input = revision, snap.agent_input
+        # What triage attached to the Task survives a refresh of the Owner's words.
+        task.revision, task.agent_input = revision, {**snap.agent_input, **({"triage": task.agent_input["triage"]} if "triage" in task.agent_input else {})}
     task.save()
 
 

@@ -25,7 +25,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, model_setting, numbers, policy
+from . import capacity_store, model_setting, numbers, policy, triage
 from . import report as rep
 from .charts import (
     Lane,
@@ -54,6 +54,7 @@ from .models import (
     SchedulerControl,
     SettingsVersion,
     Task,
+    Triage,
     WorkItem,
 )
 from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
@@ -486,9 +487,23 @@ def tasks(request: HttpRequest) -> HttpResponse:
     context = _context("tasks")
     rows = sorted(Task.objects.all(), key=lambda t: (t.status in ("done", "cancelled"), t.created_at))
     now = timezone.now()
-    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "waited": span(now - t.created_at)} for t in rows]
+    held = {(r.repo, r.number): (r.question, r.history[-1]["id"] if r.history else "") for r in Triage.objects.exclude(question="")}
+    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "question": held.get((t.repo, t.number), ("", ""))[0], "token": held.get((t.repo, t.number), ("", ""))[1], "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
     return render(request, "core/tasks.html", context)
+
+
+@require_POST
+def task_answer(request: HttpRequest, task_id: int) -> HttpResponse:
+    """Answers the pending triage question on a Task's issue as the Owner; resending the same `answer_id` changes nothing."""
+    if not _same_origin(request):
+        return HttpResponse("Cross-site request refused", status=403)
+    task = get_object_or_404(Task, id=task_id)
+    answer_id, text = request.POST.get("answer_id", "").strip(), request.POST.get("text", "")
+    if not answer_id or not text.strip():
+        return HttpResponse("An answer needs an answer_id and text", status=422)
+    outcome = triage.answer(task.repo, task.number, answer_id=f"dashboard:{answer_id}"[:100], text=text, author=task.repo.split("/")[0])
+    return HttpResponse(outcome, status=409 if outcome == "nothing-pending" else 200)
 
 
 def task_settings(request: HttpRequest, task_id: int) -> HttpResponse:
