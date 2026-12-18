@@ -60,7 +60,7 @@ def evaluate(task: Task, headroom: resources.Headroom, cfg: DisplaySettings, now
     statuses = {provider: capacity_store.window_statuses(provider, now) for provider in Provider}
     reserve = dispatch.Reserve(cfg.dispatch_reserve_pct / 100, _reserved_by_provider(excluding=task))
     state = dispatch.LocalState(
-        Task.objects.filter(status=Task.Status.RUNNING).count(), cfg.execution_slots, headroom.cpu_free, headroom.memory_free, headroom.disk_free
+        Task.objects.filter(status=Task.Status.RUNNING, yielded=False).count(), cfg.execution_slots, headroom.cpu_free, headroom.memory_free, headroom.disk_free
     )
     limits = dispatch.LocalLimits(cfg.min_cpu_free_pct / 100, cfg.min_memory_free_pct / 100, cfg.min_disk_free_pct / 100)
     return dispatch.decide(request, statuses, reserve, dispatch.judge_local(state, limits, now=now), now=now)
@@ -70,7 +70,7 @@ def ordered_queue(now: datetime, cfg: DisplaySettings) -> list[Task]:
     """Returns the queued Tasks in the order they are considered: Owner override, aged lane, priority, then oldest."""
     aging = timedelta(hours=cfg.aging_hours)
     return sorted(
-        Task.objects.filter(status=Task.Status.QUEUED),
+        Task.objects.filter(status=Task.Status.QUEUED).exclude(needs__in=Task.objects.exclude(status=Task.Status.DONE)),
         key=lambda task: dispatch.queue_key(task.lane, owner_override=task.owner_override, priority=task.priority, created_at=task.created_at, task_id=task.pk, now=now, aging=aging),
     )
 
