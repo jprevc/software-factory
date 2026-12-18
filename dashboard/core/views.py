@@ -45,8 +45,16 @@ from .config import SETTINGS, ConfigForm, current
 from .github import GitHubError, TokenError
 from .linestatus import line_status, stale_error
 from .local import configured_apps
-from .models import Collection, DisplaySettings, Report, Task, WorkItem
+from .models import (
+    Collection,
+    DisplaySettings,
+    Report,
+    SchedulerControl,
+    Task,
+    WorkItem,
+)
 from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
+from .scheduler import describe
 from .tasks import notified_issue, record_delivery, signature_ok
 from .usage import HOT, usage_block
 
@@ -474,5 +482,7 @@ def tasks(request: HttpRequest) -> HttpResponse:
     """The Tasks tab: every Task with its status and why it is there, the live ones first."""
     context = _context("tasks")
     rows = sorted(Task.objects.all(), key=lambda t: (t.status in ("done", "cancelled"), t.created_at))
-    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}"} for t in rows]
+    now = timezone.now()
+    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now)} for t in rows]
+    context["control"] = SchedulerControl.objects.filter(pk=1).first()
     return render(request, "core/tasks.html", context)
