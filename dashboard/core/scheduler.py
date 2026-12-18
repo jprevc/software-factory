@@ -10,7 +10,7 @@ from datetime import datetime
 
 from django.utils import timezone
 
-from . import dispatch, dispatcher, worker
+from . import delegation, dispatch, dispatcher, worker
 from .models import SchedulerControl, Task
 
 LIVE = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED]
@@ -68,6 +68,9 @@ def cancel(task_id: int, *, reason: str = "Cancelled by the Owner.") -> bool:
     dispatcher.release(task_id)
     if task.worker_ref:
         worker.stop(task.worker_ref)
+    delegation.settled(task_id, "cancelled", reason)
+    for child in Task.objects.filter(parent_id=task_id, status__in=open_states):  # work delegated by this Task has no authority left
+        cancel(child.pk, reason="Its parent Task was cancelled.")
     return True
 
 
@@ -93,11 +96,17 @@ def confirm_remote_write(task_id: int, note: str) -> None:
     record_progress(task_id, note)
 
 
-def complete(task_id: int, *, note: str = "") -> None:
-    """Marks a running Task done: the worker said it finished."""
-    Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(
-        status=Task.Status.DONE, reason=note or "Done.", recovery=Task.Recovery.NONE
-    )
+def complete(task_id: int, *, note: str = "", result: str = "") -> None:
+    """Marks a running Task done: the worker said it finished. `result` is what delegated work hands back to its requester."""
+    if Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(status=Task.Status.DONE, reason=note or "Done.", recovery=Task.Recovery.NONE, yielded=False):
+        delegation.settled(task_id, "done", result or note)
+    dispatcher.release(task_id)
+
+
+def fail(task_id: int, *, reason: str) -> None:
+    """Ends a running Task that could not finish. It is cancelled with the reason, and delegated work reports the failure to its requester."""
+    if Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(status=Task.Status.CANCELLED, reason=reason[:300], recovery=Task.Recovery.NONE, yielded=False):
+        delegation.settled(task_id, "failed", reason)
     dispatcher.release(task_id)
 
 

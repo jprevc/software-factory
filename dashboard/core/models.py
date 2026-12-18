@@ -345,6 +345,15 @@ class Task(models.Model):
     role = models.CharField(max_length=20, default="implementation")
     # The Task this one was split from or handed off by: it can never hold more permission than its parent.
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="children")
+    # Supporting work an interactive session delegated: who asked, what, what must finish first, what came back and whether it was delivered.
+    requested_by = models.CharField(max_length=100, default="", blank=True)  # the requesting session's id; empty for work that was not delegated
+    ask = models.TextField(default="", blank=True)
+    needs = models.ManyToManyField("self", symmetrical=False, blank=True, related_name="needed_by")
+    result = models.TextField(default="", blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    delivered_to = models.CharField(max_length=100, default="", blank=True)
+    # A running Task waiting on its children has given its execution slot back; it takes one again before it carries on.
+    yielded = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     # Scheduling: a higher priority starts first, and the oldest first among equals.
@@ -485,6 +494,8 @@ class AgentSession(models.Model):
     started_at = models.DateTimeField(auto_now_add=True)
     last_activity_at = models.DateTimeField()
     ended_at = models.DateTimeField(null=True)
+    # The session this one continues: results delegated by the earlier session are delivered here once it has closed.
+    continues = models.CharField(max_length=100, default="", blank=True)
 
     class Meta:
         ordering = ["id"]

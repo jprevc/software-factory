@@ -32,6 +32,8 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
 # What no role, override or Owner setting can hand to an agent: the Owner merges, and workflows, policy and deployments stay off its tokens.
 NEVER_GRANTED = frozenset({"workflow_write", "merge", "change_policy", "deploy", "change_scheduler"})
 # role -> (preferred tier, minimum tier)
+# What an interactive session may delegate: bounded research, validation and investigation, never work that edits or publishes.
+SUPPORTING_ROLES = frozenset({"research", "review"})
 ROLE_TIERS = {"research": ("advanced", "advanced"), "planning": ("expert", "expert"), "implementation": ("expert", "advanced"), "review": ("expert", "advanced")}
 BASE_DEFAULTS: dict[str, Any] = {"profile": "default", "mode": "automatic", "priority": 5, "advice": "automatic", "budget_runs": 3}
 SETTING_KEYS = frozenset({*BASE_DEFAULTS, "tier", "minimum_tier", "permissions"})
@@ -128,6 +130,8 @@ def resolve(task: Task, *, as_of: int | None = None) -> EffectiveSettings:
                           ("task", _latest_values(TASK_SCOPE, str(task.id), version))):
         merged.update(values)
         sources.update(dict.fromkeys(values, layer))
+    if task.requested_by:  # supporting work always runs Automatic, whatever any layer says
+        merged["mode"], sources["mode"] = "automatic", "supporting"
     allowed = ROLE_CAPABILITIES[task.role] - NEVER_GRANTED
     if "permissions" in merged:
         allowed &= set(merged["permissions"])
@@ -203,23 +207,38 @@ def change_overrides(actor: Actor, scope: str, scope_key: str, changes: dict[str
         return _record(actor, "change_settings", granted=True, reason="granted", scope=scope, scope_key=scope_key, task=target, detail=changes)
 
 
-def request_child_task(actor: Actor, parent: Task, *, role: str, permissions: list[str] | None = None) -> tuple[Decision, Task | None]:
-    """Creates a child Task of `parent` (a split or a handoff) when its permissions stay within the parent's; audits the outcome.
+def request_child_task(actor: Actor, parent: Task, *, role: str, permissions: list[str] | None = None, requested_by: str = "", ask: str = "",
+                       needs: list[Task] | None = None) -> tuple[Decision, Task | None]:
+    """Creates a child Task of `parent` (a split, a handoff or work a session delegated) when it stays within the parent's authority; audits the outcome.
 
-    Asking for a capability the parent lacks, or one the child's role never has, is privilege escalation and is denied.
+    Asking for a capability the parent lacks, or one the child's role never has, is privilege escalation and is denied. Delegated work
+    (`requested_by`) is also limited to supporting roles, to the parent's open run budget, and to needs among the parent's own children.
     """
+    def deny(reason: str, **detail: Any) -> tuple[Decision, None]:
+        return _record(actor, "request_child_task", granted=False, reason=reason, task=parent, detail=detail or None), None
+
     with transaction.atomic():
         if not actor.is_owner and actor.task_id != parent.id:
-            return _record(actor, "request_child_task", granted=False, reason="only the parent Task's agent may split or hand off", task=parent), None
+            return deny("only the parent Task's agent may split or hand off")
         if role not in ROLE_CAPABILITIES:
-            return _record(actor, "request_child_task", granted=False, reason=f"unknown role {role!r}", task=parent), None
+            return deny(f"unknown role {role!r}")
+        if requested_by and role not in SUPPORTING_ROLES:
+            return deny(f"only supporting roles may be delegated ({', '.join(sorted(SUPPORTING_ROLES))})")
+        if requested_by and parent.status not in (Task.Status.QUEUED, Task.Status.RUNNING):
+            return deny("the parent Task is no longer open")
         ceiling = set(resolve(parent).permissions) & ROLE_CAPABILITIES[role]
         if permissions is not None and not set(permissions) <= ceiling:
             beyond = ", ".join(sorted(set(permissions) - ceiling))
-            return _record(actor, "request_child_task", granted=False, reason=f"privilege escalation: {beyond}", task=parent, detail={"permissions": permissions}), None
+            return deny(f"privilege escalation: {beyond}", permissions=permissions)
         count = Task.objects.filter(parent=parent).count()
+        if requested_by and count >= resolve(parent).budget_runs:
+            return deny(f"the parent Task's budget of {resolve(parent).budget_runs} runs is spent")
+        if any(need.parent_id != parent.id for need in needs or []):
+            return deny("a child may only wait on the parent's other children")
         child = Task.objects.create(repo=parent.repo, number=parent.number, request_id=f"child:{parent.id}:{count + 1}", title=parent.title, status=Task.Status.QUEUED,
-                                    reason="Eligible: waiting for a free execution slot.", revision=parent.revision, agent_input=parent.agent_input, role=role, parent=parent)
+                                    reason="Eligible: waiting for a free execution slot.", revision=parent.revision, agent_input=parent.agent_input, role=role, parent=parent,
+                                    requested_by=requested_by, ask=ask, lane=parent.lane, priority=parent.priority)
+        child.needs.set(needs or [])
         if permissions is not None:
             SettingsVersion.objects.create(scope=TASK_SCOPE, scope_key=str(child.id), values={"permissions": sorted(permissions)}, actor=actor.name)
         return _record(actor, "request_child_task", granted=True, reason="granted", scope=TASK_SCOPE, scope_key=str(child.id), task=child), child

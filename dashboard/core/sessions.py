@@ -33,7 +33,7 @@ def _hash(token: str) -> str:
 
 
 def register(session_id: str, *, provider: str, repo: str, directory: str = "", model: str = "", reasoning: str = "",
-             task_id: int | None = None, activity: str = "") -> tuple[AgentSession, str]:
+             task_id: int | None = None, activity: str = "", continues: str = "") -> tuple[AgentSession, str]:
     """Registers (or re-registers) a session and returns it with a new credential, shown once.
 
     Re-registering rotates the credential, so a resumed session locks out the old one.
@@ -46,7 +46,7 @@ def register(session_id: str, *, provider: str, repo: str, directory: str = "", 
     session, _ = AgentSession.objects.update_or_create(
         session_id=session_id,
         defaults={"provider": provider, "repo": repo, "directory": directory, "model": model, "reasoning": reasoning,
-                  "task": task, "activity": activity[:300], "token_hash": _hash(token), "last_activity_at": now, "ended_at": None},
+                  "task": task, "activity": activity[:300], **({"continues": continues} if continues else {}), "token_hash": _hash(token), "last_activity_at": now, "ended_at": None},
     )
     return session, token
 
