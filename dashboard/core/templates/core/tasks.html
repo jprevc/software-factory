@@ -1,0 +1,14 @@
+{% extends "core/base.html" %}
+{% block content %}
+{% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
+<table>
+  <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th></tr></thead>
+  <tbody>{% for row in tasks %}<tr>
+    <td><a href="{{ row.url }}">{{ row.task.repo }}#{{ row.task.number }}</a> {{ row.task.title }}</td>
+    <td>{{ row.task.request_id }}</td>
+    <td>{{ row.task.status }}</td>
+    <td>{{ row.task.reason }}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endblock %}
