@@ -5,7 +5,7 @@ from collections.abc import Callable
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, HttpResponsePermanentRedirect
 
-EXEMPT_PATHS = {"/healthz"}
+EXEMPT_PATHS = {"/healthz", "/github/notify"}  # the signed receiver is reached by GitHub under any name
 
 
 class CanonicalHostMiddleware:

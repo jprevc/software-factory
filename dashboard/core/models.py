@@ -235,3 +235,49 @@ class DisplaySettings(models.Model):
 
     def __str__(self) -> str:
         return "display settings"
+
+
+class Delivery(models.Model):
+    """One signed notification from GitHub, kept only as a wakeup: which issue to read again."""
+
+    delivery_id = models.CharField(max_length=100, unique=True)
+    repo = models.CharField(max_length=100)
+    number = models.PositiveIntegerField()
+    received_at = models.DateTimeField()
+    processed_at = models.DateTimeField(null=True)
+
+    def __str__(self) -> str:
+        return f"{self.repo}#{self.number} ({self.delivery_id})"
+
+
+class Task(models.Model):
+    """One request the Owner made on an issue, and where it stands: queued, blocked, parked, running, done or cancelled."""
+
+    class Status(models.TextChoices):
+        QUEUED = "queued"
+        BLOCKED = "blocked"
+        PARKED = "parked"
+        RUNNING = "running"
+        DONE = "done"
+        CANCELLED = "cancelled"
+
+    repo = models.CharField(max_length=100)
+    number = models.PositiveIntegerField()
+    # "issue" for the issue itself, "comment:<id>" for one later Owner request: the same issue can hold several Tasks.
+    request_id = models.CharField(max_length=100)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
+    reason = models.CharField(max_length=300, default="")  # why it is queued, blocked, parked or cancelled
+    title = models.CharField(max_length=300, default="")
+    # A hash of what the Owner wrote: a change to it refreshes a Task that has not started.
+    revision = models.CharField(max_length=64, default="")
+    # The only text an agent may read: the Owner's own words, never public discussion.
+    agent_input = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["repo", "number", "request_id"], name="task_repo_number_request")]
+        ordering = ["created_at", "id"]
+
+    def __str__(self) -> str:
+        return f"{self.repo}#{self.number} {self.request_id}"

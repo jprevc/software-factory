@@ -10,6 +10,8 @@ SECRET_KEY = "factory-dashboard-lan-only-no-sessions-no-secrets"
 DEBUG = os.environ.get("FACTORY_DASHBOARD_DEBUG") == "1"
 ALLOWED_HOSTS = ["*"]
 
+# The secret that signs GitHub's notifications; unset, every notification is refused.
+NOTIFY_SECRET = (Path(os.environ["FACTORY_NOTIFY_SECRET_FILE"]).read_text().strip() if os.environ.get("FACTORY_NOTIFY_SECRET_FILE") else os.environ.get("FACTORY_NOTIFY_SECRET", ""))
 CANONICAL_HOST = os.environ.get("FACTORY_CANONICAL_HOST") or "bosgame:8600"  # host.env sets it (docs/setup.md)
 
 INSTALLED_APPS = [
