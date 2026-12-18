@@ -146,6 +146,10 @@ policy.change_overrides(policy.Actor(policy.OWNER), "repo", "demo/blog", {"prior
 policy.change_overrides(policy.Actor(policy.OWNER), "task", str(demo_task.id), {"minimum_tier": "expert"})
 policy.change_overrides(policy.Actor("agent", demo_task.id), "task", str(demo_task.id), {"minimum_tier": "standard"})
 
+# A Task held for the Owner after a lost worker, for Now → Needs you: its recovery controls show their consequences before confirming.
+Task.objects.create(repo="demo/blog", number=21, request_id="issue", title="Publish the RSS feed", status="running", recovery="owner_action",
+                    unconfirmed_write=True, reason="The worker was lost during a write that was never confirmed; replaying it could repeat it.")
+
 # The scheduling decision behind that queued Task: held back by the one slot and a tight CPU, as it stood when it was made.
 DispatchDecision.objects.create(
     task=demo_task, at=now, outcome="queued", mode="automatic", waited_seconds=2700,
