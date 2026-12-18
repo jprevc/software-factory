@@ -74,6 +74,13 @@ def cancel(task_id: int, *, reason: str = "Cancelled by the Owner.") -> bool:
     return True
 
 
+def owner_resume(task_id: int) -> bool:
+    """The Owner's decision to restart a Task held for them: it goes back to waiting to resume, once. Returns whether it was held."""
+    return bool(Task.objects.filter(pk=task_id, status=Task.Status.RUNNING, recovery=Task.Recovery.OWNER_ACTION).update(
+        recovery=Task.Recovery.WAITING_TO_RESUME, reason="The Owner chose to resume it once."
+    ))
+
+
 def heartbeat(task_id: int) -> None:
     """Records that the Task's worker is alive. It says nothing about progress."""
     Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(heartbeat_at=timezone.now())
