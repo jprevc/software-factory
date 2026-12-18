@@ -129,3 +129,14 @@ What the image and network look like:
 8. Post only the check names with PASS/FAIL on the Stage 1 issue. All PASS: close it. Any FAIL: the pilot stays blocked and you open a VM-reassessment issue.
 
 Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table inet factory_exec`, and disable lingering. Nothing else on the host changes.
+
+## factory-run: one scoped implementation (Stage 2)
+
+`host/factory-run` holds the guards the executor calls around one implementation. Minting stays outside the agent (the app key never enters the container); the agent holds only the token.
+
+- **Token.** `token_request` asks for one repository, one execution id and one role, for at most an hour (default 30 min). The `implementation` role is `contents`, `issues`, `pull_requests` write and `actions`, `checks` read: never workflows or administration, and nothing that merges. A repository not in `~/.config/factory-relay/run-targets` (one `owner/name` per line) is refused, and so is a minted token that is wider, longer or covers more repos than asked.
+- **Push.** `publish` pushes only `agent/<n>`, never forced, never the default branch, and refuses a branch that changes `.github/workflows/`.
+- **Record.** `new_record` keeps the original assignment beside the provider and model that actually ran, plus rules, tools, effort, attempts, validation and times. Token counts and the estimated quota impact are separate fields; infrastructure faults don't spend an agent attempt.
+- **Checkpoint.** `write_checkpoint` saves objectives, constraints, decisions, completed and remaining work, files, commits, checks and problems as numbered owner-only JSON, independent of vendor sessions. `retain_workspace` keeps the workspace until the retention date after a terminal state; `sweep` deletes only those.
+
+Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.

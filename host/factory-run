@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""factory-run: the guards around one scoped implementation: its token, its record, its checkpoints and its push.
+
+The executor calls these functions (Stage 2, docs/orchestration-plan.md). Minting stays outside the agent: the
+agent only ever holds the short-lived token this module asks for, never the app's key.
+
+  factory-run request REPO EXECUTION   print the token request for REPO and EXECUTION (the implementation role)
+  factory-run selftest                 fixture checks against a local bare repo; scripts/check runs this
+
+Config, from the environment:
+  FACTORY_RUN_TARGETS  file listing the repos (owner/name, one per line) that may be targeted
+                       (default ~/.config/factory-relay/run-targets)
+"""
+import base64
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+# What the implementation role may hold (ADR 0014): never workflows, administration or the merge.
+ROLES: dict[str, dict[str, str]] = {
+    "implementation": {"contents": "write", "issues": "write", "pull_requests": "write", "actions": "read", "checks": "read"},
+}
+LEVELS = {"read": 1, "write": 2}
+MAX_TTL = 3600
+DEFAULT_TTL = 1800
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+EXECUTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+BRANCH_RE = re.compile(r"^agent/[0-9]+$")
+CHECKPOINT_FIELDS = ("objectives", "constraints", "decisions", "completed", "remaining", "files", "commits", "checks", "problems")
+TERMINAL = ("pr-opened", "needs-info", "stuck", "failed", "cancelled")
+TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
+
+
+class Denied(Exception):
+    """The request was refused; the message says which rule."""
+
+
+def iso(t: dt.datetime) -> str:
+    """Returns t as UTC text, second precision."""
+    return t.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_time(s: str) -> dt.datetime:
+    """Returns the UTC time of text made by iso."""
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+
+
+# ---- the token: one repository, one execution, one role ----
+
+def parse_targets(text: str) -> set[str]:
+    """The repos a run may target: one owner/name per line, `#` comments and blanks ignored."""
+    out = set()
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            if not REPO_RE.match(line):
+                raise Denied(f"targets file: {line!r} is not owner/name")
+            out.add(line.lower())
+    return out
+
+
+def token_request(repo: str, execution: str, role: str, targets: set[str], now: dt.datetime,
+                  ttl: int = DEFAULT_TTL, wanted: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """What to ask the minter for. Raises Denied for an unknown target, role, execution id, lifetime or permission."""
+    if not REPO_RE.match(repo) or repo.lower() not in targets:
+        raise Denied("repository is not an authorized target")
+    if role not in ROLES:
+        raise Denied(f"unknown role {role!r}")
+    if not EXECUTION_RE.match(execution):
+        raise Denied("execution id is malformed")
+    if not 0 < ttl <= MAX_TTL:
+        raise Denied(f"token lifetime must be 1..{MAX_TTL} seconds")
+    allowed = ROLES[role]
+    perms = dict(allowed if wanted is None else wanted)
+    for name, level in perms.items():
+        if name not in allowed or level not in LEVELS or LEVELS[level] > LEVELS[allowed[name]]:
+            raise Denied(f"permission {name}:{level} is outside the {role} role")
+    return {"repositories": [repo.split("/", 1)[1]], "repository": repo, "permissions": perms,
+            "execution": execution, "role": role, "expires_at": iso(now + dt.timedelta(seconds=ttl))}
+
+
+def accept_grant(request: Mapping[str, Any], grant: Mapping[str, Any], now: dt.datetime) -> str:
+    """The token from the minter's answer, once the answer is checked to be no wider or longer than the request."""
+    token = grant.get("token")
+    if not isinstance(token, str) or not token:
+        raise Denied("the minter returned no token")
+    repos = grant.get("repositories")
+    if repos is not None and sorted(r.get("full_name", "").lower() for r in repos) != [request["repository"].lower()]:
+        raise Denied("the token covers other repositories than requested")
+    for name, level in (grant.get("permissions") or {}).items():
+        if name == "metadata":
+            continue
+        if name not in request["permissions"] or LEVELS.get(level, 99) > LEVELS[request["permissions"][name]]:
+            raise Denied(f"the token carries {name}:{level}, which was not requested")
+    try:
+        expires = parse_time(str(grant.get("expires_at")))
+    except ValueError:
+        raise Denied("the token has no usable expiry") from None
+    if expires <= now or expires > parse_time(request["expires_at"]) + dt.timedelta(seconds=60):
+        raise Denied("the token's expiry is not within the requested lifetime")
+    return token
+
+
+def mint(request: Mapping[str, Any], minter: Callable[[Mapping[str, Any]], Mapping[str, Any]], now: dt.datetime) -> str:
+    """Ask the injected minter (which holds the keys, outside the agent) and return the checked token."""
+    return accept_grant(request, minter(request), now)
+
+
+# ---- the push: only agent/<n>, never forced, never a workflow ----
+
+def check_push(branch: str, default_branch: str, changed: list[str], force: bool = False) -> None:
+    """Raises Denied unless this is a plain push of agent/<n> carrying no workflow change."""
+    if force:
+        raise Denied("force-push is not allowed")
+    if branch == default_branch or not BRANCH_RE.match(branch):
+        raise Denied(f"only agent/<n> branches are published, not {branch!r}")
+    bad = [f for f in changed if f.startswith(".github/workflows/")]
+    if bad:
+        raise Denied("the branch changes workflows, which the token cannot write")
+
+
+def git(workdir: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
+    """Returns the stdout of git in workdir; raises Denied when it fails."""
+    p = subprocess.run(["git", "-C", str(workdir), *args], capture_output=True, text=True,
+                       env={**os.environ, **(env or {})})
+    if p.returncode:
+        raise Denied(f"git {args[0]} failed: {p.stderr.strip()[:200]}")
+    return p.stdout
+
+
+def publish(workdir: Path, remote: str, branch: str, default_branch: str, token: str | None = None) -> str:
+    """Push HEAD as `branch`, after the checks; returns the pushed commit. The token goes in a header, not the URL."""
+    base = f"origin/{default_branch}"
+    changed = git(workdir, "diff", "--name-only", f"{base}...HEAD").split()
+    check_push(branch, default_branch, changed)
+    args = ["push", remote, f"HEAD:refs/heads/{branch}"]
+    extra = {"GIT_TERMINAL_PROMPT": "0"}
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        # In the environment, not argv: argv is readable by every local user.
+        extra |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraHeader",
+                  "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
+    git(workdir, *args, env=extra)
+    return git(workdir, "rev-parse", "HEAD").strip()
+
+
+# ---- the record: what was assigned, what ran, what it cost ----
+
+def new_record(execution: str, assigned: Mapping[str, Any], actual: Mapping[str, Any], rules: list[str],
+               tools: list[str], effort: str, now: dt.datetime) -> dict[str, Any]:
+    """Starts a run's record from its first run. `assigned` is kept as given; `actual` is what really ran."""
+    for k in ("provider", "model"):
+        if not actual.get(k):
+            raise Denied(f"the record needs the actual {k}")
+    return {"execution": execution, "assigned": json.loads(json.dumps(assigned)), "actual": dict(actual),
+            "substituted": any(assigned.get(k) != actual.get(k) for k in ("provider", "model")),
+            "rules": list(rules), "tools": list(tools), "effort": effort, "started": iso(now),
+            "attempts": [], "validation": [], "finished": None, "state": "running"}
+
+
+def add_attempt(rec: dict[str, Any], started: dt.datetime, ended: dt.datetime, outcome: str,
+                tokens: Mapping[str, int], quota_estimate: float | None, infra_fault: bool = False) -> None:
+    """Tokens are counts the provider reported; the quota impact is an estimate and is stored apart, marked so."""
+    if set(tokens) - set(TOKEN_KEYS) or any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in tokens.values()):
+        raise Denied("tokens are non-negative integer counts only; the quota estimate goes in its own field")
+    rec["attempts"].append({
+        "started": iso(started), "ended": iso(ended), "seconds": int((ended - started).total_seconds()),
+        "outcome": outcome, "infra_fault": infra_fault,
+        "tokens": {k: tokens.get(k, 0) for k in TOKEN_KEYS},
+        "estimated_quota_impact": {"value": quota_estimate, "estimated": True},
+    })
+
+
+def add_validation(rec: dict[str, Any], name: str, passed: bool, summary: str = "") -> None:
+    """Records one validation check's result with a short summary."""
+    rec["validation"].append({"check": name, "passed": passed, "summary": summary[:200]})
+
+
+def agent_attempts(rec: Mapping[str, Any]) -> int:
+    """Attempts that count against the agent's retry budget: infrastructure faults do not."""
+    return sum(1 for a in rec["attempts"] if not a["infra_fault"])
+
+
+def totals(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """Returns summed tokens, seconds and estimated quota impact over every attempt."""
+    t = {k: sum(a["tokens"][k] for a in rec["attempts"]) for k in TOKEN_KEYS}
+    q = [a["estimated_quota_impact"]["value"] for a in rec["attempts"] if a["estimated_quota_impact"]["value"] is not None]
+    return {"tokens": t, "seconds": sum(a["seconds"] for a in rec["attempts"]),
+            "estimated_quota_impact": {"value": sum(q) if q else None, "estimated": True}}
+
+
+def finish(rec: dict[str, Any], state: str, now: dt.datetime) -> None:
+    """Closes the record in a terminal state; raises Denied for any other."""
+    if state not in TERMINAL:
+        raise Denied(f"{state!r} is not a terminal state")
+    rec["state"], rec["finished"] = state, iso(now)
+
+
+# ---- the private state: records, checkpoints, retained workspaces ----
+
+def write_private(path: Path, data: Mapping[str, Any]) -> None:
+    """Atomic, owner-only: private measurements never go to a public place."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def write_checkpoint(directory: Path, data: Mapping[str, Any], now: dt.datetime) -> Path:
+    """Saves the next numbered checkpoint. Raises Denied when a field is missing; it is the handoff, not vendor state."""
+    missing = [f for f in CHECKPOINT_FIELDS if f not in data]
+    if missing:
+        raise Denied(f"checkpoint lacks {', '.join(missing)}")
+    seq = 1 + max((int(p.stem.split("-")[1]) for p in directory.glob("checkpoint-*.json")), default=0)
+    path = directory / f"checkpoint-{seq:04d}.json"
+    write_private(path, {**{f: data[f] for f in CHECKPOINT_FIELDS}, "sequence": seq, "saved": iso(now)})
+    return path
+
+
+def latest_checkpoint(directory: Path) -> dict[str, Any] | None:
+    """Returns the newest checkpoint in directory, or None."""
+    files = sorted(directory.glob("checkpoint-*.json"))
+    return json.loads(files[-1].read_text()) if files else None
+
+
+def retain_workspace(workspace: Path, state: str, now: dt.datetime, retention_days: int = 14) -> None:
+    """Marks a workspace to be kept until `retention_days` after its state turned terminal."""
+    until = now + dt.timedelta(days=retention_days if state in TERMINAL else 3650)
+    write_private(workspace / ".factory-retention.json", {"state": state, "until": iso(until)})
+
+
+def may_delete(workspace: Path, now: dt.datetime) -> bool:
+    """True only for a workspace whose run is terminal and whose retention has expired. Unmarked ones are kept."""
+    try:
+        m = json.loads((workspace / ".factory-retention.json").read_text())
+        return m["state"] in TERMINAL and parse_time(m["until"]) <= now
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def sweep(root: Path, now: dt.datetime) -> list[str]:
+    """Deletes expired workspaces under root; returns their names."""
+    gone = []
+    for w in sorted(p for p in root.iterdir() if p.is_dir()):
+        if may_delete(w, now):
+            shutil.rmtree(w)
+            gone.append(w.name)
+    return gone
+
+
+# ---- selftest ----
+
+def selftest() -> int:
+    """Runs every fixture, prints PASS or FAIL per line, and returns 1 if any failed."""
+    fails: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            fails.append(name)
+
+    def denied(fn: Callable[[], object]) -> bool:
+        try:
+            fn()
+        except Denied:
+            return True
+        return False
+
+    now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+    targets = parse_targets("# disposable\nacme/sandbox\n\nAcme/Other  # second\n")
+    req = token_request("acme/sandbox", "run-1", "implementation", targets, now)
+    check("request names one repository and one execution", req["repositories"] == ["sandbox"] and req["execution"] == "run-1")
+    check("request lifetime is short", req["expires_at"] == "2026-01-01T12:30:00Z")
+    check("request has no workflows or administration", not {"workflows", "administration"} & set(req["permissions"]))
+    check("unlisted repository is rejected", denied(lambda: token_request("acme/prod", "run-1", "implementation", targets, now)))
+    check("malformed repository is rejected", denied(lambda: token_request("acme/../x", "run-1", "implementation", targets, now)))
+    check("unknown role is rejected", denied(lambda: token_request("acme/sandbox", "r", "owner", targets, now)))
+    check("workflows permission is rejected", denied(lambda: token_request("acme/sandbox", "r", "implementation", targets, now, wanted={"workflows": "write"})))
+    check("administration permission is rejected", denied(lambda: token_request("acme/sandbox", "r", "implementation", targets, now, wanted={"administration": "read"})))
+    check("a wider level is rejected", denied(lambda: token_request("acme/sandbox", "r", "implementation", targets, now, wanted={"checks": "write"})))
+    check("a long lifetime is rejected", denied(lambda: token_request("acme/sandbox", "r", "implementation", targets, now, ttl=7200)))
+    check("a bad execution id is rejected", denied(lambda: token_request("acme/sandbox", "../r", "implementation", targets, now)))
+
+    good = {"token": "t0k", "expires_at": "2026-01-01T12:29:00Z", "permissions": {"contents": "write", "metadata": "read"},
+            "repositories": [{"full_name": "acme/sandbox"}]}
+    check("a matching grant is accepted", mint(req, lambda r: good, now) == "t0k")
+    check("a grant for another repo is rejected", denied(lambda: mint(req, lambda r: {**good, "repositories": [{"full_name": "acme/prod"}]}, now)))
+    check("a grant with extra repos is rejected", denied(lambda: mint(req, lambda r: {**good, "repositories": [{"full_name": "acme/sandbox"}, {"full_name": "acme/other"}]}, now)))
+    check("a grant with workflows is rejected", denied(lambda: mint(req, lambda r: {**good, "permissions": {"workflows": "write"}}, now)))
+    check("a grant that outlives the request is rejected", denied(lambda: mint(req, lambda r: {**good, "expires_at": "2026-01-01T14:00:00Z"}, now)))
+    check("an expired grant is rejected", denied(lambda: mint(req, lambda r: {**good, "expires_at": "2026-01-01T11:00:00Z"}, now)))
+    check("a grant with no token is rejected", denied(lambda: mint(req, lambda r: {**good, "token": ""}, now)))
+
+    check("a plain agent branch passes", not denied(lambda: check_push("agent/295", "main", ["a.py"])))
+    check("the default branch is refused", denied(lambda: check_push("main", "main", [])))
+    check("another branch name is refused", denied(lambda: check_push("feature/x", "main", [])))
+    check("a force-push is refused", denied(lambda: check_push("agent/1", "main", [], force=True)))
+    check("a workflow change is refused", denied(lambda: check_push("agent/1", "main", [".github/workflows/x.yml"])))
+
+    # The record, from the first run.
+    rec = new_record("run-1", {"provider": "claude", "model": "a"}, {"provider": "codex", "model": "b"}, ["CLAUDE.md"], ["git", "gh"], "high", now)
+    check("the record keeps the original assignment and the actual run", rec["assigned"]["model"] == "a" and rec["actual"]["model"] == "b" and rec["substituted"])
+    add_attempt(rec, now, now + dt.timedelta(seconds=90), "infra", {"input": 10}, None, infra_fault=True)
+    add_attempt(rec, now, now + dt.timedelta(seconds=60), "ok", {"input": 100, "output": 50, "cache_read": 7}, 2.5)
+    add_validation(rec, "scripts/check", True, "all passed")
+    tot = totals(rec)
+    check("tokens and quota impact are totalled apart", tot["tokens"]["input"] == 110 and tot["estimated_quota_impact"] == {"value": 2.5, "estimated": True})
+    check("seconds are totalled", tot["seconds"] == 150)
+    check("an infrastructure fault spends no agent attempt", agent_attempts(rec) == 1)
+    check("a quota estimate cannot hide among the tokens", denied(lambda: add_attempt(rec, now, now, "ok", {"quota": 3}, None)))
+    check("a fractional token count is refused", denied(lambda: add_attempt(rec, now, now, "ok", {"input": 1.5}, None)))  # type: ignore[dict-item]
+    check("the record needs the actual model", denied(lambda: new_record("r", {}, {"provider": "x"}, [], [], "low", now)))
+    check("a non-terminal finish is refused", denied(lambda: finish(rec, "running", now)))
+
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        ckpt = root / "run-1" / "checkpoints"
+        data: dict[str, Any] = {f: [] for f in CHECKPOINT_FIELDS}
+        p1 = write_checkpoint(ckpt, data, now)
+        p2 = write_checkpoint(ckpt, {**data, "remaining": ["open the PR"]}, now)
+        check("checkpoints are numbered and the latest wins", p1.name.endswith("0001.json") and (latest_checkpoint(ckpt) or {}).get("remaining") == ["open the PR"])
+        check("checkpoints are owner-only", (p2.stat().st_mode & 0o777) == 0o600)
+        check("a checkpoint missing a field is refused", denied(lambda: write_checkpoint(ckpt, {"objectives": []}, now)))
+        write_private(root / "run-1" / "record.json", rec)
+
+        ws = root / "ws"
+        for name, state in (("running", "running"), ("done", "pr-opened"), ("unmarked", "")):
+            (ws / name).mkdir(parents=True)
+            if state:
+                retain_workspace(ws / name, state, now, 14)
+        later = now + dt.timedelta(days=15)
+        check("a running workspace is kept past any date", not may_delete(ws / "running", now + dt.timedelta(days=400)))
+        check("a terminal workspace is kept until retention expires", not may_delete(ws / "done", now + dt.timedelta(days=13)))
+        check("an unmarked workspace is never deleted", not may_delete(ws / "unmarked", later))
+        check("only the expired terminal workspace is swept", sweep(ws, later) == ["done"] and (ws / "running").exists() and (ws / "unmarked").exists())
+
+        # A disposable repository: a bare remote and a clone.
+        env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"}
+        os.environ.update(env)
+        remote, work = root / "remote.git", root / "work"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True)
+        git(work, "checkout", "-q", "-b", "main")
+        (work / "a.txt").write_text("1")
+        git(work, "add", "."), git(work, "commit", "-qm", "first"), git(work, "push", "-q", "origin", "main")
+        git(work, "fetch", "-q")
+        git(work, "checkout", "-q", "-b", "agent/7")
+        (work / "b.txt").write_text("2")
+        git(work, "add", "."), git(work, "commit", "-qm", "work")
+        sha = publish(work, str(remote), "agent/7", "main")
+        check("a clean agent branch is pushed", git(remote, "rev-parse", "agent/7").strip() == sha)
+        check("the default branch is untouched", git(remote, "rev-parse", "main").strip() != sha)
+        check("publishing to the default branch is refused", denied(lambda: publish(work, str(remote), "main", "main")))
+        (work / ".github" / "workflows").mkdir(parents=True)
+        (work / ".github" / "workflows" / "x.yml").write_text("on: push")
+        git(work, "add", "."), git(work, "commit", "-qm", "wf")
+        check("a branch touching workflows is not pushed", denied(lambda: publish(work, str(remote), "agent/7", "main"))
+              and git(remote, "rev-parse", "agent/7").strip() == sha)
+
+    print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    """Runs the command in argv and returns the exit status."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    if len(argv) == 3 and argv[0] == "request":
+        path = Path(os.environ.get("FACTORY_RUN_TARGETS", Path.home() / ".config/factory-relay/run-targets"))
+        try:
+            req = token_request(argv[1], argv[2], "implementation", parse_targets(path.read_text()), dt.datetime.now(dt.UTC))
+        except (Denied, OSError) as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps(req, indent=1))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
