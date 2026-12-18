@@ -599,6 +599,29 @@ class WorkClaim(models.Model):
         return f"{self.repo} {self.subject}: {self.holder} ({self.status})"
 
 
+class Triage(models.Model):
+    """What triage concluded about one issue, the question it is waiting on and every question and answer so far."""
+
+    repo = models.CharField(max_length=100)
+    number = models.PositiveIntegerField()
+    task = models.ForeignKey(Task, null=True, on_delete=models.SET_NULL, related_name="triages")
+    # ready, needs-info, human-decision, parked or blocked
+    outcome = models.CharField(max_length=20)
+    brief = models.TextField(default="")  # the implementation brief a ready outcome hands on
+    evidence = models.JSONField(default=list)  # short sanitized lines the outcome rests on
+    question = models.TextField(default="")  # non-empty while the issue waits for the Owner
+    revision = models.CharField(max_length=64, default="")  # the Task's revision when triaged: a parked or blocked hold ends when it changes
+    after_comment_id = models.BigIntegerField(default=0)  # a GitHub comment answers only if it is newer than this
+    history = models.JSONField(default=list)  # questions, answers and outcomes in order, each with a unique id
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["repo", "number"], name="triage_repo_number")]
+
+    def __str__(self) -> str:
+        return f"{self.repo}#{self.number} {self.outcome}"
+
+
 class Experiment(models.Model):
     """A randomized comparison the Owner runs: which groups, in what proportions, over which work. It never routes by past results."""
 
