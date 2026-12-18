@@ -111,6 +111,9 @@ The run that reads a Report and changes at most two lines in this repo where a n
 
 ## Loop 5: code to pitches
 
+**Investigation**:
+The private record of one Sweep looking at one area of an App repo: the evidence it saw (only the Owner's and trusted words), the revision, and the outcome (proposed, asked, dismissed or nothing useful). The same evidence is not investigated again at the same revision; changed evidence is, and a newer revision is revisited after the cooldown. The Owner can name an area to go first, but never past an exclusion.
+
 **Sweep**:
 One Run that reads an App repo the way its maintainer would, ranks what it would change (bugs, docs, features, standards, refactors, names, dead code, slop) and files the best as Pitches, at most as many as the repo has free slots under its cap. Filing nothing is a good result. A **security Sweep** is a separate Run on the Board that looks only for Security findings.
 _Avoid_: audit (that is loop 4), scan, review
@@ -168,6 +171,10 @@ _Avoid_: usage stats, utilization
 **Ping**:
 A signal that a Work item, or one of its Runs, changed on GitHub. It only starts a collection for that Work item or Run; its content is never stored.
 _Avoid_: webhook (that is one way a Ping arrives), notification
+
+**Experiment**:
+A randomized comparison the Owner runs between groups of profiles. A Task in Experiment mode is drawn into one group once, after its role, repository and anticipated difficulty are recorded, and waits for that group's profile without being redrawn. The original group, the profile that actually ran and any Owner override are all kept. It never declares a winner or routes by past results.
+_Avoid_: A/B test, trial
 
 **Task**:
 One request the Owner made on an issue (the issue itself, or a later `factory:` comment), queued in the dashboard with the reason it waits: eligible, blocked by open dependencies, or parked. The scheduler claims one at a time and runs it in a disposable worker, unless the Owner has paused it. An agent reads only the Owner's words in it.

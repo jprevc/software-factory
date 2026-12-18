@@ -15,7 +15,7 @@ from django.db.models import Max
 from .models import AuditEntry, SettingsVersion, Task
 
 TIERS = ("standard", "advanced", "expert")
-MODES = ("automatic", "fixed")
+MODES = ("automatic", "fixed", "experiment")
 ADVICE = ("automatic", "ask", "disabled")
 OWNER = "owner"
 GLOBAL_SCOPE = SettingsVersion.Scope.GLOBAL
