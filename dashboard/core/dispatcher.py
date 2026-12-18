@@ -11,7 +11,7 @@ from django.db import transaction
 from django.db.models import Exists, Sum
 from django.utils import timezone
 
-from . import capacity_store, dispatch, policy, resources
+from . import capacity_store, dispatch, experiments, policy, resources
 from .capacity import Provider
 from .config import current
 from .dispatch import Decision, Outcome
@@ -41,9 +41,17 @@ def _reserved_by_provider(*, excluding: Task) -> dict[Provider, float]:
 def evaluate(task: Task, headroom: resources.Headroom, cfg: DisplaySettings, now: datetime) -> Decision:
     """Returns the decision for the queued Task on the readings, reservations and running work as they are now."""
     settings = policy.resolve(task)
+    mode, profile = settings.mode, settings.profile
+    if mode == "experiment":
+        # An experiment Task waits for exactly the profile it was drawn (or the Owner overrode it to): Fixed in effect, never redrawn.
+        assignment, waiting = experiments.assignment_for(task)
+        if assignment is None:
+            blocker = dispatch.Blocker(dispatch.BlockerKind.POLICY, waiting)
+            return Decision(Outcome.QUEUED, None, [blocker], [waiting], now + dispatch.CHECK_EVERY)
+        mode, profile = "fixed", experiments.profile_to_run(assignment)
     request = dispatch.Request(
-        mode=settings.mode,
-        profile=settings.profile,
+        mode=mode,
+        profile=profile,
         preferred_tier=settings.tier,
         minimum_tier=settings.minimum_tier,
         public=task.repo not in capacity_store.private_repos(),
@@ -125,6 +133,8 @@ def dispatch_next(scheduler_id: str) -> Task | None:
                 return None  # a rival took the Task or the pause arrived first
             decision = locked
             if decision.outcome is Outcome.DISPATCH:
+                if decision.profile:
+                    experiments.note_started(task, decision.profile.name)
                 record(task, decision, now)
                 return Task.objects.get(pk=task.pk)
         record(task, decision, now)
