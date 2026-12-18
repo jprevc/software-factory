@@ -1,0 +1,10 @@
+{% extends "core/base.html" %}
+{% block content %}
+{% if control %}
+<h3>{{ control.label }}: {{ entry.title }}</h3>
+<p>{{ control.consequence }}</p>
+<form method="post"><button type="submit">Confirm: {{ control.label }}</button> <a href="{% url 'inbox' %}">Back without doing it</a></form>
+{% else %}
+<p class="banner">{{ said }}</p><p><a href="{% url 'inbox' %}">Back to the Inbox</a></p>
+{% endif %}
+{% endblock %}

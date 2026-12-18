@@ -210,6 +210,9 @@ Everything that names your host lives in one file, `~/.config/factory-relay/host
 | `FACTORY_CHECKOUT` | `$HOME/Documents/git/software-factory` | where the host's clone lives; the units and deploy scripts run from it |
 | `FACTORY_SSH_HOST` | `bosgame` | what `systemd/factory-sessions.service` (the optional desktop timer) sends your Claude Code session numbers to |
 | `FACTORY_REPO` | `jprevc/software-factory` | the factory repo, which the dashboard treats apart from your apps |
+| `FACTORY_NOTIFY_URL` / `FACTORY_NOTIFY_URL_FILE` | none | the one outside channel: an [ntfy](https://ntfy.sh)-style URL the dashboard POSTs to. The URL is a secret, so prefer `_FILE` (a path holding it). Unset, the Inbox still fills but nothing is sent |
+
+Run `manage.py inbox` from a one-minute timer on the host so a serious concern reaches you with the dashboard closed. It sends a message only for a failure that needs you, an incident open over an hour, or a serious security concern (immediately), once per material change. The message names the kind and the issue and nothing else: no title, summary or evidence. Trouble with collection is a dashboard warning and is never sent.
 
 Edit the file, then `systemctl --user restart factory-dashboard`. The desktop's `factory-sessions.service` reads its own `~/.config/factory-relay/host.env` for `FACTORY_SSH_HOST` and `FACTORY_CHECKOUT` (default `~/git/software-factory`); create it by hand there.
 

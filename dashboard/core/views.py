@@ -19,13 +19,13 @@ from django.http import (
     HttpResponse,
     JsonResponse,
 )
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import model_setting, numbers, policy
+from . import inbox, model_setting, numbers, policy
 from . import report as rep
 from .charts import (
     Lane,
@@ -50,6 +50,7 @@ from .models import (
     AuditEntry,
     Collection,
     DisplaySettings,
+    InboxEntry,
     Report,
     SchedulerControl,
     SettingsVersion,
@@ -76,6 +77,7 @@ TABS = [
     Tab("activity", "Activity", "/activity"),
     Tab("metrics", "Metrics", "/metrics"),
     Tab("report", "Report", "/report"),
+    Tab("inbox", "Inbox", "/inbox"),
     Tab("tasks", "Tasks", "/tasks"),
     Tab("config", "Config", "/config"),
 ]
@@ -515,3 +517,26 @@ def task_settings(request: HttpRequest, task_id: int) -> HttpResponse:
         "audit": AuditEntry.objects.filter(Q(task_id=task.id) | Q(scope="global") | Q(scope="repo", scope_key=task.repo)).order_by("-id")[:30],
     }
     return render(request, "core/task_settings.html", context, status=422 if error else 200)
+
+
+def inbox_page(request: HttpRequest) -> HttpResponse:
+    """The Inbox tab: what needs the Owner, grouped by issue, most urgent first, with warnings and what cleared lately."""
+    inbox.refresh()
+    groups = inbox.listing()
+    named = [(name, [(e, inbox.controls(e), inbox.KIND_LABEL[e.kind]) for e in entries]) for name, entries in groups.groups]
+    return render(request, "core/inbox.html", _context("inbox") | {"groups": named, "warnings": groups.warnings, "cleared": groups.cleared})
+
+
+def inbox_action(request: HttpRequest, entry_id: int, action: str) -> HttpResponse:
+    """GET shows what the action will do; POST, from a page on the canonical host, does it."""
+    entry = get_object_or_404(InboxEntry, id=entry_id)
+    control = next((c for c in inbox.controls(entry) if c.action == action), None)
+    if request.method == "POST":
+        if not _same_origin(request):
+            return HttpResponse("Cross-site request refused", status=403)
+        ok, said = inbox.apply(entry, action)
+        inbox.refresh()
+        return redirect("inbox") if ok else render(request, "core/inbox_action.html", _context("inbox") | {"entry": entry, "control": None, "said": said}, status=409)
+    if control is None:
+        return render(request, "core/inbox_action.html", _context("inbox") | {"entry": entry, "control": None, "said": "That action is not available now."}, status=404)
+    return render(request, "core/inbox_action.html", _context("inbox") | {"entry": entry, "control": control, "said": ""})
