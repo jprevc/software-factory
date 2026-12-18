@@ -7,9 +7,9 @@ from django.test import Client as WebClient
 from django.utils import timezone
 
 from core import scheduler, worker
-from core.models import CapacityAttempt, CapacitySample, Task
+from core.models import Task
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("fresh_capacity")]
 
 
 def make_task(number: int, **fields: Any) -> Task:
@@ -32,15 +32,6 @@ class FakeWorkers:
         ref = f"{1000 + len(self.started)}:1"
         self.alive[ref] = True
         return ref
-
-
-@pytest.fixture(autouse=True)
-def fresh_capacity() -> None:
-    """Dispatch needs a fresh capacity reading; these tests are about scheduling, so one is always there."""
-    now = timezone.now()
-    attempt = CapacityAttempt.objects.create(provider="claude", at=now, ok=True, source="claude-haiku-probe", probe=True)
-    for window in ("five_hour", "seven_day"):
-        CapacitySample.objects.create(attempt=attempt, provider="claude", window=window, observed_at=now, remaining=0.5, source="claude-haiku-probe")
 
 
 @pytest.fixture

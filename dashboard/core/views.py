@@ -59,7 +59,7 @@ from .models import (
 from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
 from .scheduler import describe
 from .tasks import notified_issue, record_delivery, signature_ok
-from .usage import HOT, usage_block
+from .usage import HOT, span, usage_block
 
 
 @dataclass(frozen=True)
@@ -486,7 +486,7 @@ def tasks(request: HttpRequest) -> HttpResponse:
     context = _context("tasks")
     rows = sorted(Task.objects.all(), key=lambda t: (t.status in ("done", "cancelled"), t.created_at))
     now = timezone.now()
-    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now)} for t in rows]
+    context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
     return render(request, "core/tasks.html", context)
 

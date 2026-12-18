@@ -7,13 +7,13 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from core import scheduler
+from core import dispatch, scheduler
 
 
 class Command(BaseCommand):
     """Runs the scheduler, or pauses, resumes, cancels or reprioritizes work, or reports a worker's heartbeat, progress and end."""
 
-    help = "Run the scheduler (`run`), or `pause`, `resume`, `cancel`, `priority`, `heartbeat`, `progress`, `complete`."
+    help = "Run the scheduler (`run`), or `pause`, `resume`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`."
 
     def add_arguments(self, parser: CommandParser) -> None:
         """Declares one subcommand per action."""
@@ -29,6 +29,12 @@ class Command(BaseCommand):
         prio = sub.add_parser("priority", help="change a queued Task's priority", description="Set the priority of a queued Task; running work is left alone.")
         prio.add_argument("task", type=int, help="id of the Task")
         prio.add_argument("value", type=int, help="the new priority")
+        override = sub.add_parser("override", help="put a waiting Task ahead of every lane", description="Owner override: a waiting Task goes first, whatever its lane. Use --off to take it back.")
+        override.add_argument("task", type=int, help="id of the Task")
+        override.add_argument("--off", action="store_true", help="take the override back (default: set it)")
+        lane = sub.add_parser("lane", help="move a waiting Task to a queue lane", description="Set the queue lane of a waiting Task: urgent, feedback, work or routine.")
+        lane.add_argument("task", type=int, help="id of the Task")
+        lane.add_argument("name", choices=dispatch.LANES, help="the lane, most urgent first: urgent, feedback, work, routine")
         beat = sub.add_parser("heartbeat", help="worker: report that it is alive", description="Called by a worker to say it is alive. A heartbeat is not progress.")
         beat.add_argument("task", type=int, help="id of the Task the worker runs")
         prog = sub.add_parser("progress", help="worker: record confirmed progress", description="Called by a worker to record the last confirmed progress.")
@@ -51,6 +57,10 @@ class Command(BaseCommand):
             self.stdout.write("cancelled" if scheduler.cancel(task) else "nothing to cancel")
         elif action == "priority":
             self.stdout.write("set" if scheduler.reprioritize(task, options["value"]) else "nothing to change")
+        elif action == "override":
+            self.stdout.write("set" if scheduler.set_override(task, on=not options["off"]) else "nothing to change")
+        elif action == "lane":
+            self.stdout.write("set" if scheduler.set_lane(task, options["name"]) else "nothing to change")
         elif action == "heartbeat":
             scheduler.heartbeat(task)
         elif action == "progress":
