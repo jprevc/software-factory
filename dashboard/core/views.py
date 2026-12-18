@@ -57,7 +57,7 @@ from .models import (
     Task,
     WorkItem,
 )
-from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
+from .pipeline import COLUMNS, kanban, left_today, pipeline
 from .scheduler import describe
 from .tasks import notified_issue, record_delivery, signature_ok
 from .usage import HOT, usage_block
@@ -77,7 +77,6 @@ TABS = [
     Tab("activity", "Activity", "/activity"),
     Tab("metrics", "Metrics", "/metrics"),
     Tab("report", "Report", "/report"),
-    Tab("inbox", "Inbox", "/inbox"),
     Tab("tasks", "Tasks", "/tasks"),
     Tab("config", "Config", "/config"),
 ]
@@ -108,14 +107,16 @@ def _context(key: str) -> dict[str, Any]:
         raise Http404
     now, cfg = timezone.now(), load_config()
     rows = pipeline(cfg, now)  # every tab shows the waiting count
-    waiting = sum(1 for r in rows if r.waiting)
+    inbox.refresh(now=now)
+    needs = inbox.needs_groups(rows, now)
+    waiting = len(needs)
     context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": waiting, "collected_at": None, "repos": 0, "collected_ago": 0}
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT, capacity=capacity_store.panels(now))
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs, left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT, capacity=capacity_store.panels(now))
     return context
 
 
@@ -519,16 +520,8 @@ def task_settings(request: HttpRequest, task_id: int) -> HttpResponse:
     return render(request, "core/task_settings.html", context, status=422 if error else 200)
 
 
-def inbox_page(request: HttpRequest) -> HttpResponse:
-    """The Inbox tab: what needs the Owner, grouped by issue, most urgent first, with warnings and what cleared lately."""
-    inbox.refresh()
-    groups = inbox.listing()
-    named = [(name, [(e, inbox.controls(e), inbox.KIND_LABEL[e.kind]) for e in entries]) for name, entries in groups.groups]
-    return render(request, "core/inbox.html", _context("inbox") | {"groups": named, "warnings": groups.warnings, "cleared": groups.cleared})
-
-
-def inbox_action(request: HttpRequest, entry_id: int, action: str) -> HttpResponse:
-    """GET shows what the action will do; POST, from a page on the canonical host, does it."""
+def needs_action(request: HttpRequest, entry_id: int, action: str) -> HttpResponse:
+    """A recovery action on a Needs you item. GET shows what the action will do; POST, from a page on the canonical host, does it."""
     entry = get_object_or_404(InboxEntry, id=entry_id)
     control = next((c for c in inbox.controls(entry) if c.action == action), None)
     if request.method == "POST":
@@ -536,7 +529,7 @@ def inbox_action(request: HttpRequest, entry_id: int, action: str) -> HttpRespon
             return HttpResponse("Cross-site request refused", status=403)
         ok, said = inbox.apply(entry, action)
         inbox.refresh()
-        return redirect("inbox") if ok else render(request, "core/inbox_action.html", _context("inbox") | {"entry": entry, "control": None, "said": said}, status=409)
+        return redirect("now") if ok else render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": None, "said": said}, status=409)
     if control is None:
-        return render(request, "core/inbox_action.html", _context("inbox") | {"entry": entry, "control": None, "said": "That action is not available now."}, status=404)
-    return render(request, "core/inbox_action.html", _context("inbox") | {"entry": entry, "control": control, "said": ""})
+        return render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": None, "said": "That action is not available now."}, status=404)
+    return render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": control, "said": ""})

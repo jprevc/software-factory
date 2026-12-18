@@ -16,12 +16,11 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('key', models.CharField(max_length=150, unique=True)),
-                ('kind', models.CharField(choices=[('question', 'Question'), ('pr', 'Pr'), ('failure', 'Failure'), ('incident', 'Incident'), ('security', 'Security'), ('proposal', 'Proposal'), ('experiment', 'Experiment'), ('telemetry', 'Telemetry')], max_length=12)),
+                ('kind', models.CharField(choices=[('question', 'Question'), ('pr', 'Pr'), ('failure', 'Failure'), ('incident', 'Incident'), ('security', 'Security'), ('proposal', 'Proposal'), ('experiment', 'Experiment')], max_length=12)),
                 ('repo', models.CharField(default='', max_length=100)),
                 ('number', models.PositiveIntegerField(null=True)),
                 ('task_id', models.PositiveIntegerField(null=True)),
                 ('urgent', models.BooleanField(default=False)),
-                ('warning', models.BooleanField(default=False)),
                 ('title', models.CharField(default='', max_length=300)),
                 ('summary', models.CharField(default='', max_length=300)),
                 ('signature', models.CharField(default='', max_length=64)),

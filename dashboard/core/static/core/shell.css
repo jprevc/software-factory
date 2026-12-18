@@ -257,3 +257,4 @@ main section h3{font-family:var(--f-label);font-weight:600;text-transform:upperc
 .cfg-results{list-style:none;margin:.4rem 0;padding:0}.cfg-ok{color:var(--good)}.cfg-ok::before{content:"✓ "}
 .cfg-actions button,.cfg-row button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--rule);padding:6px 14px;cursor:pointer}
 @media(max-width:600px){.cfg-row{grid-template-columns:1fr}}
+.needs .nd.urgent{border-width:2px}.needs .u-tag{font-size:11px;letter-spacing:.06em;color:var(--you)}.needs .nd .go+.go{margin-top:6px}

@@ -1,7 +1,8 @@
-"""The Owner's inbox: everything that needs a decision in one prioritized list, and the one outside channel for what cannot wait.
+"""What needs the Owner beyond the Cards on Now, and the one outside channel for what cannot wait.
 
-`refresh` reads the Tasks, Work items and collections, opens an entry for each thing that needs the Owner and clears the ones that no
-longer do. Routine progress, review requests and recovery that finished stay on the other tabs. `notify` sends an entry outside only
+`refresh` reads the Tasks and Work items, opens an entry for each thing that needs the Owner and clears the ones that no longer do.
+`needs_groups` merges those entries with the Cards that wait on the Owner into the one Needs you list on Now, one group per issue.
+Routine progress, review requests, recovery that finished and trouble with collection stay off it. `notify` sends an entry outside only
 when it needs intervention and has materially changed since it was last sent, with no title, summary or evidence in the message.
 """
 
@@ -18,18 +19,19 @@ from typing import Any
 from django.utils import timezone
 
 from . import scheduler
-from .linestatus import stale_error
+from .collect import bump_stamp
 from .models import AuditEntry, InboxEntry, Task, WorkItem
+from .pipeline import Row
 
 KEEP_CLEARED = timedelta(hours=24)
 INCIDENT_GRACE = timedelta(hours=1)  # an incident that stays open this long is "unresolved"
 SERIOUS = frozenset({"critical", "severity:critical", "severity:high", "serious", "security:serious"})
 KIND_LABEL = {
     "question": "Question", "pr": "PR", "failure": "Failure", "incident": "Incident", "security": "Security concern",
-    "proposal": "Proposal", "experiment": "Experiment decision", "telemetry": "Telemetry",
+    "proposal": "Proposal", "experiment": "Experiment decision",
 }
 # Lowest first: urgent security, then what is broken, then what waits for a decision.
-_RANK = {"security": 0, "incident": 1, "failure": 2, "question": 3, "experiment": 4, "proposal": 5, "pr": 6, "telemetry": 7}
+_RANK = {"security": 0, "incident": 1, "failure": 2, "question": 3, "experiment": 4, "proposal": 5, "pr": 6}
 _SECRET = re.compile(r"(?i)(gh[pousr]_\w+|github_pat_\w+|sk-[\w-]+|bearer\s+\S+|https?://\S+|[\w.+-]+@[\w-]+\.[\w.-]+|\b[0-9a-f]{32,}\b)")
 
 
@@ -48,7 +50,6 @@ class Seen:
     number: int | None = None
     task_id: int | None = None
     urgent: bool = False
-    warning: bool = False
     title: str = ""
     summary: str = ""
     material: str = ""  # what, when it changes, makes the entry new again
@@ -94,8 +95,6 @@ def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
-    if (trouble := stale_error(now)) is not None:
-        seen.append(Seen("telemetry", "telemetry", warning=True, title="Collection is behind", summary=trouble[:300], material="stale"))
     return seen
 
 
@@ -104,20 +103,29 @@ def _signature(s: Seen) -> str:
 
 
 def refresh(*, now: datetime | None = None) -> None:
-    """Opens an entry for what needs the Owner, updates the ones still true and clears the ones that stopped being true."""
+    """Opens an entry for what needs the Owner, updates the ones still true and clears the ones that stopped being true.
+
+    When the open entries changed it moves the change stamp, so a Now tab that is already open fetches a fresh body.
+    """
     now = now or timezone.now()
     found = {s.key: s for s in look(now)}
+    changed = False
     for s in found.values():
-        fields: dict[str, Any] = {"kind": s.kind, "repo": s.repo, "number": s.number, "task_id": s.task_id, "urgent": s.urgent, "warning": s.warning,
-                  "title": s.title, "summary": s.summary, "signature": _signature(s)}
+        fields: dict[str, Any] = {"kind": s.kind, "repo": s.repo, "number": s.number, "task_id": s.task_id, "urgent": s.urgent,
+                                  "title": s.title, "summary": s.summary, "signature": _signature(s)}
         entry, created = InboxEntry.objects.get_or_create(key=s.key, defaults={**fields, "first_seen_at": now})
         if created:
+            changed = True
             continue
         if entry.resolved_at is not None:  # it came back: a new occurrence, so it may notify again
             fields |= {"resolved_at": None, "first_seen_at": now, "notified_signature": "", "notified_at": None}
+        changed = changed or entry.resolved_at is not None or entry.signature != fields["signature"]
         InboxEntry.objects.filter(pk=entry.pk).update(**fields)
-    InboxEntry.objects.filter(resolved_at=None).exclude(key__in=found).update(resolved_at=now)
+    if InboxEntry.objects.filter(resolved_at=None).exclude(key__in=found).update(resolved_at=now):
+        changed = True
     InboxEntry.objects.filter(resolved_at__lt=now - KEEP_CLEARED).delete()
+    if changed:
+        bump_stamp()
 
 
 @dataclass(frozen=True)
@@ -160,33 +168,60 @@ def apply(entry: InboxEntry, action: str) -> tuple[bool, str]:
     return ok, reason or "Done."
 
 
-@dataclass(frozen=True)
-class Listing:
-    """The inbox as the page draws it."""
+@dataclass
+class Need:
+    """One issue or PR that waits on the Owner: its Card when it has one, and the entries Now would not show otherwise."""
 
-    groups: list[tuple[str, list[InboxEntry]]]  # one per issue, most urgent group first
-    warnings: list[InboxEntry]
-    cleared: list[InboxEntry]
-
-
-def listing() -> Listing:
-    """Open entries grouped by issue (urgent first), dashboard-only warnings, and what cleared lately."""
-    open_ = InboxEntry.objects.filter(resolved_at=None, warning=False)
-    groups: dict[tuple[str, int | None], list[InboxEntry]] = {}
-    for e in sorted(open_, key=lambda e: (not e.urgent, _RANK[e.kind], e.first_seen_at)):
-        groups.setdefault((e.repo, e.number) if e.number is not None else (e.key, None), []).append(e)
-    named = [(f"{repo}#{n}" if n is not None else entries[0].title or repo, entries) for (repo, n), entries in groups.items()]
-    return Listing(named, list(InboxEntry.objects.filter(resolved_at=None, warning=True)), list(InboxEntry.objects.filter(resolved_at__isnull=False).order_by("-resolved_at")))
+    ref: str
+    rows: list[Row]
+    entries: list[tuple[InboxEntry, list[Control], str]]
+    urgent: bool = False
+    since: datetime | None = None
+    rank: int = 9
 
 
-def open_count() -> int:
-    """How many entries wait on the Owner."""
-    return InboxEntry.objects.filter(resolved_at=None, warning=False).count()
+def _ref(repo: str, number: int | None) -> tuple[str, int | None]:
+    return repo, number
+
+
+def needs_groups(rows: list[Row], now: datetime) -> list[Need]:
+    """The Needs you list: every waiting Card plus every open entry, one group per issue or PR, most urgent first.
+
+    An issue and its PR are one group, and an entry on a ref a waiting Card already shows is not listed a second time (it still makes
+    the group urgent). Each group counts once, so the count is the number of groups.
+    """
+    groups: dict[tuple[str, int | None], Need] = {}
+    where: dict[tuple[str, int | None], tuple[str, int | None]] = {}  # a PR's ref -> the group of the Card it is on
+
+    def group(ref: tuple[str, int | None], label: str) -> Need:
+        return groups.setdefault(where.get(ref, ref), Need(label, [], []))
+
+    for r in rows:  # a Card that does not wait still ties its PR to its issue
+        for item in (r.origin, r.pr):
+            if item is not None:
+                where[_ref(item.repo, item.number)] = _ref(r.origin.repo, r.origin.number)
+    for r in sorted((r for r in rows if r.waiting), key=lambda r: r.waiting_since or now):
+        key = _ref(r.origin.repo, r.origin.number)
+        need = group(key, f"{r.origin.repo}#{r.origin.number}")
+        need.rows.append(r)
+        need.since = min(filter(None, [need.since, r.waiting_since or now]))
+    for e in InboxEntry.objects.filter(resolved_at=None).order_by("first_seen_at"):
+        ref = _ref(e.repo, e.number) if e.number is not None else (e.key, None)
+        need = group(ref, f"{e.repo}#{e.number}" if e.number is not None else e.title or e.repo)
+        covered = bool(need.rows) and e.task_id is None
+        need.urgent = need.urgent or e.urgent
+        need.rank = min(need.rank, _RANK[e.kind])
+        need.since = min(filter(None, [need.since, e.first_seen_at]))
+        if not covered:
+            need.entries.append((e, controls(e), KIND_LABEL[e.kind]))
+    out = list(groups.values())
+    out.sort(key=lambda n: (not n.urgent, n.rank > 2, n.since or now))
+    return out
 
 
 def wants_notice(entry: InboxEntry, now: datetime) -> bool:
     """Whether this entry needs intervention rather than a look: a failure, a serious security concern, or an incident open too long."""
-    if entry.resolved_at is not None or entry.warning:
+    if entry.resolved_at is not None:
         return False
     if entry.kind == "failure":
         return True
@@ -201,7 +236,7 @@ def message(entry: InboxEntry) -> tuple[str, str]:
     """The title and body that leave the machine: the kind and the issue it is on, with nothing from its title, summary or evidence."""
     ref = redact(f"{entry.repo}#{entry.number}" if entry.number is not None else entry.repo or "the factory")
     title = f"{'URGENT: ' if entry.urgent else ''}{KIND_LABEL[entry.kind]} needs you"
-    return title, f"{KIND_LABEL[entry.kind]} on {ref}. Open the dashboard Inbox for details."
+    return title, f"{KIND_LABEL[entry.kind]} on {ref}. Open Now, Needs you, for details."
 
 
 def channel_url() -> str:
@@ -226,7 +261,7 @@ def notify(*, now: datetime | None = None, send: Callable[[str, str, str, bool],
     if not url:
         return 0
     sent = 0
-    for entry in InboxEntry.objects.filter(resolved_at=None, warning=False):
+    for entry in InboxEntry.objects.filter(resolved_at=None):
         if entry.notified_signature == entry.signature or not wants_notice(entry, now):
             continue
         title, body = message(entry)

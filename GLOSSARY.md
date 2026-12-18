@@ -173,6 +173,6 @@ _Avoid_: webhook (that is one way a Ping arrives), notification
 One request the Owner made on an issue (the issue itself, or a later `factory:` comment), queued in the dashboard with the reason it waits: eligible, blocked by open dependencies, or parked. The scheduler claims one at a time and runs it in a disposable worker, unless the Owner has paused it. An agent reads only the Owner's words in it.
 _Avoid_: job (that is a workflow's), ticket
 
-**Inbox**:
-The dashboard tab that gathers everything waiting on the Owner (questions, PRs, failures, incidents, security concerns, proposals, experiment decisions), grouped by issue with the most urgent first. An entry clears when what raised it stops being true. Routine progress, review requests and a recovery that finished stay on the other tabs; trouble with collection shows as a warning only.
-_Avoid_: notifications (that is the one outside channel, which carries only failures that need intervention, incidents left open and serious security concerns)
+**Needs you**:
+The list at the top of Now that gathers everything waiting on the Owner: the Cards that wait on them plus questions, green or failing PRs, failures, incidents, security concerns, proposals, experiment decisions and Tasks held for them. One group per issue or PR, urgent first; an item found two ways shows once, and the count is the number of groups. An item clears when what raised it stops being true. Routine progress, review requests, a recovery that finished and trouble with collection stay off it.
+_Avoid_: inbox (there is no second list), notifications (that is the one outside channel, which carries only failures that need intervention, incidents left open and serious security concerns)

@@ -10,4 +10,4 @@ report = "/report"
 config = "/config"
 tasks = "/tasks"
 task-settings = "/tasks/1/settings"
-inbox = "/inbox"
+

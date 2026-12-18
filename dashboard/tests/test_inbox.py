@@ -7,7 +7,9 @@ from django.utils import timezone
 from pytest_django.fixtures import Settings
 
 from core import inbox, scheduler, worker
+from core.collect import current_stamp
 from core.models import AuditEntry, Collection, InboxEntry, Task, WorkItem
+from core.pipeline import Row
 
 pytestmark = pytest.mark.django_db
 REPO = "jprevc/app"
@@ -18,7 +20,7 @@ def item(number: int, kind: str, **fields: Any) -> WorkItem:
 
 
 def held_task(**fields: Any) -> Task:
-    return Task.objects.create(repo=REPO, number=7, request_id="issue", title="Private task", status=Task.Status.RUNNING,
+    return Task.objects.create(repo=REPO, number=fields.pop("number", 7), request_id="issue", title="Private task", status=Task.Status.RUNNING,
                                recovery=Task.Recovery.OWNER_ACTION, reason="Lost during a write.", **fields)
 
 
@@ -41,6 +43,11 @@ def channel(monkeypatch: pytest.MonkeyPatch) -> Channel:
     return Channel()
 
 
+def groups(rows: list[Any] | None = None) -> list[inbox.Need]:
+    inbox.refresh()
+    return inbox.needs_groups(rows or [], timezone.now())
+
+
 def test_groups_related_requests_and_orders_urgent_first() -> None:
     item(1, "agent_pr", ci_state="green")
     item(2, "security", labels=["critical"])
@@ -49,19 +56,28 @@ def test_groups_related_requests_and_orders_urgent_first() -> None:
     item(5, "issue", labels=["experiment"])
     item(6, "incident")
     item(8, "agent_pr", ci_state="red")
-    inbox.refresh()
-    groups = inbox.listing().groups
-    assert [name for name, _ in groups][:3] == [f"{REPO}#2", f"{REPO}#6", f"{REPO}#8"]
-    kinds = {e.kind for _, es in groups for e in es}
-    assert kinds == {"security", "incident", "failure", "question", "experiment", "proposal", "pr"}
+    found = groups()
+    assert [n.ref for n in found][:3] == [f"{REPO}#2", f"{REPO}#6", f"{REPO}#8"]
+    assert {e.kind for n in found for e, _, _ in n.entries} == {"security", "incident", "failure", "question", "experiment", "proposal", "pr"}
 
 
 def test_a_task_and_its_pr_on_one_issue_share_a_group() -> None:
     held_task()
     item(7, "agent_pr", ci_state="green")
-    inbox.refresh()
-    [(name, entries)] = inbox.listing().groups
-    assert name == f"{REPO}#7" and len(entries) == 2
+    [need] = groups()
+    assert need.ref == f"{REPO}#7" and len(need.entries) == 2
+
+
+def test_an_item_the_cards_already_show_appears_once_and_counts_once() -> None:
+    issue = item(4, "issue", labels=["needs-info"])
+    pr = item(30, "agent_pr", ci_state="green")
+    row = Row(origin=issue, pr=pr, stage="review", since=timezone.now(), waiting="Needs your review", waiting_since=timezone.now())
+    held_task(number=4)
+    InboxEntry.objects.all().delete()
+    found = groups([row])
+    assert len(found) == 1 and found[0].rows == [row]
+    # The held Task is not on the Card, so it joins the Card's group; the green PR and the question are not listed again.
+    assert [e.kind for e, _, _ in found[0].entries] == ["failure"]
 
 
 def test_resolved_entries_clear_and_age_out() -> None:
@@ -71,28 +87,36 @@ def test_resolved_entries_clear_and_age_out() -> None:
     pr.state = "merged"
     pr.save()
     inbox.refresh(now=now)
-    assert inbox.open_count() == 0 and InboxEntry.objects.get().resolved_at is not None
+    assert inbox.needs_groups([], now) == [] and InboxEntry.objects.get().resolved_at is not None
     inbox.refresh(now=now + timedelta(hours=25))
-    assert not InboxEntry.objects.exclude(key="telemetry").exists()
+    assert not InboxEntry.objects.exists()
 
 
-def test_routine_progress_and_recovery_stay_off_the_inbox() -> None:
+def test_routine_progress_and_recovery_stay_off_the_list() -> None:
     Task.objects.create(repo=REPO, number=1, request_id="issue", status=Task.Status.RUNNING, recovery=Task.Recovery.RECOVERING)
     Task.objects.create(repo=REPO, number=2, request_id="issue", status=Task.Status.QUEUED)
     item(3, "agent_pr", ci_state="pending")
     item(4, "issue", labels=["ready-for-agent"])
-    inbox.refresh()
-    assert not InboxEntry.objects.exclude(key="telemetry").exists()
+    assert groups() == []
 
 
-def test_telemetry_trouble_warns_but_never_notifies(channel: Channel) -> None:
+def test_telemetry_trouble_is_not_an_entry_and_never_notifies(channel: Channel) -> None:
     Collection.objects.all().delete()
     Collection.objects.create(started_at=timezone.now() - timedelta(days=2), ok=True)
     Collection.objects.create(started_at=timezone.now() - timedelta(days=1), ok=False, error="boom")
     inbox.refresh()
-    entry = InboxEntry.objects.get(key="telemetry")
-    assert entry.warning and inbox.open_count() == 0
+    assert not InboxEntry.objects.exists()
     assert inbox.notify(send=channel) == 0 and channel.sent == []
+
+
+def test_a_change_moves_the_stamp_so_an_open_now_tab_refreshes() -> None:
+    before = current_stamp()
+    held_task()
+    inbox.refresh()
+    assert current_stamp() > before
+    steady = current_stamp()
+    inbox.refresh()
+    assert current_stamp() == steady
 
 
 def test_failure_notifies_once_until_it_changes(channel: Channel) -> None:
@@ -182,11 +206,11 @@ def test_confirmation_page_precedes_the_action(web: WebClient, monkeypatch: pyte
     task = held_task(worker_ref="9:1")
     inbox.refresh()
     entry = InboxEntry.objects.get()
-    page = web.get(f"/inbox/{entry.id}/cancel")
+    page = web.get(f"/needs/{entry.id}/cancel")
     assert page.status_code == 200 and b"Stops its worker" in page.content
     assert Task.objects.get(pk=task.pk).status == Task.Status.RUNNING
-    assert web.post(f"/inbox/{entry.id}/cancel", headers={"Origin": "http://evil.example"}).status_code == 403
-    assert web.post(f"/inbox/{entry.id}/cancel").status_code == 302
+    assert web.post(f"/needs/{entry.id}/cancel", headers={"Origin": "http://evil.example"}).status_code == 403
+    assert web.post(f"/needs/{entry.id}/cancel").status_code == 302
     assert Task.objects.get(pk=task.pk).status == Task.Status.CANCELLED and stopped == ["9:1"]
     assert AuditEntry.objects.get(action="inbox_cancel").granted
 
@@ -195,15 +219,18 @@ def test_resume_hands_the_task_back_to_the_scheduler(web: WebClient) -> None:
     task = held_task()
     inbox.refresh()
     entry = InboxEntry.objects.get()
-    assert web.post(f"/inbox/{entry.id}/resume").status_code == 302
+    assert web.post(f"/needs/{entry.id}/resume").status_code == 302
     assert Task.objects.get(pk=task.pk).recovery == Task.Recovery.WAITING_TO_RESUME
     # A stale confirmation is refused and audited as denied.
-    assert web.post(f"/inbox/{entry.id}/resume").status_code == 409
+    assert web.post(f"/needs/{entry.id}/resume").status_code == 409
     assert AuditEntry.objects.filter(action="inbox_resume", granted=False).count() == 1
     assert not scheduler.owner_resume(task.pk)
 
 
-def test_inbox_page_renders(web: WebClient) -> None:
+def test_now_shows_the_needs_you_list_with_controls_and_the_count(web: WebClient) -> None:
     held_task()
-    page = web.get("/inbox")
-    assert page.status_code == 200 and b"Resume once" in page.content
+    item(7, "agent_pr", ci_state="green")
+    page = web.get("/").content.decode()
+    assert "Needs you · 1" in page and "Resume once" in page and "Cancel the Task" in page
+    assert web.get("/now/body").status_code == 200
+    assert web.get("/inbox").status_code == 404

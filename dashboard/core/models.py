@@ -415,7 +415,6 @@ class InboxEntry(models.Model):
         SECURITY = "security"
         PROPOSAL = "proposal"
         EXPERIMENT = "experiment"
-        TELEMETRY = "telemetry"
 
     key = models.CharField(max_length=150, unique=True)  # what the entry is about, so a later look finds the same row
     kind = models.CharField(max_length=12, choices=Kind.choices)
@@ -423,7 +422,6 @@ class InboxEntry(models.Model):
     number = models.PositiveIntegerField(null=True)  # with `repo`, the issue or PR it groups under
     task_id = models.PositiveIntegerField(null=True)  # the Task it is about, when it is about one
     urgent = models.BooleanField(default=False)  # a serious security concern: it notifies the moment it is seen
-    warning = models.BooleanField(default=False)  # dashboard-only trouble: shown, never sent out
     title = models.CharField(max_length=300, default="")
     summary = models.CharField(max_length=300, default="")  # for the dashboard only; never sent outside
     signature = models.CharField(max_length=64, default="")  # a hash of what is materially true now
