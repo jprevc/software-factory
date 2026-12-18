@@ -12,3 +12,5 @@ Until now the dashboard only called GitHub. Now it also calls Claude, about 48 s
 
 - If the token or the timer fails, the block keeps its stale and reset handling and says the reading is old.
 - The jq parser for the rate-limit event exists once, in `usage-reading`.
+
+Capacity update: the same command now refreshes Codex too, every 10 minutes, and stores sanitized per-window samples and failed attempts (`CapacityAttempt`, `CapacitySample`). Eligibility, freshness and the persistent-gap warning come from `core/capacity.py`; stale, failed or missing Claude windows stop the scheduler from starting a Task.

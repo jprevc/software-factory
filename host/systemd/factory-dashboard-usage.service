@@ -1,5 +1,5 @@
 [Unit]
-Description=Factory dashboard: take one Usage reading with a tool-less Haiku call
+Description=Factory dashboard: refresh Claude and Codex capacity (Claude by a tool-less Haiku call)
 After=network-online.target
 
 [Service]
@@ -8,6 +8,7 @@ EnvironmentFile=-%h/.config/factory-relay/host.env
 # Never ANTHROPIC_API_KEY (ADR 0007): the subscription token only.
 LoadCredential=claude-token:%h/.config/factory-dashboard/claude-token
 # claude lives in ~/.local/bin, which systemd leaves off PATH.
+# Codex reads its own subscription login from ~/.codex; its reading starts no model turn.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && CLAUDE_CODE_OAUTH_TOKEN=$(cat "$CREDENTIALS_DIRECTORY/claude-token") exec %h/.local/bin/uv run --no-sync python manage.py usage'
 TimeoutStartSec=4min

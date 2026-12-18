@@ -11,7 +11,7 @@ from datetime import datetime
 from django.db.models import Exists
 from django.utils import timezone
 
-from . import worker
+from . import capacity_store, worker
 from .models import SchedulerControl, Task
 
 LIVE = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED]
@@ -161,6 +161,11 @@ def tick(scheduler_id: str) -> Task | None:
     """One scheduler pass: settle workers, resume what is safe, then claim and start the next Task. Returns the Task it started, if any."""
     reconcile_workers()
     resume_waiting()
+    blockers = capacity_store.dispatch_blockers(timezone.now())
+    if blockers:
+        # Stale, failed or missing capacity evidence never reads as spare capacity: nothing starts until a fresh reading arrives.
+        Task.objects.filter(status=Task.Status.QUEUED).exclude(reason=blockers[0]).update(reason=blockers[0])
+        return None
     task = claim_next(scheduler_id)
     if task is None:
         return None

@@ -18,3 +18,9 @@ def owner_gate_off(request: pytest.FixtureRequest, settings: Settings) -> None:
     # Page tests don't carry the proxy's identity; tests marked owner_gate keep the gate on.
     if request.node.get_closest_marker("owner_gate") is None:
         settings.MIDDLEWARE = [m for m in settings.MIDDLEWARE if not m.endswith("OwnerMiddleware")]
+
+
+@pytest.fixture(autouse=True)
+def no_live_codex(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No test calls a subscription: the Codex reading script is absent unless a test stubs it.
+    monkeypatch.setenv("FACTORY_CODEX_READING", "/nonexistent/codex-reading")
