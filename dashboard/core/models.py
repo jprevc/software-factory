@@ -360,3 +360,65 @@ class AuditEntry(models.Model):
     def __str__(self) -> str:
         """Returns the action, its actor and whether it was granted."""
         return f"{self.action} by {self.actor}: {'granted' if self.granted else 'denied'}"
+
+
+class AgentSession(models.Model):
+    """One interactive Claude or Codex session that registered itself: where it runs and what it is doing, never its transcript."""
+
+    session_id = models.CharField(max_length=100, unique=True)
+    provider = models.CharField(max_length=20)  # "claude" or "codex"
+    repo = models.CharField(max_length=100)
+    directory = models.CharField(max_length=300, default="")
+    model = models.CharField(max_length=60, default="")
+    reasoning = models.CharField(max_length=30, default="")
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL, related_name="sessions")
+    activity = models.CharField(max_length=300, default="")  # the last short note of what it is doing
+    # Only a hash of the session's own credential is kept; it scopes the session to its own claims.
+    token_hash = models.CharField(max_length=64)
+    started_at = models.DateTimeField(auto_now_add=True)
+    last_activity_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the provider and session id."""
+        return f"{self.provider} {self.session_id}"
+
+
+class WorkClaim(models.Model):
+    """A renewable claim on one piece of conflicting work: one holder at a time per repo and subject.
+
+    An expired claim is not free: it waits in `reconciling` until someone checks what the holder left behind.
+    """
+
+    class Status(models.TextChoices):
+        ACTIVE = "active"
+        RECONCILING = "reconciling"
+        RELEASED = "released"
+
+    repo = models.CharField(max_length=100)
+    subject = models.CharField(max_length=200)  # "implementation:#12" or "decision:<name>"
+    kind = models.CharField(max_length=20)  # "implementation" or "decision"
+    holder = models.CharField(max_length=100)  # a session id, or a scheduler id
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    claimed_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    outcome = models.CharField(max_length=300, default="")  # what reconciliation or release found
+    mirrored = models.BooleanField(default=False)  # the claim's marker on GitHub matches this row
+    wayfinder = models.BooleanField(default=False)  # a Wayfinder claim, which is mirrored on GitHub
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["repo", "subject"],
+                condition=models.Q(status__in=["active", "reconciling"]),
+                name="one_open_claim_per_subject",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Returns the subject, its holder and the status."""
+        return f"{self.repo} {self.subject}: {self.holder} ({self.status})"
