@@ -32,6 +32,16 @@
           <div class="m">{% if g.reset_since %}reset since the reading; wait for the next Run{% elif g.resets_when %}resets {{ g.resets_when }} · in {{ g.resets_in }}{% endif %}</div>
         </div>{% endfor %}</div>
     </div>
+    <div class="cap" aria-label="Subscription capacity">{% for p in capacity %}
+      <div class="cap-p">
+        <p class="u-head"><b>{{ p.name }} capacity</b> <span class="m">· refreshes {{ p.availability }}</span>{% if p.gap %}<span class="u-tag" role="status">GAP: {{ p.misses }} missed in a row</span>{% endif %}</p>
+        <table class="cap-t"><thead><tr><th>Window</th><th>Left</th><th>State</th><th>Source · method</th><th>Age</th><th>Resets in</th></tr></thead><tbody>{% for w in p.windows %}
+          <tr class="cap-{{ w.freshness }}"><td>{{ w.label }}</td><td>{% if w.usable %}{{ w.left_pct }} %{% else %}–{% endif %}</td><td>{{ w.freshness }}{% if w.error %} · {{ w.error }}{% endif %}</td><td>{{ w.source }} · {{ w.method }}</td><td>{{ w.age }}</td><td>{{ w.resets_in|default:"–" }}</td></tr>{% if w.history %}
+          <tr class="cap-history"><td colspan="6" class="m">{{ w.history }}</td></tr>{% endif %}{% endfor %}</tbody></table>
+        {% if p.last_failure %}<p class="m">Latest collection failure: {{ p.last_failure }}</p>{% endif %}
+        <ul class="cap-e">{% for repo, mode, ok, why in p.eligibility %}<li class="{% if ok %}cap-ok{% else %}cap-no{% endif %}">{{ repo }} · {{ mode }}: {% if ok %}eligible{% else %}not eligible, {{ why }}{% endif %}</li>{% endfor %}</ul>
+      </div>{% endfor %}
+    </div>
     <ul>{% for l in lines %}<li class="line line-{{ l.level }}"><span class="dot"></span><span class="name">{{ l.name }} <span class="m">{{ l.note }}</span></span><span class="state">{{ l.state }}</span></li>{% endfor %}</ul>
     <p class="left-today">Left today: {% for o in left %}<a class="ref" href="{{ o.url }}" title="{{ o.title }}">{{ o|ref }}</a>{% if not forloop.last %}, {% endif %}{% empty %}nothing{% endfor %}</p>
     {% if stale %}<p class="stale" role="status">⚠ Collection is behind: {{ stale }}</p>{% endif %}

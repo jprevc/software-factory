@@ -1,9 +1,9 @@
 [Unit]
-Description=Factory dashboard: take a Usage reading every 30 minutes
+Description=Factory dashboard: take a Usage reading every 10 minutes
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=30min
+OnUnitActiveSec=10min
 AccuracySec=30s
 
 [Install]

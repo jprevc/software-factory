@@ -25,7 +25,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import inbox, model_setting, numbers, policy
+from . import capacity_store, inbox, model_setting, numbers, policy
 from . import report as rep
 from .charts import (
     Lane,
@@ -115,7 +115,7 @@ def _context(key: str) -> dict[str, Any]:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT)
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT, capacity=capacity_store.panels(now))
     return context
 
 

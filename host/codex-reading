@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Codex capacity reading: asks the logged-in `codex app-server` for its subscription rate limits.
+
+Prints {"windows": {five_hour: {utilization, resets_at}, seven_day: {...}}, "taken_at": <ISO time>} on one line,
+the same shape as .github/actions/usage-gate/usage-reading, so the dashboard parses both alike. utilization is a
+fraction of the window used, 0 to 1. A window the provider did not report is left out, never guessed. Prints nothing
+on any failure. This reads account limits and starts no model turn, so it spends no capacity.
+Uses the ChatGPT subscription login only: never an API key.
+"""
+
+import json
+import subprocess
+from datetime import UTC, datetime
+
+TIMEOUT_S = 60
+WINDOW_MINUTES: dict[object, str] = {300: "five_hour", 10080: "seven_day"}
+
+
+def read_limits() -> dict:
+    """Returns the app-server's account/rateLimits/read result."""
+    requests = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "factory-capacity", "version": "1"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "account/rateLimits/read"},
+    ]
+    proc = subprocess.run(
+        ["codex", "app-server"], input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True, text=True, timeout=TIMEOUT_S
+    )
+    for line in proc.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("id") == 2 and isinstance(message.get("result"), dict):
+            return message["result"]
+    return {}
+
+
+def windows_from(result: dict) -> dict:
+    """Maps the app-server's primary and secondary windows to the five-hour and weekly ones by their length."""
+    snapshot = result.get("rateLimits") or {}
+    out = {}
+    for entry in (snapshot.get("primary"), snapshot.get("secondary")):
+        if not isinstance(entry, dict):
+            continue
+        name = WINDOW_MINUTES.get(entry.get("windowDurationMins"))
+        used = entry.get("usedPercent")
+        if name is None or isinstance(used, bool) or not isinstance(used, int | float):
+            continue
+        resets = entry.get("resetsAt")
+        out[name] = {
+            "utilization": used / 100,
+            "resets_at": datetime.fromtimestamp(resets, UTC).isoformat() if isinstance(resets, int | float) else None,
+        }
+    return out
+
+
+def main() -> None:
+    """Prints the reading, or nothing when Codex gave no window."""
+    try:
+        windows = windows_from(read_limits())
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if windows:
+        print(json.dumps({"windows": windows, "taken_at": datetime.now(UTC).isoformat()}))
+
+
+if __name__ == "__main__":
+    main()

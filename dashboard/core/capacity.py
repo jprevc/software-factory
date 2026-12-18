@@ -58,6 +58,7 @@ class CapacityReading:
     observed_at: datetime
     method: Method
     error: str | None = None
+    resets_at: datetime | None = None  # when the provider says the window empties; None when it did not say
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class WindowStatus:
     age: timedelta | None
     method: Method | None
     error: str | None
+    resets_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -113,8 +115,10 @@ def window_status_from_readings(
             age,
             newest.method,
             newest.error or "no value",
+            newest.resets_at,
         )
-    if age > stale_after:
+    if age > stale_after or (newest.resets_at is not None and newest.resets_at <= now):
+        # A reading taken before its window reset no longer describes the window.
         return WindowStatus(
             window,
             Freshness.STALE,
@@ -124,6 +128,7 @@ def window_status_from_readings(
             age,
             newest.method,
             None,
+            newest.resets_at,
         )
     return WindowStatus(
         window,
@@ -134,6 +139,7 @@ def window_status_from_readings(
         age,
         newest.method,
         None,
+        newest.resets_at,
     )
 
 

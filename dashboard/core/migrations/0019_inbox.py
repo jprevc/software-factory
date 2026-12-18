@@ -7,6 +7,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('core', '0017_sessions_claims'),
+        ('core', '0017_capacity'),
     ]
 
     operations = [
