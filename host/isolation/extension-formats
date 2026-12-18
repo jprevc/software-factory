@@ -1,0 +1,4 @@
+# Manifest file names a repository may use to extend the common image. Anything else is rejected.
+# A manifest is read at build time only; the build has network, the run does not.
+package-lock.json
+apt.list
