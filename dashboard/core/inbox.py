@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from . import scheduler
 from .collect import bump_stamp
-from .models import AuditEntry, InboxEntry, Task, WorkItem
+from .models import AuditEntry, InboxEntry, Incident, Task, WorkItem
 from .pipeline import Row
 
 KEEP_CLEARED = timedelta(hours=24)
@@ -91,9 +91,20 @@ def _task_seen(task: Task) -> Seen | None:
     return None
 
 
+def _incident_seen(incident: Incident) -> Seen | None:
+    """A private Incident needs the Owner once it is more than an observation: a security finding at once, others while unresolved."""
+    if incident.resolved_at is not None or incident.route in ("observation", "dismissal"):
+        return None
+    key = f"incident:{incident.pk}"
+    if incident.kind == "security":
+        return Seen(key, "security", repo=incident.repo, urgent=incident.serious, title="Private security finding", summary="Security finding.", material=f"{incident.serious}{incident.route}")
+    return Seen(key, "incident", repo=incident.repo, title="Private incident", summary="Incident is still open.", material="open")
+
+
 def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
+    seen += [s for i in Incident.objects.filter(resolved_at=None) if (s := _incident_seen(i))]
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
     return seen
 

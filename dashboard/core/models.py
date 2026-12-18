@@ -675,3 +675,31 @@ class ExperimentAssignment(models.Model):
     def mixed(self) -> bool:
         """True when what ran is not the group's profile, so the result is not a direct single-profile one."""
         return bool(self.actual_profile) and self.actual_profile != self.profile
+
+
+class Incident(models.Model):
+    """Repeated observations of one trouble, grouped and kept privately; only a validated scrubbed brief ever leaves for implementation."""
+
+    key = models.CharField(max_length=150, unique=True)  # repo and signal, so a repeat finds the same row
+    repo = models.CharField(max_length=100)
+    signal = models.CharField(max_length=60)
+    kind = models.CharField(max_length=10)  # anomaly, failure or security
+    serious = models.BooleanField(default=False)  # a serious security concern: it alerts the moment it is seen
+    observations = models.PositiveIntegerField(default=0)
+    first_seen_at = models.DateTimeField()
+    last_seen_at = models.DateTimeField()
+    route = models.CharField(max_length=15, default="observation")  # observation, investigation, instrumentation, dismissal, implementation or owner
+    reason = models.CharField(max_length=300, default="")
+    diagnosis = models.TextField(default="", blank=True)  # private: the analyst's findings, never sent to the implementation workspace
+    reproduced = models.BooleanField(default=False)
+    brief = models.JSONField(default=dict)  # the validated scrubbed brief, once there is one
+    brief_hash = models.CharField(max_length=64, default="")
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL, related_name="incidents")  # the implementation Task it was handed to
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the key and route."""
+        return f"{self.key}: {self.route}"
