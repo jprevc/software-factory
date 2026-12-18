@@ -378,6 +378,27 @@ class Task(models.Model):
         return f"{self.repo}#{self.number} {self.request_id}"
 
 
+class Investigation(models.Model):
+    """What one Sweep looked at, kept privately: the evidence it saw, the revision, and what came of it (nothing useful included)."""
+
+    repo = models.CharField(max_length=100)
+    area = models.CharField(max_length=200)
+    revision = models.CharField(max_length=64, default="")
+    evidence = models.JSONField(default=list)  # sanitized at collection: only the Owner's and trusted words
+    evidence_hash = models.CharField(max_length=64)
+    outcome = models.CharField(max_length=10)  # proposed, asked, dismissed or nothing
+    reason = models.CharField(max_length=300, default="")
+    created_at = models.DateTimeField()
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL, related_name="investigations")
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["repo", "area"])]
+
+    def __str__(self) -> str:
+        return f"{self.repo} {self.area}: {self.outcome}"
+
+
 class CapacityReservation(models.Model):
     """What a started Task holds in each window of its provider until it ends, so the next decision cannot spend the same capacity twice."""
 
