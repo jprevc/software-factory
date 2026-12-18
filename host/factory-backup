@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""factory-backup: encrypted off-host backups of the dashboard's database and the host's configuration.
+
+  factory-backup run                 Back up now: SQLite's online backup of the database plus the config
+                                     directories, a manifest of row counts and sha256s, tar.gz, encrypted to
+                                     GPG_RECIPIENT's public key, copied off-host with rclone.
+  factory-backup verify [--max-age-hours 36]
+                                     Fetch the newest off-host backup, restore it into a temporary directory
+                                     and check it. Fails when there is no backup, the newest is too old, it
+                                     cannot be decrypted, or it is corrupt or incomplete.
+  factory-backup restore FILE DEST   Decrypt and unpack one backup (a local file; fetch it with rclone
+                                     first) into the empty directory DEST. Needs only the private key, a
+                                     gpg and this script: not the lost host. The restored scheduler is
+                                     paused and DEST gets a RESTORED-UNRECONCILED marker: resume only after
+                                     reconciling (the Owner's private recovery notes).
+
+Settings, from the environment or ~/.config/factory-backup/env (KEY=VALUE lines, mode 600):
+  FACTORY_BACKUP_RECIPIENT   gpg key id or fingerprint to encrypt to (the public key only is on this host)
+  FACTORY_BACKUP_REMOTE      an rclone destination, e.g. `offsite:factory` (never printed or logged)
+  FACTORY_BACKUP_DB          the database (default ~/.local/state/factory-dashboard/db.sqlite3)
+  FACTORY_BACKUP_CONFIG_DIRS colon-separated config directories (default factory-relay, factory-dashboard,
+                             factory-ping and factory-backup under ~/.config)
+  FACTORY_BACKUP_RCLONE      the rclone command (default `rclone`)
+  FACTORY_BACKUP_GPG         the gpg command (default `gpg`)
+
+Output carries file names, counts and error kinds only: never the remote, a key or a record. Any failure
+exits non-zero, so factory-backup.service's OnFailure= files the incident and sends the alert.
+
+Standard library only.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+HOME = Path.home()
+SETTINGS_FILE = HOME / ".config/factory-backup/env"
+DEFAULT_DB = HOME / ".local/state/factory-dashboard/db.sqlite3"
+DEFAULT_DIRS = "factory-relay:factory-dashboard:factory-ping:factory-backup"
+PREFIX = "factory-"
+SUFFIX = ".tar.gz.gpg"
+MARKER = "RESTORED-UNRECONCILED"
+DB_NAME = "db.sqlite3"
+PAUSE_REASON = "restored from backup: reconcile before resuming"
+# Tables a usable dashboard database always has; a backup without them is incomplete.
+REQUIRED_TABLES = ("core_task", "core_schedulercontrol")
+
+
+class BackupError(Exception):
+    """A backup that failed or cannot be trusted; the message names the kind, never data."""
+
+
+def settings(environ: Mapping[str, str] | None = None, path: Path | None = None) -> dict[str, str]:
+    """The environment over the settings file."""
+    out: dict[str, str] = {}
+    file = path or SETTINGS_FILE
+    if file.is_file():
+        for line in file.read_text().splitlines():
+            key, sep, value = line.partition("=")
+            if sep and not line.lstrip().startswith("#"):
+                out[key.strip()] = value.strip().strip("'\"")
+    out.update({k: v for k, v in (os.environ if environ is None else environ).items() if k.startswith("FACTORY_BACKUP_")})
+    return out
+
+
+def sha256(path: Path) -> str:
+    """The file's sha256."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def table_counts(db: Path) -> dict[str, int]:
+    """Rows per table, counted from a copy that SQLite itself says is intact."""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise BackupError("database failed its integrity check")
+        names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        return {n: con.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in sorted(names)}
+    except sqlite3.DatabaseError as e:
+        raise BackupError(f"database unreadable: {type(e).__name__}") from e
+    finally:
+        con.close()
+
+
+def files_under(root: Path) -> list[Path]:
+    """Every regular file under `root`, relative, sorted."""
+    return sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
+
+
+def build_stage(cfg: Mapping[str, str], stage: Path, now: dt.datetime) -> None:
+    """Fills `stage` with the database copy, the config directories and the manifest."""
+    db = Path(cfg.get("FACTORY_BACKUP_DB") or DEFAULT_DB)
+    if not db.is_file():
+        raise BackupError("database missing")
+    copy = stage / DB_NAME
+    src, dst = sqlite3.connect(db), sqlite3.connect(copy)
+    try:
+        with dst:
+            src.backup(dst)
+    finally:
+        src.close()
+        dst.close()
+    for name in (cfg.get("FACTORY_BACKUP_CONFIG_DIRS") or DEFAULT_DIRS).split(":"):
+        source = Path(name) if name.startswith("/") else HOME / ".config" / name
+        if not source.is_dir():
+            continue
+        for rel in files_under(source):
+            target = stage / "config" / source.name / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((source / rel).read_bytes())
+            target.chmod(0o600)
+    manifest = {
+        "version": 1,
+        "created": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tables": table_counts(copy),
+        "files": {str(p): sha256(stage / p) for p in files_under(stage)},
+    }
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+
+
+def gpg_base(cfg: Mapping[str, str]) -> list[str]:
+    """The gpg command, non-interactive."""
+    return [*shlex.split(cfg.get("FACTORY_BACKUP_GPG") or "gpg"), "--batch", "--yes", "--quiet"]
+
+
+def run(cmd: Sequence[str], what: str) -> subprocess.CompletedProcess[bytes]:
+    """Runs `cmd`; its output is never echoed, since it can hold a remote name or a path."""
+    try:
+        done = subprocess.run(cmd, capture_output=True, check=False, timeout=3600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise BackupError(f"{what} could not run: {type(e).__name__}") from e
+    if done.returncode:
+        raise BackupError(f"{what} failed (exit {done.returncode})")
+    return done
+
+
+def rclone(cfg: Mapping[str, str]) -> list[str]:
+    """The rclone command."""
+    return shlex.split(cfg.get("FACTORY_BACKUP_RCLONE") or "rclone")
+
+
+def remote(cfg: Mapping[str, str]) -> str:
+    """The configured off-host destination."""
+    value = cfg.get("FACTORY_BACKUP_REMOTE", "")
+    if not value:
+        raise BackupError("FACTORY_BACKUP_REMOTE is not set")
+    return value.rstrip("/")
+
+
+def make_backup(cfg: Mapping[str, str], now: dt.datetime | None = None) -> str:
+    """Builds, encrypts and ships one backup; returns its file name."""
+    recipient = cfg.get("FACTORY_BACKUP_RECIPIENT", "")
+    if not recipient:
+        raise BackupError("FACTORY_BACKUP_RECIPIENT is not set")
+    dest = remote(cfg)
+    now = now or dt.datetime.now(dt.UTC)
+    name = f"{PREFIX}{now.strftime('%Y%m%dT%H%M%SZ')}{SUFFIX}"
+    with tempfile.TemporaryDirectory(prefix="factory-backup-") as tmp:
+        work = Path(tmp)
+        stage = work / "stage"
+        stage.mkdir(mode=0o700)
+        build_stage(cfg, stage, now)
+        archive = work / "backup.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for rel in [*files_under(stage)]:
+                tar.add(stage / rel, arcname=str(rel))
+        out = work / name
+        run([*gpg_base(cfg), "--trust-model", "always", "--recipient", recipient, "--output", str(out), "--encrypt", str(archive)], "encryption")
+        archive.unlink()
+        run([*rclone(cfg), "copyto", str(out), f"{dest}/{name}"], "upload")
+    return name
+
+
+def list_remote(cfg: Mapping[str, str]) -> list[str]:
+    """Backup file names off-host, oldest first."""
+    done = run([*rclone(cfg), "lsf", remote(cfg)], "listing")
+    names = [n.strip() for n in done.stdout.decode().splitlines()]
+    return sorted(n for n in names if n.startswith(PREFIX) and n.endswith(SUFFIX))
+
+
+def name_time(name: str) -> dt.datetime:
+    """When a backup was taken, from its file name."""
+    try:
+        return dt.datetime.strptime(name[len(PREFIX):-len(SUFFIX)], "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.UTC)
+    except ValueError as e:
+        raise BackupError("backup name is not a timestamp") from e
+
+
+def restore(cfg: Mapping[str, str], file: Path, dest: Path) -> dict[str, object]:
+    """Decrypts and unpacks `file` into the empty `dest`, checks it against its manifest and pauses dispatch.
+
+    Needs only gpg with the private key; it reads nothing of the original host."""
+    dest.mkdir(parents=True, exist_ok=True)
+    if any(dest.iterdir()):
+        raise BackupError("restore destination is not empty")
+    dest.chmod(0o700)
+    with tempfile.TemporaryDirectory(prefix="factory-restore-") as tmp:
+        archive = Path(tmp) / "backup.tar.gz"
+        run([*gpg_base(cfg), "--output", str(archive), "--decrypt", str(file)], "decryption")
+        try:
+            with tarfile.open(archive, "r:gz") as tar:
+                tar.extractall(dest, filter="data")
+        except (tarfile.TarError, OSError, EOFError) as e:
+            raise BackupError(f"archive unreadable: {type(e).__name__}") from e
+    summary = check_restored(dest)
+    pause_restored(dest / DB_NAME)
+    (dest / MARKER).write_text("Dispatch is paused. Reconcile processes, workspaces, GitHub and consequential actions, then resume.\n")
+    return summary
+
+
+def check_restored(root: Path) -> dict[str, object]:
+    """Compares an unpacked backup with its manifest; raises on anything corrupt or incomplete."""
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        raise BackupError("incomplete: no manifest")
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        files: dict[str, str] = manifest["files"]
+        tables: dict[str, int] = manifest["tables"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise BackupError("incomplete: manifest unreadable") from e
+    missing = [f for f in files if not (root / f).is_file()]
+    if missing or DB_NAME not in files:
+        raise BackupError(f"incomplete: {len(missing) or 1} file(s) missing")
+    bad = [f for f, digest in files.items() if sha256(root / f) != digest]
+    if bad:
+        raise BackupError(f"corrupt: {len(bad)} file(s) differ from the manifest")
+    counts = table_counts(root / DB_NAME)
+    if counts != tables:
+        raise BackupError("corrupt: table row counts differ from the manifest")
+    absent = [t for t in REQUIRED_TABLES if t not in counts]
+    if absent:
+        raise BackupError(f"incomplete: {len(absent)} required table(s) missing")
+    return {"created": manifest.get("created"), "files": len(files), "tables": len(counts), "rows": sum(counts.values())}
+
+
+def pause_restored(db: Path) -> None:
+    """Pauses the restored scheduler, so nothing dispatches until the Owner has reconciled."""
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute("DELETE FROM core_schedulercontrol WHERE id = 1")
+            con.execute(
+                "INSERT INTO core_schedulercontrol (id, paused, reason, paused_at) VALUES (1, 1, ?, ?)",
+                (PAUSE_REASON, dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M:%S")),
+            )
+    finally:
+        con.close()
+    con = sqlite3.connect(db)
+    try:
+        if con.execute("SELECT paused FROM core_schedulercontrol WHERE id = 1").fetchone() != (1,):
+            raise BackupError("restored scheduler is not paused")
+    finally:
+        con.close()
+
+
+def verify(cfg: Mapping[str, str], max_age_hours: float, now: dt.datetime | None = None) -> str:
+    """Restores the newest off-host backup into a throwaway directory and checks it."""
+    now = now or dt.datetime.now(dt.UTC)
+    names = list_remote(cfg)
+    if not names:
+        raise BackupError("no backup off-host")
+    newest = names[-1]
+    age = (now - name_time(newest)).total_seconds() / 3600
+    if age > max_age_hours:
+        raise BackupError(f"newest backup is {age:.0f} h old (limit {max_age_hours:g} h)")
+    with tempfile.TemporaryDirectory(prefix="factory-verify-") as tmp:
+        fetched = Path(tmp) / newest
+        run([*rclone(cfg), "copyto", f"{remote(cfg)}/{newest}", str(fetched)], "download")
+        summary = restore(cfg, fetched, Path(tmp) / "restored")
+    return f"{newest}: restored and verified, {summary['files']} files, {summary['tables']} tables, {summary['rows']} rows"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """The command line."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else None)
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("run", help="back up now")
+    check = sub.add_parser("verify", help="restore the newest off-host backup into a throwaway directory")
+    check.add_argument("--max-age-hours", type=float, default=36)
+    rest = sub.add_parser("restore", help="restore one backup file into an empty directory")
+    rest.add_argument("file", type=Path)
+    rest.add_argument("dest", type=Path)
+    args = parser.parse_args(argv)
+    cfg = settings()
+    try:
+        if args.action == "run":
+            print(f"backed up {make_backup(cfg)}")
+        elif args.action == "verify":
+            print(verify(cfg, args.max_age_hours))
+        else:
+            s = restore(cfg, args.file, args.dest)
+            print(f"restored {s['files']} files, {s['tables']} tables, {s['rows']} rows; dispatch is paused until you reconcile")
+    except BackupError as e:
+        print(f"factory-backup: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

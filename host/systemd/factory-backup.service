@@ -1,0 +1,9 @@
+[Unit]
+OnFailure=factory-failed@%n.service
+Description=Factory backup: the dashboard database and configuration, encrypted and copied off-host
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-backup run
+TimeoutStartSec=30min
