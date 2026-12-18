@@ -180,6 +180,10 @@ _Avoid_: A/B test, trial
 One request the Owner made on an issue (the issue itself, or a later `factory:` comment), queued in the dashboard with the reason it waits: eligible, blocked by open dependencies, or parked. The scheduler claims one at a time and runs it in a disposable worker, unless the Owner has paused it. An agent reads only the Owner's words in it.
 _Avoid_: job (that is a workflow's), ticket
 
+**Delegated work**:
+Supporting research or review an interactive session queues as a child Task of the Task it works on, always Automatic and within the parent's permissions and run budget. A running parent yields its execution slot while it waits on the child, so one slot is enough. The result is kept on the child and delivered once, to the requesting session or the session that continues it, whether the child finished, failed or was cancelled.
+_Avoid_: sub-agent, background job
+
 **Needs you**:
 The list at the top of Now that gathers everything waiting on the Owner: the Cards that wait on them plus questions, green or failing PRs, failures, incidents, security concerns, proposals, experiment decisions and Tasks held for them. One group per issue or PR, urgent first; an item found two ways shows once, and the count is the number of groups. An item clears when what raised it stops being true. Routine progress, review requests, a recovery that finished and trouble with collection stay off it.
 _Avoid_: inbox (there is no second list), notifications (that is the one outside channel, which carries only failures that need intervention, incidents left open and serious security concerns)

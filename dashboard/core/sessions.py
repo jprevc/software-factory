@@ -33,22 +33,31 @@ def _hash(token: str) -> str:
 
 
 def register(session_id: str, *, provider: str, repo: str, directory: str = "", model: str = "", reasoning: str = "",
-             task_id: int | None = None, activity: str = "") -> tuple[AgentSession, str]:
+             task_id: int | None = None, activity: str = "", continues: str = "") -> tuple[AgentSession, str]:
     """Registers (or re-registers) a session and returns it with a new credential, shown once.
 
     Re-registering rotates the credential, so a resumed session locks out the old one.
     """
     if provider not in PROVIDERS:
         raise ValueError(f"unknown provider {provider!r}")
+    task = Task.objects.filter(pk=task_id).first() if task_id else None
+    if continues and not is_handoff(continues, session_id, repo=repo, task=task):
+        raise Denied("a session may only continue a closed session on the same repository and Task")
     token = secrets.token_urlsafe(24)
     now = timezone.now()
-    task = Task.objects.filter(pk=task_id).first() if task_id else None
     session, _ = AgentSession.objects.update_or_create(
         session_id=session_id,
         defaults={"provider": provider, "repo": repo, "directory": directory, "model": model, "reasoning": reasoning,
-                  "task": task, "activity": activity[:300], "token_hash": _hash(token), "last_activity_at": now, "ended_at": None},
+                  "task": task, "activity": activity[:300], **({"continues": continues} if continues else {}), "token_hash": _hash(token), "last_activity_at": now, "ended_at": None},
     )
     return session, token
+
+
+def is_handoff(predecessor_id: str, successor_id: str, *, repo: str, task: Task | None) -> bool:
+    """Whether a session on `repo` and `task` may continue the predecessor: it is another, closed session of the same repository and Task."""
+    if task is None or predecessor_id == successor_id:
+        return False
+    return AgentSession.objects.filter(session_id=predecessor_id, repo=repo, task=task, ended_at__isnull=False).exists()
 
 
 def authenticate(session_id: str, token: str) -> AgentSession:
