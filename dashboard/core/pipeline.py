@@ -14,7 +14,7 @@ from .models import Event, Run, WorkItem
 STAGES = ("pitched", "triage", "queued", "implementing", "PR open", "CI", "review", "steward", "merged", "deployed")
 ORIGINS = (WorkItem.Kind.ISSUE, WorkItem.Kind.INCIDENT, WorkItem.Kind.SECURITY, WorkItem.Kind.RETRO, WorkItem.Kind.REPORT, WorkItem.Kind.PITCH)
 # The kind labels a Pitch carries; the Pitch badge shows the one it has.
-PITCH_KINDS = ("bug", "documentation", "enhancement", "standards", "refactor", "naming", "dead-code", "slop")
+PITCH_KINDS = ("bug", "documentation", "enhancement", "monitoring", "standards", "refactor", "naming", "dead-code", "slop")
 # The Kanban's four Columns, each folding in the pipeline stages it names.
 COLUMNS = (
     ("Not started", ("pitched", "triage", "queued")),
