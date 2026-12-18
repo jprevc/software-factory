@@ -1,17 +1,17 @@
 from datetime import UTC, datetime, timedelta
 
 from core.capacity import (
+    CapacityReading,
+    CapacityUse,
     Freshness,
     Method,
     Mode,
     Provider,
-    Reading,
-    Refresh,
-    Use,
-    availability,
-    eligibility,
-    spend,
-    window_status,
+    RefreshAttempt,
+    account_spend,
+    provider_eligibility,
+    refresh_availability,
+    window_status_from_readings,
 )
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -24,8 +24,8 @@ def reading(
     remaining: float | None = 0.5,
     error: str | None = None,
     provider: Provider = Provider.CLAUDE,
-) -> Reading:
-    return Reading(
+) -> CapacityReading:
+    return CapacityReading(
         provider,
         window,
         remaining,
@@ -36,41 +36,41 @@ def reading(
     )
 
 
-def both(**kw: object) -> list[Reading]:
+def both(**kw: object) -> list[CapacityReading]:
     return [reading("five_hour", **kw), reading("seven_day", **kw)]  # type: ignore[arg-type]
 
 
 def test_public_codex_stays_interactive() -> None:
     r = [reading(w, provider=Provider.CODEX) for w in ("five_hour", "seven_day")]
-    assert not eligibility(
+    assert not provider_eligibility(
         Provider.CODEX, public=True, mode=Mode.UNATTENDED, readings=r, now=NOW
     ).eligible
-    assert eligibility(
+    assert provider_eligibility(
         Provider.CODEX, public=True, mode=Mode.INTERACTIVE, readings=r, now=NOW
     ).eligible
-    assert eligibility(
+    assert provider_eligibility(
         Provider.CODEX, public=False, mode=Mode.UNATTENDED, readings=r, now=NOW
     ).eligible
 
 
 def test_claude_serves_public_unattended_on_fresh_readings() -> None:
-    e = eligibility(
+    e = provider_eligibility(
         Provider.CLAUDE, public=True, mode=Mode.UNATTENDED, readings=both(), now=NOW
     )
     assert e.eligible and e.reasons == []
 
 
 def test_missing_stale_and_failed_never_become_capacity() -> None:
-    stale = window_status(
+    stale = window_status_from_readings(
         Provider.CLAUDE, "five_hour", [reading("five_hour", age=16, remaining=0.9)], NOW
     )
-    failed = window_status(
+    failed = window_status_from_readings(
         Provider.CLAUDE,
         "five_hour",
         [reading("five_hour", remaining=None, error="timeout")],
         NOW,
     )
-    missing = window_status(Provider.CLAUDE, "five_hour", [], NOW)
+    missing = window_status_from_readings(Provider.CLAUDE, "five_hour", [], NOW)
     for s, kind in (
         (stale, Freshness.STALE),
         (failed, Freshness.FAILED),
@@ -85,14 +85,14 @@ def test_missing_stale_and_failed_never_become_capacity() -> None:
 
 
 def test_the_threshold_itself_is_still_fresh() -> None:
-    assert window_status(
+    assert window_status_from_readings(
         Provider.CLAUDE, "five_hour", [reading("five_hour", age=15)], NOW
     ).usable
 
 
 def test_one_stale_window_makes_the_provider_ineligible() -> None:
     r = [reading("five_hour"), reading("seven_day", age=60)]
-    e = eligibility(
+    e = provider_eligibility(
         Provider.CLAUDE, public=False, mode=Mode.UNATTENDED, readings=r, now=NOW
     )
     assert not e.eligible and e.reasons == ["seven_day reading is stale"]
@@ -100,39 +100,39 @@ def test_one_stale_window_makes_the_provider_ineligible() -> None:
 
 def test_newest_reading_wins_so_a_refresh_recovers() -> None:
     r = [reading("five_hour", age=60), reading("five_hour", age=2)]
-    assert window_status(Provider.CLAUDE, "five_hour", r, NOW).usable
+    assert window_status_from_readings(Provider.CLAUDE, "five_hour", r, NOW).usable
 
 
-def refreshes(*oks: bool) -> list[Refresh]:
+def refreshes(*oks: bool) -> list[RefreshAttempt]:
     return [
-        Refresh(Provider.CLAUDE, NOW + timedelta(minutes=i), ok)
+        RefreshAttempt(Provider.CLAUDE, NOW + timedelta(minutes=i), ok)
         for i, ok in enumerate(oks)
     ]
 
 
 def test_a_persistent_gap_warns_and_recovery_clears_it() -> None:
-    (a,) = availability(refreshes(True, False, False, False))
+    (a,) = refresh_availability(refreshes(True, False, False, False))
     assert a.gap and a.consecutive_failures == 3 and a.rate == 0.25
-    (a,) = availability(refreshes(True, False, False))
+    (a,) = refresh_availability(refreshes(True, False, False))
     assert not a.gap
-    (a,) = availability(refreshes(False, False, False, False, True))
+    (a,) = refresh_availability(refreshes(False, False, False, False, True))
     assert not a.gap and a.consecutive_failures == 0 and a.successes == 1
 
 
 def test_availability_is_per_provider() -> None:
-    rows = refreshes(True) + [Refresh(Provider.CODEX, NOW, False)]
-    assert {a.provider: a.rate for a in availability(rows)} == {
+    rows = refreshes(True) + [RefreshAttempt(Provider.CODEX, NOW, False)]
+    assert {a.provider: a.rate for a in refresh_availability(rows)} == {
         Provider.CLAUDE: 1.0,
         Provider.CODEX: 0.0,
     }
 
 
 def test_probe_usage_is_separate_from_task_usage_and_counted_once() -> None:
-    (s,) = spend(
+    (s,) = account_spend(
         [
-            Use(Provider.CLAUDE, 5, "292"),
-            Use(Provider.CLAUDE, 1, None),
-            Use(Provider.CLAUDE, 1, None),
+            CapacityUse(Provider.CLAUDE, 5, "292"),
+            CapacityUse(Provider.CLAUDE, 1, None),
+            CapacityUse(Provider.CLAUDE, 1, None),
         ]
     )
     assert (s.tasks, s.probes, s.total) == (5, 2, 7)

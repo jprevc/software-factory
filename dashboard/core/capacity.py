@@ -46,7 +46,7 @@ class Freshness(StrEnum):
 
 
 @dataclass(frozen=True)
-class Reading:
+class CapacityReading:
     """One window's capacity reading: what was left, where it came from and when."""
 
     provider: Provider
@@ -75,7 +75,7 @@ class WindowStatus:
 
 
 @dataclass(frozen=True)
-class Eligibility:
+class ProviderEligibility:
     """Whether a provider can serve a repository in a mode, with the reasons when it cannot."""
 
     eligible: bool
@@ -83,71 +83,94 @@ class Eligibility:
     windows: list[WindowStatus]
 
 
-def window_status(
+def window_status_from_readings(
     provider: Provider,
     window: str,
-    readings: Iterable[Reading],
+    readings: Iterable[CapacityReading],
     now: datetime,
     *,
     stale_after: timedelta = STALE_AFTER,
 ) -> WindowStatus:
     """Returns the newest reading of the window, judged fresh, stale, failed or missing."""
-    mine = [r for r in readings if r.provider == provider and r.window == window]
-    if not mine:
+    provider_window_readings = [
+        reading
+        for reading in readings
+        if reading.provider == provider and reading.window == window
+    ]
+    if not provider_window_readings:
         return WindowStatus(
             window, Freshness.MISSING, False, None, "", None, None, None
         )
-    r = max(mine, key=lambda r: r.observed_at)
-    age = max(timedelta(0), now - r.observed_at)
-    if r.error is not None or r.remaining is None:
+    newest = max(provider_window_readings, key=lambda reading: reading.observed_at)
+    age = max(timedelta(0), now - newest.observed_at)
+    if newest.error is not None or newest.remaining is None:
         return WindowStatus(
             window,
             Freshness.FAILED,
             False,
             None,
-            r.source,
+            newest.source,
             age,
-            r.method,
-            r.error or "no value",
+            newest.method,
+            newest.error or "no value",
         )
     if age > stale_after:
         return WindowStatus(
-            window, Freshness.STALE, False, None, r.source, age, r.method, None
+            window,
+            Freshness.STALE,
+            False,
+            None,
+            newest.source,
+            age,
+            newest.method,
+            None,
         )
     return WindowStatus(
-        window, Freshness.FRESH, True, r.remaining, r.source, age, r.method, None
+        window,
+        Freshness.FRESH,
+        True,
+        newest.remaining,
+        newest.source,
+        age,
+        newest.method,
+        None,
     )
 
 
-def eligibility(
+def provider_eligibility(
     provider: Provider,
     *,
     public: bool,
     mode: Mode,
-    readings: Iterable[Reading],
+    readings: Iterable[CapacityReading],
     now: datetime,
     stale_after: timedelta = STALE_AFTER,
-) -> Eligibility:
+) -> ProviderEligibility:
     """Returns whether the provider can serve the repository in the mode.
 
     Public Codex work stays interactive. Every applicable window needs a fresh reading.
     Paid API usage is never a substitute, so there is no fallback to weigh.
     """
-    taken = list(readings)
+    reading_list = list(readings)
     statuses = [
-        window_status(provider, w, taken, now, stale_after=stale_after) for w in WINDOWS
+        window_status_from_readings(
+            provider, window, reading_list, now, stale_after=stale_after
+        )
+        for window in WINDOWS
     ]
     reasons = []
     if provider is Provider.CODEX and public and mode is Mode.UNATTENDED:
         reasons.append("public Codex work stays interactive")
     reasons += [
-        f"{s.window} reading is {s.freshness}" for s in statuses if not s.usable
+        f"{status.window} reading is {status.freshness}"
+        for status in statuses
+        if not status.usable
     ]
-    return Eligibility(not reasons, reasons, statuses)
+    return ProviderEligibility(not reasons, reasons, statuses)
 
 
 @dataclass(frozen=True)
-class Refresh:
+class RefreshAttempt:
     """One attempt to take a reading, made by the refresh timer whether or not a task waits."""
 
     provider: Provider
@@ -156,7 +179,7 @@ class Refresh:
 
 
 @dataclass(frozen=True)
-class Availability:
+class RefreshAvailability:
     """How often a provider's refreshes succeed, and whether it has a persistent gap."""
 
     provider: Provider
@@ -167,30 +190,37 @@ class Availability:
     gap: bool  # warn: the newest GAP_AFTER or more attempts all failed
 
 
-def availability(
-    refreshes: Iterable[Refresh], *, gap_after: int = GAP_AFTER
-) -> list[Availability]:
+def refresh_availability(
+    refreshes: Iterable[RefreshAttempt], *, gap_after: int = GAP_AFTER
+) -> list[RefreshAvailability]:
     """Returns each provider's fresh-reading availability. A success ends a gap, so recovery clears the warning."""
-    by: dict[Provider, list[Refresh]] = defaultdict(list)
-    for r in refreshes:
-        by[r.provider].append(r)
-    out = []
-    for provider, rows in by.items():
-        rows.sort(key=lambda r: r.at)
-        run = 0
-        for r in reversed(rows):
-            if r.ok:
+    refreshes_by_provider: dict[Provider, list[RefreshAttempt]] = defaultdict(list)
+    for attempt in refreshes:
+        refreshes_by_provider[attempt.provider].append(attempt)
+    availabilities = []
+    for provider, provider_refreshes in refreshes_by_provider.items():
+        provider_refreshes.sort(key=lambda attempt: attempt.at)
+        failure_streak = 0
+        for attempt in reversed(provider_refreshes):
+            if attempt.ok:
                 break
-            run += 1
-        ok = sum(r.ok for r in rows)
-        out.append(
-            Availability(provider, len(rows), ok, ok / len(rows), run, run >= gap_after)
+            failure_streak += 1
+        successes = sum(attempt.ok for attempt in provider_refreshes)
+        availabilities.append(
+            RefreshAvailability(
+                provider,
+                len(provider_refreshes),
+                successes,
+                successes / len(provider_refreshes),
+                failure_streak,
+                failure_streak >= gap_after,
+            )
         )
-    return out
+    return availabilities
 
 
 @dataclass(frozen=True)
-class Use:
+class CapacityUse:
     """Capacity spent: by a task, or by the factory's own reading probe."""
 
     provider: Provider
@@ -199,7 +229,7 @@ class Use:
 
 
 @dataclass(frozen=True)
-class Spend:
+class AccountSpend:
     """A provider's account usage, with the probe's share kept apart from the tasks'."""
 
     provider: Provider
@@ -212,10 +242,12 @@ class Spend:
         return self.tasks + self.probes
 
 
-def spend(uses: Sequence[Use]) -> list[Spend]:
+def account_spend(uses: Sequence[CapacityUse]) -> list[AccountSpend]:
     """Returns per-provider account usage, split so a probe is never attributed to a task."""
     tasks: dict[Provider, float] = defaultdict(float)
     probes: dict[Provider, float] = defaultdict(float)
-    for u in uses:
-        (probes if u.task is None else tasks)[u.provider] += u.amount
-    return [Spend(p, tasks[p], probes[p]) for p in sorted(set(tasks) | set(probes))]
+    for use in uses:
+        (probes if use.task is None else tasks)[use.provider] += use.amount
+    return [
+        AccountSpend(p, tasks[p], probes[p]) for p in sorted(set(tasks) | set(probes))
+    ]
