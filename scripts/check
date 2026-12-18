@@ -91,6 +91,9 @@ scripts/test-autodeploy
 echo "== factory-isolation-trial: allow-list, proxy, extensions, bounds and results fixtures (no container runtime)"
 host/factory-isolation-trial selftest
 
+echo "== factory-run: token scope, push guard, record, checkpoint and retention fixtures"
+host/factory-run selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do
