@@ -94,6 +94,9 @@ host/factory-isolation-trial selftest
 echo "== factory-run: token scope, push guard, record, checkpoint and retention fixtures"
 host/factory-run selftest
 
+echo "== factory-publish: approval binding, single use, audit and denial fixtures"
+host/factory-publish selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do

@@ -140,3 +140,15 @@ Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table in
 - **Checkpoint.** `write_checkpoint` saves objectives, constraints, decisions, completed and remaining work, files, commits, checks and problems as numbered owner-only JSON, independent of vendor sessions. `retain_workspace` keeps the workspace until the retention date after a terminal state; `sweep` deletes only those.
 
 Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.
+
+## factory-publish: workflow changes, published only after exact Owner approval (Stage 2)
+
+Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push). An agent prepares and validates the workflow change locally on `agent/<n>`; `host/factory-publish` is the separate trusted step that publishes it.
+
+- **Review.** `factory-publish show WORKDIR REPO agent/<n>` prints the whole diff against the default branch's merge base and its SHA-256 digest.
+- **Approval.** `factory-publish approve …` (the Owner, with the key in `~/.config/factory-relay/publish-key`, never in the agent's container) signs an approval bound to the repository, the target branch, the base and head commits and the diff digest, with a one-hour expiry. Any change of content or commit invalidates it.
+- **Publication.** `factory-publish publish WORKDIR REPO agent/<n> APPROVAL.json` verifies the signature, target list, expiry and single use, then pushes exactly the approved head, unforced, to `https://github.com/<repo>.git` (never the checkout's own `origin`, and with its hooks off), with `FACTORY_PUBLISH_TOKEN` (a credential only this step holds). Only `agent/<n>` is a target: the PR still needs independent review, CI and the Owner's merge. No approval, a bad one or a replay leaves the remote unchanged.
+- **Audit.** Each attempt (denied, spent, published or failed) appends one owner-only line to `~/.local/state/factory-relay/publish-audit.jsonl`: identifiers and digests, never the diff or a token.
+
+`scripts/check` runs `factory-publish selftest` against a local bare repo. The first live publication to a disposable repository is an Owner step.
+

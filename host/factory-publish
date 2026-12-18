@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""factory-publish: the trusted step that publishes a workflow change an agent prepared but may not push.
+
+Agents prepare and validate workflow changes locally on `agent/<n>`; their token cannot write
+`.github/workflows/` (factory-run refuses the push). The Owner reviews the diff, then approves it here, and this
+trusted action pushes exactly that change with a separate credential the agent never holds (Stage 2,
+docs/orchestration-plan.md). The pushed branch still goes through independent review, CI and the Owner's merge.
+
+  factory-publish show WORKDIR REPO TARGET            print the change to review and its digest
+  factory-publish approve WORKDIR REPO TARGET         Owner: sign an approval for exactly that change
+  factory-publish publish WORKDIR REPO TARGET APPROVAL  verify the approval, push once, audit the result
+  factory-publish selftest                            fixture checks against a local bare repo; scripts/check runs this
+
+Config, from the environment (all on the host, outside the agent's container):
+  FACTORY_PUBLISH_KEY    file with the approval signing secret (owner-only; default ~/.config/factory-relay/publish-key)
+  FACTORY_PUBLISH_TOKEN  the trusted credential for the push (never passed to the agent)
+  FACTORY_PUBLISH_AUDIT  audit log, one JSON line per attempt (default ~/.local/state/factory-relay/publish-audit.jsonl)
+  FACTORY_RUN_TARGETS    repos that may be targeted, as for factory-run
+"""
+import base64
+import datetime as dt
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+WORKFLOWS = ".github/workflows/"
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+BRANCH_RE = re.compile(r"^agent/[0-9]+$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+APPROVAL_TTL = 3600
+BOUND = ("repository", "target", "base", "head", "digest")
+
+
+class Denied(Exception):
+    """The publication was refused; the message says which rule."""
+
+
+def iso(t: dt.datetime) -> str:
+    """Returns t as UTC text, second precision."""
+    return t.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def git(workdir: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
+    """Returns the stdout of git in workdir; raises Denied when it fails."""
+    p = subprocess.run(["git", "-C", str(workdir), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args], capture_output=True, text=True, env={**os.environ, **(env or {})})
+    if p.returncode:
+        raise Denied(f"git {args[0]} failed: {p.stderr.strip()[:200]}")
+    return p.stdout
+
+
+def describe(workdir: Path, repo: str, target: str, default_branch: str = "main") -> dict[str, Any]:
+    """The change as reviewed: repository, target, base and head commits, and the digest of the whole diff between them."""
+    if not REPO_RE.match(repo):
+        raise Denied("repository is malformed")
+    if not BRANCH_RE.match(target):
+        raise Denied(f"workflow changes are published only to agent/<n>, not {target!r}: the merge stays the Owner's")
+    base = git(workdir, "merge-base", f"origin/{default_branch}", "HEAD").strip()
+    head = git(workdir, "rev-parse", "HEAD").strip()
+    patch = git(workdir, "diff", "--binary", "--full-index", base, head)
+    files = git(workdir, "diff", "--name-only", base, head).split()
+    workflows = [f for f in files if f.startswith(WORKFLOWS)]
+    if not workflows:
+        raise Denied("the change touches no workflow; it goes the ordinary way")
+    return {"repository": repo.lower(), "target": target, "base": base, "head": head,
+            "digest": hashlib.sha256(patch.encode()).hexdigest(), "workflows": workflows, "patch": patch}
+
+
+def sign(key: bytes, approval: Mapping[str, Any]) -> str:
+    """HMAC over the approval's fields in a fixed order."""
+    body = json.dumps({k: approval[k] for k in (*BOUND, "approver", "nonce", "expires_at")}, sort_keys=True)
+    return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
+
+
+def approve(change: Mapping[str, Any], key: bytes, approver: str, now: dt.datetime, ttl: int = APPROVAL_TTL) -> dict[str, Any]:
+    """The Owner's approval of exactly this change. It names no workflow content beyond the digest."""
+    a: dict[str, Any] = {k: change[k] for k in BOUND}
+    a |= {"approver": approver, "nonce": secrets.token_hex(16), "expires_at": iso(now + dt.timedelta(seconds=ttl))}
+    a["signature"] = sign(key, a)
+    return a
+
+
+def used_nonces(audit: Path) -> set[str]:
+    """Approvals already spent, from the audit log."""
+    if not audit.exists():
+        return set()
+    out = set()
+    for line in audit.read_text().splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("nonce") and rec.get("outcome") in ("spent",):
+            out.add(rec["nonce"])
+    return out
+
+
+def verify(change: Mapping[str, Any], approval: Mapping[str, Any], key: bytes, targets: set[str], spent: set[str], now: dt.datetime) -> None:
+    """Raises Denied unless the approval is signed, unspent, unexpired and bound to this repo, target and exact change."""
+    if change["repository"] not in targets:
+        raise Denied("repository is not an authorized target")
+    try:
+        ok = hmac.compare_digest(str(approval.get("signature")), sign(key, approval))
+    except KeyError:
+        ok = False
+    if not ok:
+        raise Denied("approval is missing or not signed by the Owner")
+    for k in BOUND:
+        if approval[k] != change[k]:
+            raise Denied(f"approval does not cover this change: {k} differs")
+    if approval["expires_at"] <= iso(now):
+        raise Denied("approval has expired")
+    if approval["nonce"] in spent:
+        raise Denied("approval was already used")
+
+
+def audit_line(audit: Path, now: dt.datetime, change: Mapping[str, Any], approval: Mapping[str, Any] | None, outcome: str, detail: str = "") -> None:
+    """Appends one owner-only JSON line. It holds identifiers and digests, never the diff or the token."""
+    audit.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    rec = {"at": iso(now), "outcome": outcome, "detail": detail[:200], "nonce": (approval or {}).get("nonce"),
+           "approver": (approval or {}).get("approver"), **{k: change.get(k) for k in BOUND}}
+    fd = os.open(audit, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
+def publish(workdir: Path, remote: str, repo: str, target: str, approval: Mapping[str, Any] | None, key: bytes,
+            targets: set[str], audit: Path, now: dt.datetime, token: str | None = None) -> str:
+    """Push the reviewed head to the target once. Any denial is audited and leaves the remote untouched.
+
+    `remote` is a URL the trusted caller built from the repo, never the workdir's own `origin`: that config is the agent's."""
+    change: dict[str, Any] = {"repository": repo.lower(), "target": target}
+    audit.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # One lock around the check and the spend: two runs of the same approval cannot both pass.
+    with open(audit.with_name(audit.name + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            change = describe(workdir, repo, target)
+            if approval is None:
+                raise Denied("no approval")
+            verify(change, approval, key, targets, used_nonces(audit), now)
+        except Denied as e:
+            audit_line(audit, now, change, approval, "denied", str(e))
+            raise
+        # Spend the approval before the push: a crash can never leave it replayable.
+        audit_line(audit, now, change, approval, "spent")
+    extra = {"GIT_TERMINAL_PROMPT": "0"}
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        extra |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraHeader", "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
+    try:
+        git(workdir, "push", remote, f"{change['head']}:refs/heads/{target}", env=extra)
+    except Denied as e:
+        audit_line(audit, now, change, approval, "push-failed", str(e))
+        raise
+    audit_line(audit, now, change, approval, "published")
+    return str(change["head"])
+
+
+# ---- selftest ----
+
+def selftest() -> int:
+    """Runs every fixture, prints PASS or FAIL per line, and returns 1 if any failed."""
+    fails: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            fails.append(name)
+
+    def denied(fn: Any) -> bool:
+        try:
+            fn()
+        except Denied:
+            return True
+        return False
+
+    now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+    key = b"owner-secret"
+    targets = {"acme/sandbox"}
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        os.environ.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                           "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"})
+        remote, work, audit = root / "remote.git", root / "work", root / "state" / "audit.jsonl"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True)
+        git(work, "checkout", "-q", "-b", "main")
+        (work / "a.txt").write_text("1")
+        git(work, "add", "."), git(work, "commit", "-qm", "first"), git(work, "push", "-q", "origin", "main")
+        git(work, "fetch", "-q")
+        git(work, "checkout", "-q", "-b", "agent/7")
+        (work / ".github" / "workflows").mkdir(parents=True)
+        wf = work / ".github" / "workflows" / "x.yml"
+        wf.write_text("on: push\n")
+        git(work, "add", "."), git(work, "commit", "-qm", "wf")
+
+        def remote_refs() -> str:
+            return git(remote, "for-each-ref")
+
+        before = remote_refs()
+        change = describe(work, "acme/sandbox", "agent/7")
+        good = approve(change, key, "owner", now)
+        attempt = lambda ap, k=key, tg="agent/7", rp="acme/sandbox", ts=targets: publish(work, str(remote), rp, tg, ap, k, ts, audit, now)  # noqa: E731
+
+        check("no approval: denied, remote unchanged", denied(lambda: attempt(None)) and remote_refs() == before)
+        check("a forged signature is denied", denied(lambda: attempt({**good, "signature": "0" * 64})) and remote_refs() == before)
+        check("an approval signed with another key is denied", denied(lambda: attempt(approve(change, b"other", "owner", now))) and remote_refs() == before)
+        check("an approval for another repository is denied", denied(lambda: attempt(approve({**change, "repository": "acme/other"}, key, "o", now))) and remote_refs() == before)
+        check("an approval for another target is denied", denied(lambda: attempt(approve({**change, "target": "agent/8"}, key, "o", now))) and remote_refs() == before)
+        check("a repository outside the targets is denied", denied(lambda: attempt(good, ts={"acme/other"})) and remote_refs() == before)
+        check("the default branch is not a target", denied(lambda: attempt(good, tg="main")) and remote_refs() == before)
+        check("an expired approval is denied", denied(lambda: publish(work, str(remote), "acme/sandbox", "agent/7", good, key, targets, audit, now + dt.timedelta(hours=2))) and remote_refs() == before)
+
+        # Changed content invalidates the approval, even a one-character edit.
+        wf.write_text("on: pull_request\n")
+        git(work, "commit", "-qam", "edit after review")
+        check("changed content invalidates the approval", denied(lambda: attempt(good)) and remote_refs() == before)
+        git(work, "reset", "-q", "--hard", change["head"])
+        wf.write_text("on: push\n")
+        git(work, "commit", "-q", "--allow-empty", "-m", "same text, new commit")
+        check("a different commit invalidates the approval", denied(lambda: attempt(good)) and remote_refs() == before)
+        git(work, "reset", "-q", "--hard", change["head"])
+
+        git(work, "checkout", "-q", "-b", "agent/9", "origin/main")
+        (work / "b.txt").write_text("2")
+        git(work, "add", "."), git(work, "commit", "-qm", "plain")
+        check("a change with no workflow is not this path", denied(lambda: describe(work, "acme/sandbox", "agent/9")))
+        git(work, "checkout", "-q", "agent/7")
+        sha = attempt(good)
+        check("the approved change is published once", sha == change["head"] and git(remote, "rev-parse", "agent/7").strip() == sha)
+        check("the default branch is untouched", git(remote, "rev-parse", "main").strip() != sha)
+        check("a replayed approval is denied", denied(lambda: attempt(good)))
+        lines = [json.loads(x) for x in audit.read_text().splitlines()]
+        check("every attempt is audited, with the outcome", [x["outcome"] for x in lines if x["outcome"] != "denied"] == ["spent", "published"] and lines[-1]["outcome"] == "denied")
+        check("the audit log holds no diff and is owner-only", "on: push" not in audit.read_text() and (audit.stat().st_mode & 0o777) == 0o600)
+
+    print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    """Runs the command in argv and returns the exit status."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    home = Path.home()
+    key_path = Path(os.environ.get("FACTORY_PUBLISH_KEY", home / ".config/factory-relay/publish-key"))
+    audit = Path(os.environ.get("FACTORY_PUBLISH_AUDIT", home / ".local/state/factory-relay/publish-audit.jsonl"))
+    try:
+        if len(argv) == 4 and argv[0] in ("show", "approve"):
+            change = describe(Path(argv[1]), argv[2], argv[3])
+            if argv[0] == "show":
+                print(change["patch"], end="")
+                print(f"\n# repository {change['repository']} target {change['target']} base {change['base']} head {change['head']} digest {change['digest']}")
+                return 0
+            print(json.dumps(approve(change, key_path.read_bytes().strip(), os.environ.get("USER", "owner"), dt.datetime.now(dt.UTC)), indent=1))
+            return 0
+        if len(argv) == 5 and argv[0] == "publish":
+            tpath = Path(os.environ.get("FACTORY_RUN_TARGETS", home / ".config/factory-relay/run-targets"))
+            targets = {ln.split("#", 1)[0].strip().lower() for ln in tpath.read_text().splitlines() if ln.split("#", 1)[0].strip()}
+            approval = json.loads(Path(argv[4]).read_text())
+            sha = publish(Path(argv[1]), f"https://github.com/{argv[2]}.git", argv[2], argv[3], approval, key_path.read_bytes().strip(), targets, audit,
+                          dt.datetime.now(dt.UTC), os.environ.get("FACTORY_PUBLISH_TOKEN"))
+            print(f"published {sha} to {argv[3]}")
+            return 0
+    except (Denied, OSError, ValueError) as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
