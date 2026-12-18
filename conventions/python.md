@@ -90,15 +90,15 @@ Executable scripts without a `.py` suffix (`bin/`, `scripts/`, `host/`) count to
 
 **Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897081567
 
-## Function names say what the function does
+## Names say what they are, tests included
 
 **Kind:** standard
-**Rule:** A function, private ones included, has a clear descriptive name, not a short one.
-**How:** in `CODING_STANDARDS.md`:
+**Rule:** Every name, not only function names, is in full words, in tests as in code: no one-letter names, abbreviations or shape-only names.
+**How:** in `CODING_STANDARDS.md` (replacing any "Clear function names" entry):
 
-    **Clear function names:** a function is named for what it does or returns, in full words, private functions (`_name`) too: `format_time_of_day`, not `clock`; `build_run_entry`, not `_run`. A short or cryptic name (`when`, `_kind_of`) that the reader must look up is a finding. Where the name cannot carry the whole intent, a docstring says the rest.
+    - **Clear names:** every name a reader meets is in full words: functions (private `_name` too), classes, methods, parameters, variables, fixtures, and everything in tests, whose helpers and locals follow the same rule as the code under test. A short or cryptic name (`when`, `_kind_of`, `clock`, `_run`) that the reader must look up is a finding. One-letter names (`r`, `e`, `a`, `s`, `w`), abbreviations (`kw`, `oks`, `rows` for attempts) and names that say a shape instead of a meaning (`both`, `refreshes`) are findings; name what the value is: `readings`, `eligibility`, `refresh_attempts`, `reading_options`. Only a loop index over a trivial range (`i`) or a conventional `for key, value in ...` pair stays short. Name functions for what they do or return: `format_time_of_day`, not `clock`; `build_run_entry`, not `_run`. Where the name cannot carry the whole intent, a docstring says the rest. Review every name in the diff, test files included, before finishing.
 
-**Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897088396, refined on https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961162314
+**Source:** https://github.com/jprevc/software-factory/pull/55#discussion_r4897088396, refined on https://github.com/jprevc/listing-watch-spiders/pull/48#discussion_r4961162314 and https://github.com/jprevc/software-factory/pull/326#discussion_r4979998444
 
 ## Private module-level functions, not inline ones
 
