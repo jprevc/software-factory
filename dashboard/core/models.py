@@ -380,6 +380,27 @@ class Task(models.Model):
         return f"{self.repo}#{self.number} {self.request_id}"
 
 
+class Investigation(models.Model):
+    """What one Sweep looked at, kept privately: the evidence it saw, the revision, and what came of it (nothing useful included)."""
+
+    repo = models.CharField(max_length=100)
+    area = models.CharField(max_length=200)
+    revision = models.CharField(max_length=64, default="")
+    evidence = models.JSONField(default=list)  # sanitized at collection: only the Owner's and trusted words
+    evidence_hash = models.CharField(max_length=64)
+    outcome = models.CharField(max_length=10)  # proposed, asked, dismissed or nothing
+    reason = models.CharField(max_length=300, default="")
+    created_at = models.DateTimeField()
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL, related_name="investigations")
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["repo", "area"])]
+
+    def __str__(self) -> str:
+        return f"{self.repo} {self.area}: {self.outcome}"
+
+
 class CapacityReservation(models.Model):
     """What a started Task holds in each window of its provider until it ends, so the next decision cannot spend the same capacity twice."""
 
@@ -469,6 +490,40 @@ class AuditEntry(models.Model):
     def __str__(self) -> str:
         """Returns the action, its actor and whether it was granted."""
         return f"{self.action} by {self.actor}: {'granted' if self.granted else 'denied'}"
+
+
+class InboxEntry(models.Model):
+    """One thing that needs the Owner, or did until it cleared: kept so a repeat of the same trouble notifies only once."""
+
+    class Kind(models.TextChoices):
+        QUESTION = "question"
+        PR = "pr"
+        FAILURE = "failure"
+        INCIDENT = "incident"
+        SECURITY = "security"
+        PROPOSAL = "proposal"
+        EXPERIMENT = "experiment"
+
+    key = models.CharField(max_length=150, unique=True)  # what the entry is about, so a later look finds the same row
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    repo = models.CharField(max_length=100, default="")
+    number = models.PositiveIntegerField(null=True)  # with `repo`, the issue or PR it groups under
+    task_id = models.PositiveIntegerField(null=True)  # the Task it is about, when it is about one
+    urgent = models.BooleanField(default=False)  # a serious security concern: it notifies the moment it is seen
+    title = models.CharField(max_length=300, default="")
+    summary = models.CharField(max_length=300, default="")  # for the dashboard only; never sent outside
+    signature = models.CharField(max_length=64, default="")  # a hash of what is materially true now
+    notified_signature = models.CharField(max_length=64, default="")  # the signature last sent outside
+    notified_at = models.DateTimeField(null=True)
+    first_seen_at = models.DateTimeField()
+    resolved_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the kind and key."""
+        return f"{self.kind} {self.key}"
 
 
 class AgentSession(models.Model):

@@ -19,13 +19,13 @@ from django.http import (
     HttpResponse,
     JsonResponse,
 )
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, model_setting, numbers, policy
+from . import capacity_store, inbox, model_setting, numbers, policy
 from . import report as rep
 from .charts import (
     Lane,
@@ -50,13 +50,14 @@ from .models import (
     AuditEntry,
     Collection,
     DisplaySettings,
+    InboxEntry,
     Report,
     SchedulerControl,
     SettingsVersion,
     Task,
     WorkItem,
 )
-from .pipeline import COLUMNS, kanban, left_today, needs_you, pipeline
+from .pipeline import COLUMNS, kanban, left_today, pipeline
 from .scheduler import describe
 from .tasks import notified_issue, record_delivery, signature_ok
 from .usage import HOT, span, usage_block
@@ -106,14 +107,16 @@ def _context(key: str) -> dict[str, Any]:
         raise Http404
     now, cfg = timezone.now(), load_config()
     rows = pipeline(cfg, now)  # every tab shows the waiting count
-    waiting = sum(1 for r in rows if r.waiting)
+    inbox.refresh(now=now)
+    needs = inbox.needs_groups(rows, now)
+    waiting = len(needs)
     context: dict[str, Any] = {"tabs": TABS, "tab": tab, "waiting": waiting, "collected_at": None, "repos": 0, "collected_ago": 0}
     latest = Collection.objects.filter(ok=True).order_by("-started_at").first()
     if latest:
         done = latest.started_at + timedelta(seconds=latest.duration_s)
         context.update(collected_at=done, repos=latest.repos, collected_ago=max(0, int((timezone.now() - done).total_seconds())))
     if key == "now":
-        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs_you(rows, now), left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT, capacity=capacity_store.panels(now))
+        context.update(columns=COLUMNS, kanban=kanban(rows, cfg, now), needs=needs, left=left_today(now), lines=line_status(cfg), stale=stale_error(now), usage=usage_block(numbers.latest_usage(), now=now), usage_hot=HOT, capacity=capacity_store.panels(now))
     return context
 
 
@@ -127,7 +130,7 @@ def now_body(request: HttpRequest) -> HttpResponse:
     stamp = current_stamp()
     if request.GET.get("stamp") == str(stamp):
         return HttpResponse(status=204)
-    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp})
+    return render(request, "core/now_body.html", _context("now") | {"worktrees": _worktrees(request), "stamp": stamp, "partial": True})
 
 
 def activity(request: HttpRequest) -> HttpResponse:
@@ -515,3 +518,18 @@ def task_settings(request: HttpRequest, task_id: int) -> HttpResponse:
         "audit": AuditEntry.objects.filter(Q(task_id=task.id) | Q(scope="global") | Q(scope="repo", scope_key=task.repo)).order_by("-id")[:30],
     }
     return render(request, "core/task_settings.html", context, status=422 if error else 200)
+
+
+def needs_action(request: HttpRequest, entry_id: int, action: str) -> HttpResponse:
+    """A recovery action on a Needs you item. GET shows what the action will do; POST, from a page on the canonical host, does it."""
+    entry = get_object_or_404(InboxEntry, id=entry_id)
+    control = next((c for c in inbox.controls(entry) if c.action == action), None)
+    if request.method == "POST":
+        if not _same_origin(request):
+            return HttpResponse("Cross-site request refused", status=403)
+        ok, said = inbox.apply(entry, action)
+        inbox.refresh()
+        return redirect("now") if ok else render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": None, "said": said}, status=409)
+    if control is None:
+        return render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": None, "said": "That action is not available now."}, status=404)
+    return render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": control, "said": ""})
