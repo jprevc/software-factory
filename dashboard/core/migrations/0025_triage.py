@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0023_merge_0021_experiments_0022_investigation'),
+        ('core', '0024_merge_0022_delegation_0023_merge'),
     ]
 
     operations = [
