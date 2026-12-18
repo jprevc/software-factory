@@ -93,6 +93,11 @@ main{padding:0 var(--gutter)}
 .line .state{font:600 14px/1 var(--f-label);text-transform:uppercase;letter-spacing:.07em}
 .usage{border:1px solid var(--rule);border-radius:4px;padding:12px 16px;margin:8px 0 14px;background:var(--panel)}
 .u-head{margin:0 0 10px}
+.cap{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:8px 0 14px}
+.cap-p{border:1px solid var(--rule);border-radius:4px;padding:12px 16px;background:var(--panel)}
+.cap-t{width:100%;border-collapse:collapse;font-size:.9em}.cap-t th,.cap-t td{text-align:left;padding:2px 8px 2px 0}
+.cap-stale td,.cap-failed td,.cap-missing td{color:var(--bad)}.cap-history td{padding-bottom:6px}
+.cap-e{display:block;columns:auto;list-style:none;margin:8px 0 0;padding:0;font-size:.9em}.cap-no{color:var(--muted)}
 .u-tag{font:600 12px var(--f-label);letter-spacing:.07em;text-transform:uppercase;color:var(--bad);border:1px solid var(--bad);border-radius:3px;padding:1px 6px;margin-left:8px}
 .u-gauges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px var(--gutter)}
 .u-row{display:flex;justify-content:space-between;align-items:baseline}.u-lbl{font:600 14px var(--f-label);letter-spacing:.07em;text-transform:uppercase}

@@ -8,6 +8,8 @@ import random
 from datetime import timedelta
 
 from core.models import (
+    CapacityAttempt,
+    CapacitySample,
     Collection,
     Deploy,
     Event,
@@ -111,6 +113,16 @@ UsageReading.objects.create(taken_at=now - timedelta(minutes=12), windows={
     "five_hour": {"utilization": 0.62, "resets_at": (now + timedelta(hours=2, minutes=10)).isoformat()},
     "seven_day": {"utilization": 0.84, "resets_at": (now + timedelta(days=3, hours=4)).isoformat()},
 })
+for provider, left, ok_for in (("claude", (0.38, 0.16), 3), ("codex", (0.71, 0.9), 0)):
+    for i in range(5, -1, -1):
+        at = now - timedelta(minutes=10 * i + 2)
+        ok = i >= ok_for
+        attempt = CapacityAttempt.objects.create(provider=provider, at=at, ok=ok, source="demo", probe=provider == "claude", error="" if ok else "no usable reading")
+        for window, remaining in zip(("five_hour", "seven_day"), left, strict=False):
+            CapacitySample.objects.create(
+                attempt=attempt, provider=provider, window=window, observed_at=at, remaining=remaining if ok else None,
+                resets_at=now + timedelta(hours=2 if window == "five_hour" else 70), source="demo", error="" if ok else "no usable reading",
+            )
 Deploy.objects.create(at=now - timedelta(hours=3), app="demo/shop", sha="a" * 40, result="deployed", subject="Demo deploy")
 Collection.objects.create(started_at=now - timedelta(seconds=40), duration_s=12, api_calls=40, repos=len(REPOS))
 HostState.objects.create(key="relay", value={"ok": True}, updated_at=now)

@@ -81,6 +81,44 @@ class UsageReading(models.Model):
         return f"usage {self.taken_at:%Y-%m-%d %H:%M}"
 
 
+class CapacityAttempt(models.Model):
+    """One refresh of a provider's capacity, made by the usage timer whether or not a Task waits. Failed ones are kept: they measure availability."""
+
+    provider = models.CharField(max_length=10)
+    at = models.DateTimeField(db_index=True)
+    ok = models.BooleanField()  # every applicable window came back with a value
+    source = models.CharField(max_length=40)
+    # A probe spends subscription capacity of its own (a tool-less call); keeping it apart stops a Task being charged for it.
+    probe = models.BooleanField(default=False)
+    error = models.CharField(max_length=100, default="", blank=True)  # a fixed short reason, never provider output
+
+    class Meta:
+        ordering = ["-at"]
+
+    def __str__(self) -> str:
+        return f"{self.provider} refresh {self.at:%Y-%m-%d %H:%M} {'ok' if self.ok else 'failed'}"
+
+
+class CapacitySample(models.Model):
+    """One window's sanitized reading from an attempt: a fraction left and when it resets, with no raw payload."""
+
+    attempt = models.ForeignKey(CapacityAttempt, on_delete=models.CASCADE, related_name="samples")
+    provider = models.CharField(max_length=10)
+    window = models.CharField(max_length=20)
+    observed_at = models.DateTimeField(db_index=True)
+    remaining = models.FloatField(null=True)  # 0 to 1; null when this window did not come back
+    resets_at = models.DateTimeField(null=True)
+    source = models.CharField(max_length=40)
+    method = models.CharField(max_length=10, default="reported")
+    error = models.CharField(max_length=100, default="", blank=True)
+
+    class Meta:
+        ordering = ["-observed_at"]
+
+    def __str__(self) -> str:
+        return f"{self.provider} {self.window} {self.observed_at:%Y-%m-%d %H:%M}"
+
+
 class Run(models.Model):
     """One workflow Run, with its job, result, cost and turns."""
 
@@ -232,6 +270,10 @@ class DisplaySettings(models.Model):
     activity_refresh = models.PositiveSmallIntegerField(default=60)
     metrics_window = models.CharField(max_length=8, default="30d")
     ledger_weeks = models.PositiveSmallIntegerField(default=8)
+    # Capacity: how old a reading may be, by source, and how many missed refreshes in a row make a gap.
+    claude_fresh_minutes = models.PositiveSmallIntegerField(default=15)
+    codex_fresh_minutes = models.PositiveSmallIntegerField(default=15)
+    capacity_gap_after = models.PositiveSmallIntegerField(default=3)
 
     def __str__(self) -> str:
         return "display settings"
