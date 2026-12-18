@@ -3,12 +3,19 @@
 {% if control.paused %}<p class="banner">Paused{% if control.reason %}: {{ control.reason }}{% endif %}. Nothing new starts or resumes until the Owner resumes the scheduler.</p>{% endif %}
 {% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
 <table>
-  <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th><th scope="col">Evidence</th><th scope="col">Settings</th></tr></thead>
+  <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th><th scope="col">Decision</th><th scope="col">Evidence</th><th scope="col">Settings</th></tr></thead>
   <tbody>{% for row in tasks %}<tr>
     <td><a href="{{ row.url }}">{{ row.task.repo }}#{{ row.task.number }}</a> {{ row.task.title }}</td>
     <td>{{ row.task.request_id }}</td>
     <td>{{ row.task.status }}{% if row.view.state %} · <strong>{{ row.view.state }}</strong>{% endif %}</td>
     <td>{{ row.task.reason }}</td>
+    <td>{% if row.decision %}
+      <strong>{{ row.decision.outcome }}</strong>{% if row.decision.profile %} on {{ row.decision.profile }}{% endif %} ({{ row.decision.mode }})
+      {% if row.decision.primary %}<br>Primary blocker: {{ row.decision.primary }}{% endif %}
+      {% for text in row.decision.secondary %}<br>Also: {{ text }}{% endfor %}
+      {% if row.waiting %}<br>Waiting {{ row.waited }}{% endif %}{% if row.decision.next_check_at and row.waiting %}; next check {{ row.decision.next_check_at|time:"H:i:s" }}{% endif %}
+      <details><summary>Evidence at decision time ({{ row.decision.at|time:"H:i:s" }})</summary><ul>{% for line in row.decision.evidence %}<li>{{ line }}</li>{% endfor %}</ul></details>
+    {% endif %}</td>
     <td>{{ row.view.evidence }}</td>
     <td><a href="{% url 'task-settings' row.task.id %}">Effective settings</a></td>
   </tr>{% endfor %}</tbody>

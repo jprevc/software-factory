@@ -12,6 +12,7 @@ from core.models import (
     CapacitySample,
     Collection,
     Deploy,
+    DispatchDecision,
     Event,
     HostState,
     Report,
@@ -144,3 +145,13 @@ demo_task = Task.objects.create(repo="demo/blog", number=20, request_id="issue",
 policy.change_overrides(policy.Actor(policy.OWNER), "repo", "demo/blog", {"priority": 2, "advice": "ask"})
 policy.change_overrides(policy.Actor(policy.OWNER), "task", str(demo_task.id), {"minimum_tier": "expert"})
 policy.change_overrides(policy.Actor("agent", demo_task.id), "task", str(demo_task.id), {"minimum_tier": "standard"})
+
+# The scheduling decision behind that queued Task: held back by the one slot and a tight CPU, as it stood when it was made.
+DispatchDecision.objects.create(
+    task=demo_task, at=now, outcome="queued", mode="automatic", waited_seconds=2700,
+    primary="every execution slot is taken (1 of 1 execution slot in use)", secondary=["cpu is 12 % free, needs 20 %"],
+    evidence=["claude five_hour: 62 % left - 0 % reserved = 62 %; needs 5 % attempt + 15 % reserve = 20 %: fits",
+              "slots: 1 of 1 execution slot in use", "cpu: 12 % free, needs 20 %: short", "memory: 58 % free, needs 20 %: ok", "disk: 71 % free, needs 15 %: ok"],
+    next_check_at=now + timedelta(minutes=1),
+)
+Task.objects.filter(pk=demo_task.pk).update(created_at=now - timedelta(minutes=45))

@@ -143,6 +143,13 @@ def window_status_from_readings(
     )
 
 
+def access_denial(provider: Provider, *, public: bool, mode: Mode) -> str | None:
+    """Returns why the provider may not serve a repository in the mode whatever its capacity, or None when access is allowed."""
+    if provider is Provider.CODEX and public and mode is Mode.UNATTENDED:
+        return "public Codex work stays interactive"
+    return None
+
+
 def provider_eligibility(
     provider: Provider,
     *,
@@ -164,9 +171,8 @@ def provider_eligibility(
         )
         for window in WINDOWS
     ]
-    reasons = []
-    if provider is Provider.CODEX and public and mode is Mode.UNATTENDED:
-        reasons.append("public Codex work stays interactive")
+    denial = access_denial(provider, public=public, mode=mode)
+    reasons = [denial] if denial else []
     reasons += [
         f"{status.window} reading is {status.freshness}"
         for status in statuses

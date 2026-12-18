@@ -132,10 +132,9 @@ def eligibility(provider: Provider, *, public: bool, mode: Mode, now: datetime) 
     return capacity.provider_eligibility(provider, public=public, mode=mode, readings=readings(provider), now=now, stale_after=fresh_after(provider))
 
 
-def dispatch_blockers(now: datetime) -> list[str]:
-    """Returns why unattended Claude work may not start now: empty when every applicable window has a fresh reading."""
-    result = eligibility(Provider.CLAUDE, public=False, mode=Mode.UNATTENDED, now=now)
-    return [f"capacity: Claude {reason}" for reason in result.reasons]
+def window_statuses(provider: Provider, now: datetime) -> list[WindowStatus]:
+    """Returns how each of the provider's windows stands on the stored readings: fresh and usable, or why not."""
+    return eligibility(provider, public=False, mode=Mode.UNATTENDED, now=now).windows
 
 
 @dataclass(frozen=True)
@@ -213,4 +212,4 @@ def panels(now: datetime, *, repos: list[str] | None = None) -> list[ProviderPan
     return out
 
 
-__all__ = ["Freshness", "dispatch_blockers", "eligibility", "panels", "prune", "refresh"]
+__all__ = ["Freshness", "eligibility", "panels", "prune", "refresh", "window_statuses"]

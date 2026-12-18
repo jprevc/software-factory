@@ -274,6 +274,15 @@ class DisplaySettings(models.Model):
     claude_fresh_minutes = models.PositiveSmallIntegerField(default=15)
     codex_fresh_minutes = models.PositiveSmallIntegerField(default=15)
     capacity_gap_after = models.PositiveSmallIntegerField(default=3)
+    # Dispatch: the share of each window kept for the Owner's interactive work, the estimated cost of one attempt, how long a wait
+    # promotes a Task a lane, and how many execution slots there are and how much CPU, memory and disk must stay free to start one.
+    dispatch_reserve_pct = models.PositiveSmallIntegerField(default=15)
+    attempt_cost_pct = models.PositiveSmallIntegerField(default=5)
+    aging_hours = models.PositiveSmallIntegerField(default=6)
+    execution_slots = models.PositiveSmallIntegerField(default=1)
+    min_cpu_free_pct = models.PositiveSmallIntegerField(default=20)
+    min_memory_free_pct = models.PositiveSmallIntegerField(default=20)
+    min_disk_free_pct = models.PositiveSmallIntegerField(default=15)
 
     def __str__(self) -> str:
         return "display settings"
@@ -321,6 +330,9 @@ class Task(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     # Scheduling: a higher priority starts first, and the oldest first among equals.
     priority = models.SmallIntegerField(default=0)
+    # Which queue lane it waits in: urgent, feedback, work or routine. An Owner override goes ahead of every lane.
+    lane = models.CharField(max_length=10, default="work")
+    owner_override = models.BooleanField(default=False)
 
     class Recovery(models.TextChoices):
         NONE = ""
@@ -345,6 +357,40 @@ class Task(models.Model):
 
     def __str__(self) -> str:
         return f"{self.repo}#{self.number} {self.request_id}"
+
+
+class CapacityReservation(models.Model):
+    """What a started Task holds in each window of its provider until it ends, so the next decision cannot spend the same capacity twice."""
+
+    task = models.OneToOneField(Task, on_delete=models.CASCADE, related_name="reservation")
+    profile = models.CharField(max_length=40)
+    provider = models.CharField(max_length=10)
+    cost = models.FloatField()  # a fraction of each window
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"{self.task} holds {self.cost:.0%} of {self.provider}"
+
+
+class DispatchDecision(models.Model):
+    """The latest scheduling decision for a Task, kept as it stood then: later readings never rewrite the evidence."""
+
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="decisions")
+    at = models.DateTimeField()
+    outcome = models.CharField(max_length=10)  # dispatch, queued or rejected
+    mode = models.CharField(max_length=10, default="")
+    profile = models.CharField(max_length=40, default="", blank=True)  # the profile it started on
+    primary = models.CharField(max_length=300, default="", blank=True)
+    secondary = models.JSONField(default=list)
+    evidence = models.JSONField(default=list)  # one line per check, as read at decision time
+    next_check_at = models.DateTimeField(null=True)
+    waited_seconds = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["-at", "-id"]
+
+    def __str__(self) -> str:
+        return f"{self.task}: {self.outcome}"
 
 
 class SchedulerControl(models.Model):
