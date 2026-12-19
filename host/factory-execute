@@ -300,13 +300,14 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
         # 4. Publish exactly once: the intent is written first, and a restart checks the remote before it pushes.
         if kind in ("pr", "stuck") and ahead:
             try:
-                run.check_push(branch, default, run.git(repo_dir, "diff", "--name-only", f"origin/{default}...HEAD").split())
+                since = result.get("start") or f"origin/{default}"  # only the agent's commits are new to the remote
+                run.check_push(branch, default, run.git(repo_dir, "diff", "--name-only", f"{since}...HEAD").split())
             except run.Denied as e:
                 kind, result["kind"], ahead = "stuck", "stuck", 0
                 result["comment"] = f"The factory did not publish this branch: {e}. The commits stay in the executor's private workspace."
                 save(sdir, rec)
         if kind in ("pr", "stuck") and ahead:
-            push(repo_dir, branch, default, rec, sdir, token)
+            push(repo_dir, branch, default, rec, sdir, token, result.get("start"))
         pr = None
         if kind == "pr":
             pr = find_pr(gh, repo, branch)
@@ -339,6 +340,7 @@ def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, d
     """One implementation attempt in a container that holds no GitHub token. Returns what the agent left behind."""
     box = ports.box
     owner = repo.split("/")[0]
+    start = run.git(repo_dir, "rev-parse", "HEAD").strip()
     ctx = fresh_dir(sdir / "context", box)
     (ctx / "pr").mkdir()
     raw = gh("issue", "view", str(issue), "-R", repo, "--json", "title,body,author,createdAt,labels,comments")
@@ -375,7 +377,7 @@ def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, d
 
     def read(p: Path) -> str:
         return p.read_text(errors="replace").strip() if p.is_file() else ""
-    result = {"kind": kind, "title": read(ctx / "pr" / "title.txt"), "body": read(ctx / "pr" / "body.md"),
+    result = {"kind": kind, "start": start, "title": read(ctx / "pr" / "title.txt"), "body": read(ctx / "pr" / "body.md"),
               "comment": read(ctx / "comment.md")}
     if kind == "pr" and not (result["title"] and result["body"]):
         result["kind"], result["comment"] = "stuck", "The agent reported a PR but left no PR title or body."
@@ -384,7 +386,8 @@ def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, d
     return result
 
 
-def push(repo_dir: Path, branch: str, default: str, rec: dict[str, Any], sdir: Path, token: Callable[[], str]) -> None:
+def push(repo_dir: Path, branch: str, default: str, rec: dict[str, Any], sdir: Path, token: Callable[[], str],
+         since: str | None = None) -> None:
     """Pushes agent/<n> once: a restart asks the remote first, reuses a push that landed and stops on anything unclear."""
     sha = run.git(repo_dir, "rev-parse", "HEAD").strip()
     if not any(e["id"] == "push" for e in rec["effects"]):
@@ -399,7 +402,7 @@ def push(repo_dir: Path, branch: str, default: str, rec: dict[str, Any], sdir: P
         save(sdir, rec)
         raise Stop(recover.describe(rec) if d["action"] == "owner" else d["reason"])
     if "push" in plan["redo"]:
-        run.publish(repo_dir, remote, branch, default, token())
+        run.publish(repo_dir, remote, branch, default, token(), since=since)
     recover.confirm_effect(rec, "push")
     save(sdir, rec)
 
@@ -688,7 +691,7 @@ def selftest() -> int:
 
     class World:
         """A local bare repo plus a recording GitHub stub."""
-        def __init__(self, tmp: Path, hosted: bool = False, codex_fails: bool = False) -> None:
+        def __init__(self, tmp: Path, hosted: bool = False, codex_fails: bool = False, prior_workflow: bool = False) -> None:
             self.hosted, self.codex_fails, self.check_passes, self.codex_blocked = hosted, codex_fails, True, False
             self.bare = tmp / "remote.git"
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
@@ -699,6 +702,12 @@ def selftest() -> int:
             g(seed, "commit", "-q", "--allow-empty", "-m", "base")
             g(seed, "branch", "-M", "main")
             g(seed, "push", "-q", "origin", "main")
+            if prior_workflow:  # agent/7 is already on the remote with a workflow commit, as factory-publish leaves it
+                (seed / ".github" / "workflows").mkdir(parents=True)
+                (seed / ".github" / "workflows" / "ci.yml").write_text("on: push")
+                g(seed, "add", ".")
+                g(seed, "commit", "-q", "-m", "publish a workflow")
+                g(seed, "push", "-q", "origin", "HEAD:refs/heads/agent/7")
             os.environ["FACTORY_EXECUTE_REMOTE"] = str(self.bare)
             self.prs: list[tuple[str, str]] = []
             self.comments: list[tuple[str, str]] = []
@@ -880,6 +889,19 @@ def selftest() -> int:
         out = go(w, tmp / "sj")
         check("a branch that changes workflows is never published: stuck, and the issue says why",
               "stuck" in out and w.pushed() == ["refs/heads/main"] and not w.prs and "workflows" in w.comments[0][1])
+
+        # The run continues an agent/<n> that already carries a workflow commit on the remote.
+        w = World(tmp / "m", prior_workflow=True)
+        prior = g(w.bare, "rev-parse", "agent/7").strip()
+        out = go(w, tmp / "sm")
+        check("continuing a branch with a workflow commit already on the remote, the agent's new commit is published",
+              len(w.prs) == 1 and "review" in out and g(w.bare, "rev-parse", "agent/7^").strip() == prior)
+        w = World(tmp / "n", prior_workflow=True)
+        prior = g(w.bare, "rev-parse", "agent/7").strip()
+        w.agent = lambda ws, ctx: commit_work(ws, ctx, {".github/workflows/new.yml": "on: push"}, "FACTORY_RESULT: pr")
+        go(w, tmp / "sn")
+        check("continuing that branch, a new workflow change by the agent is still never published",
+              not w.prs and g(w.bare, "rev-parse", "agent/7").strip() == prior and "workflows" in w.comments[0][1])
 
         # Review cannot run.
         w = World(tmp / "k", codex_fails=True)

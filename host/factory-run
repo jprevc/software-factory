@@ -146,9 +146,14 @@ def auth_env(token: str | None) -> dict[str, str]:
     return extra
 
 
-def publish(workdir: Path, remote: str, branch: str, default_branch: str, token: str | None = None) -> str:
-    """Push HEAD as `branch`, after the checks; returns the pushed commit. The token goes in a header, not the URL."""
-    base = f"origin/{default_branch}"
+def publish(workdir: Path, remote: str, branch: str, default_branch: str, token: str | None = None,
+            since: str | None = None) -> str:
+    """Push HEAD as `branch`, after the checks; returns the pushed commit. The token goes in a header, not the URL.
+
+    `since` is the commit the run started from, when it continued a branch already on the remote: only the commits
+    after it are new to GitHub, so only they must leave workflows alone. Without it, everything since the default branch.
+    """
+    base = since or f"origin/{default_branch}"
     changed = git(workdir, "diff", "--name-only", f"{base}...HEAD").split()
     check_push(branch, default_branch, changed)
     git(workdir, "push", remote, f"HEAD:refs/heads/{branch}", env=auth_env(token))
@@ -380,6 +385,16 @@ def selftest() -> int:
         git(work, "add", "."), git(work, "commit", "-qm", "wf")
         check("a branch touching workflows is not pushed", denied(lambda: publish(work, str(remote), "agent/7", "main"))
               and git(remote, "rev-parse", "agent/7").strip() == sha)
+        git(work, "push", "-q", str(remote), "HEAD:refs/heads/agent/7")  # the workflow commit lands by another route
+        start = git(work, "rev-parse", "HEAD").strip()
+        (work / "c.txt").write_text("3")
+        git(work, "add", "."), git(work, "commit", "-qm", "more")
+        check("continuing a branch, a workflow commit already on the remote doesn't block new commits",
+              publish(work, str(remote), "agent/7", "main", since=start) == git(remote, "rev-parse", "agent/7").strip())
+        (work / ".github" / "workflows" / "y.yml").write_text("on: push")
+        git(work, "add", "."), git(work, "commit", "-qm", "wf2")
+        check("continuing a branch, a new workflow commit is still refused",
+              denied(lambda: publish(work, str(remote), "agent/7", "main", since=start)))
 
     print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
     return 1 if fails else 0
