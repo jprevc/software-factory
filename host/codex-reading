@@ -9,7 +9,9 @@ Uses the ChatGPT subscription login only: never an API key.
 """
 
 import json
+import select
 import subprocess
+import time
 from datetime import UTC, datetime
 
 TIMEOUT_S = 60
@@ -17,23 +19,38 @@ WINDOW_MINUTES: dict[object, str] = {300: "five_hour", 10080: "seven_day"}
 
 
 def read_limits() -> dict:
-    """Returns the app-server's account/rateLimits/read result."""
+    """Returns the app-server's account/rateLimits/read result.
+
+    The app-server answers a request only while its input stays open: it exits at end of input and drops what is
+    still pending (codex 0.179). So the input is held open until the answer arrives or the time runs out."""
     requests = [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "factory-capacity", "version": "1"}}},
         {"method": "initialized"},
         {"id": 2, "method": "account/rateLimits/read"},
     ]
-    proc = subprocess.run(
-        ["codex", "app-server"], input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True, text=True, timeout=TIMEOUT_S
-    )
-    for line in proc.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if message.get("id") == 2 and isinstance(message.get("result"), dict):
-            return message["result"]
-    return {}
+    proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    assert proc.stdin and proc.stdout
+    deadline = time.monotonic() + TIMEOUT_S
+    try:
+        proc.stdin.write("".join(json.dumps(r) + "\n" for r in requests))
+        proc.stdin.flush()
+        while (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select([proc.stdout], [], [], left)
+            if not ready:
+                break
+            line = proc.stdout.readline()
+            if not line:
+                break
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and message.get("id") == 2:
+                return message["result"] if isinstance(message.get("result"), dict) else {}
+        return {}
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def windows_from(result: dict) -> dict:
