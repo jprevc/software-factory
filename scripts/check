@@ -112,6 +112,9 @@ host/factory-steward selftest
 echo "== factory-learn: once-per-event feedback, scopes, no silent rules, rejection suppression and private-evidence fixtures"
 host/factory-learn selftest
 
+echo "== factory-improve: evidence links counted once, protected paths, pause and hostile-comment fixtures"
+host/factory-improve selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do

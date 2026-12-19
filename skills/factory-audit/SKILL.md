@@ -21,6 +21,8 @@ The factory repo is **public**. Its commits and PR quote only factory-run facts:
 
 3. **Changes.** Pick at most two explained leads whose fix is small and would move a number in next week's report. Change the skill or workflow, keeping each meaning in one place (read the `writing-for-agents` skill before editing a skill), and commit. Thin data is a fine reason to change nothing: with fewer than five factory runs in the week, or no explained lead, make no change. A missing measurement is a valid change: extending `host/factory-report` so the next report can explain a lead.
 
+   Before committing, run `git diff --name-only origin/main | host/factory-improve guard`. It exits 3 and names any path an agent may not change (active policy, deployment, permissions, evaluation settings, the gate): leave those unchanged and put the change you wanted in `comment.md` for the owner.
+
    Decided already, so report the number and change nothing: `factory-implement` asks for `tdd` softly, by the owner's choice.
 
 4. **PR files**, only when you committed: `$FACTORY_BOARD/pr/software-factory/title.txt` (one line, the effect, not the mechanism) and `body.md`. For each change: the report number it targets, the line that caused it, the expected effect, and how next week's report shows whether it worked.
