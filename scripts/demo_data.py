@@ -17,6 +17,7 @@ from core.models import (
     Experiment,
     ExperimentAssignment,
     HostState,
+    RecoveryAction,
     Report,
     Run,
     Task,
@@ -180,3 +181,11 @@ for index in range(12):
         spans=[{"start": (accepted - timedelta(days=2)).isoformat(), "end": (accepted - timedelta(days=2) + timedelta(hours=2 + index % 3)).isoformat()}],
         consumption=[{"tokens": 40000 + index * 1000}] if index % 4 else [],
     )
+
+for ago, state, reason, flagged, seen, verified in (
+    (6, "restored", "health restored", False, {"failed": 7.0}, {"listings": 12.0}),
+    (3, "ambiguous", "the action's completion is unknown", True, {"failed": 5.0}, {}),
+    (1, "refused", "recovery is switched off; respond manually", False, {}, {}),
+):
+    RecoveryAction.objects.create(project="demo/blog", procedure="restart_scraper", target="scraper.service", state=state, reason=reason, escalated=flagged,
+                                  started_at=now - timedelta(hours=ago), finished_at=now - timedelta(hours=ago), seen=seen, verified=verified)
