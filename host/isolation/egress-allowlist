@@ -1,7 +1,9 @@
 # Hostnames an executor container may reach, through the egress proxy only. Everything else is denied,
 # telemetry included (switched off by env var in the image). One group per "[name]" line.
 # Package registries are allowed only while building an image, never at run time.
-# provider-codex lists the login hosts ADR 0007 needs; confirm them with `factory-isolation-trial capture`.
+# provider-codex lists the login hosts ADR 0007 needs. A capture of `codex login --device-auth` plus one
+# `codex exec` (v0.179.0) also saw ab.chatgpt.com (experiments) and sdmntprsouthcentralus.oaiusercontent.com
+# (regional storage); both are denied on purpose, and login and exec worked through the strict proxy without them.
 
 [provider-claude]
 claude.ai
