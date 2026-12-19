@@ -190,3 +190,11 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 - **What leaves.** `proposal` gives the title and body of an ordinary issue or PR. It quotes only an explicit `factory:` note, never inferred feedback or other discussion. `report_refs` gives the weekly report counts only (ADR 0008).
 
 `FACTORY_OWNER=<login> factory-learn ingest LEDGER < events.json` folds events in; `factory-learn gate LEDGER < candidate.json` checks a candidate. `scripts/check` runs `factory-learn selftest` (fixtures, no network). Starting it on live work is an Owner step that follows the Stage 5 acceptance and rollback conditions.
+
+## factory-improve: audit evidence links and limits on agent changes (Stage 5)
+
+`host/factory-improve links < records.json` groups recurring clarifications, rejections, retries, review findings, manual recoveries and low-yield investigations by topic. Each supporting record (`id`) counts once, however many lists it appears in, and the output holds ids and counts only, for the private Board.
+
+`host/factory-improve guard < paths` exits 3 and names every path an agent's PR may not change: `config/`, `systemd/`, deployment, token and approval scripts, the isolation allow-list, `bin/`, `.github/`, `scripts/check` and the guard itself. Rules, skills, tests and other tooling still change through an ordinary PR that the Owner reviews and merges. `factory-audit` runs it before committing.
+
+`scripts/check` runs `factory-improve selftest` (no network): the links, the guard, a paused `bin/factory-dispatch` making no GitHub call (so open PRs stay as they are), hostile comments and closes adding nothing to the `factory-learn` ledger, and duplicate suppression. The guard is advisory inside the audit run; the Owner's merge is the enforcement, so protect these paths with CODEOWNERS before relying on it. Switching schedules on live work is an Owner step.
