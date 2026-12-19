@@ -19,6 +19,7 @@ from typing import Any
 from .github import Client, GitHubError
 
 KINDS = frozenset({"milestone", "interruption", "handover"})
+HISTORY = 1000  # commits of history a resume can measure the move of HEAD against
 RULE_GLOBS = ("CLAUDE.md", "AGENTS.md", "GLOSSARY.md", "CODING_STANDARDS.md", "conventions/*.md", "docs/adr/*.md")
 
 
@@ -59,20 +60,34 @@ def _rules(workdir: Path) -> dict[str, str]:
     return _digests(workdir, sorted(found))
 
 
-def save(*, session: str, provider: str, repo: str, kind: str, summary: str, workdir: Path, decisions: list[str] | None = None,
-         artifacts: list[str] | None = None, pr: int | None = None) -> dict[str, Any]:
-    """Writes a checkpoint of the session's progress and returns it. Needs no network."""
+def workspace_facts(workdir: Path, *, artifacts: list[str] | None = None) -> dict[str, Any]:
+    """What a workspace holds that a handoff records and a resume compares: branch, head, dirty files, rule and artifact digests, and recent history.
+
+    `bin/factory-session` computes the same facts by the same rules in the session's own directory when the dashboard runs on another host,
+    and sends them as JSON; `history` lets the dashboard's host tell how far HEAD moved without the workspace.
+    """
+    return {
+        "branch": _git(workdir, "rev-parse", "--abbrev-ref", "HEAD"), "head": _git(workdir, "rev-parse", "HEAD"),
+        "dirty": _git(workdir, "status", "--porcelain").splitlines(), "rules": _rules(workdir), "artifacts": _digests(workdir, artifacts or []),
+        "history": _git(workdir, "rev-list", f"-n{HISTORY}", "HEAD").split(),
+    }
+
+
+def save(*, session: str, provider: str, repo: str, kind: str, summary: str, workdir: Path | None = None, decisions: list[str] | None = None,
+         artifacts: list[str] | None = None, pr: int | None = None, facts: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Writes a checkpoint of the session's progress and returns it. Needs no network. `facts` are the workspace's, read where it is."""
     if kind not in KINDS:
         raise HandoffError(f"kind must be one of {', '.join(sorted(KINDS))}")
     if not summary.strip():
         raise HandoffError("a handoff needs a summary of what is done and what is next")
+    if facts is None:
+        facts = workspace_facts(workdir or Path("."), artifacts=artifacts)
     now = datetime.now(UTC)
     handoff = {
         "id": f"{now:%Y%m%dT%H%M%S%f}-{provider}", "saved_at": now.isoformat(), "session": session, "provider": provider, "repo": repo,
         "kind": kind, "summary": summary, "decisions": decisions or [], "pr": pr,
-        "branch": _git(workdir, "rev-parse", "--abbrev-ref", "HEAD"), "head": _git(workdir, "rev-parse", "HEAD"),
-        "dirty": _git(workdir, "status", "--porcelain").splitlines(),
-        "rules": _rules(workdir), "artifacts": _digests(workdir, artifacts or []),
+        "branch": facts.get("branch", ""), "head": facts.get("head", ""), "dirty": list(facts.get("dirty", [])),
+        "rules": dict(facts.get("rules", {})), "artifacts": dict(facts.get("artifacts", {})),
         "reconcile": "none", "resumed_by": "", "resumed_by_provider": "",
     }
     _write(handoff)
@@ -141,24 +156,30 @@ class Report:
         return out
 
 
-def verify(handoff: dict[str, Any], workdir: Path, client: Client | None) -> Report:
-    """Compares the handoff with the workspace, the rules and artifacts as they are now, and GitHub. A missing client or network is offline."""
+def verify(handoff: dict[str, Any], workdir: Path | None, client: Client | None, *, facts: dict[str, Any] | None = None) -> Report:
+    """Compares the handoff with the workspace, the rules and artifacts as they are now, and GitHub. A missing client or network is offline.
+
+    `facts` are the workspace's as `workspace_facts` reads them, sent from the session's own host; without them `workdir` is read here.
+    """
     report = Report(handoff)
-    head, branch = _git(workdir, "rev-parse", "HEAD"), _git(workdir, "rev-parse", "--abbrev-ref", "HEAD")
+    if facts is None:
+        facts = workspace_facts(workdir or Path("."), artifacts=list(handoff["artifacts"]))
+    head, branch = facts.get("head", ""), facts.get("branch", "")
     if branch != handoff["branch"]:
         report.workspace.append(f"on branch {branch or 'none'}, the handoff was on {handoff['branch']}")
     if head != handoff["head"]:
-        ahead = _git(workdir, "rev-list", "--count", f"{handoff['head']}..HEAD") if handoff["head"] else ""
-        report.workspace.append(f"HEAD moved: {ahead} new commit(s) since" if ahead.isdigit() and ahead != "0" else "HEAD is not a descendant of the handoff's commit")
-    dirty = _git(workdir, "status", "--porcelain").splitlines()
+        history = list(facts.get("history", []))
+        ahead = history.index(handoff["head"]) if handoff["head"] in history else 0
+        report.workspace.append(f"HEAD moved: {ahead} new commit(s) since" if ahead else "HEAD is not a descendant of the handoff's commit")
+    dirty = list(facts.get("dirty", []))
     if dirty:
         report.workspace.append(f"{len(dirty)} uncommitted change(s)")
     if not report.workspace:
         report.workspace.append("matches the handoff")
-    now_rules = _rules(workdir)
+    now_rules = facts.get("rules", {})
     report.changed_rules = sorted(p for p in now_rules.keys() | handoff["rules"].keys() if now_rules.get(p) != handoff["rules"].get(p))
-    now_art = _digests(workdir, list(handoff["artifacts"]))
-    report.changed_artifacts = sorted(p for p, d in now_art.items() if d != handoff["artifacts"][p])
+    now_art = facts.get("artifacts", {})
+    report.changed_artifacts = sorted(p for p, d in handoff["artifacts"].items() if now_art.get(p, "") != d)
     _check_github(report, head, client)
     return report
 
@@ -189,19 +210,20 @@ def _check_github(report: Report, local_head: str, client: Client | None) -> Non
         report.github += ": GitHub has progress this workspace and the handoff lack"
 
 
-def resume(handoff_id: str, *, repo: str, as_session: str, as_provider: str, workdir: Path, client: Client | None) -> Report:
+def resume(handoff_id: str, *, repo: str, as_session: str, as_provider: str, workdir: Path | None, client: Client | None,
+           facts: dict[str, Any] | None = None) -> Report:
     """Verifies a handoff for a new session, which may be the other provider, and records the resume. Never trusts the handoff alone."""
     handoff = find(handoff_id, repo=repo)
-    report = verify(handoff, workdir, client)
+    report = verify(handoff, workdir, client, facts=facts)
     handoff.update(resumed_by=as_session, resumed_by_provider=as_provider, reconcile="pending" if report.pending else "done")
     _write(handoff)
     return report
 
 
-def reconcile(handoff_id: str, *, repo: str, workdir: Path, client: Client | None, outcome: str = "") -> Report:
+def reconcile(handoff_id: str, *, repo: str, workdir: Path | None, client: Client | None, outcome: str = "", facts: dict[str, Any] | None = None) -> Report:
     """Verifies again after reconnecting. Passing clears the block; a conflict needs `outcome`, the Owner's or session's note of how it was settled."""
     handoff = find(handoff_id, repo=repo)
-    report = verify(handoff, workdir, client)
+    report = verify(handoff, workdir, client, facts=facts)
     if report.offline:
         return report
     if report.conflict and not outcome.strip():

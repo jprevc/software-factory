@@ -109,3 +109,17 @@ def test_a_handoff_needs_a_known_kind_and_a_summary(work: Path) -> None:
         handoffs.save(session="s", provider="claude", repo=REPO, kind="nap", summary="x", workdir=work)
     with pytest.raises(handoffs.HandoffError):
         handoffs.save(session="s", provider="claude", repo=REPO, kind="milestone", summary=" ", workdir=work)
+
+
+def test_factory_session_reads_the_same_workspace_facts_as_the_dashboard(work: Path) -> None:
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+
+    loader = SourceFileLoader("factory_session", str(Path(__file__).parents[2] / "bin" / "factory-session"))
+    spec = spec_from_loader("factory_session", loader)
+    assert spec
+    wrapper = module_from_spec(spec)
+    loader.exec_module(wrapper)
+    (work / "dirty.txt").write_text("x")
+    assert wrapper.RULE_GLOBS == handoffs.RULE_GLOBS and wrapper.HISTORY == handoffs.HISTORY
+    assert wrapper.workspace_facts(str(work), ["plan.md", "missing.md"]) == handoffs.workspace_facts(work, artifacts=["plan.md", "missing.md"])
