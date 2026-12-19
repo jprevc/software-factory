@@ -764,3 +764,36 @@ class Advice(models.Model):
     def __str__(self) -> str:
         """Returns the kind, direction and status."""
         return f"{self.kind} {self.requester}->{self.adviser}: {self.status}"
+
+
+class Verification(models.Model):
+    """What a Task's change was expected to do, checked against the revision that actually reached production.
+
+    Only aggregates are kept (counts, means, signal names): never a raw measurement, a host or a record.
+    """
+
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="verifications")
+    app = models.CharField(max_length=100)  # the app as `deploys.jsonl` names it
+    merge_sha = models.CharField(max_length=64)  # the revision the change merged as
+    metric = models.CharField(max_length=60)  # the outcome that should move, by name
+    expected = models.CharField(max_length=300)  # the expected outcome, in words
+    direction = models.CharField(max_length=4)  # up or down: which way is an improvement
+    baseline = models.FloatField(null=True, blank=True)  # the mean before, when one is available
+    window_hours = models.PositiveIntegerField()  # how long after deployment to observe
+    regression_signals = models.JSONField(default=dict)  # signal name -> highest value still acceptable
+    status = models.CharField(max_length=15, default="awaiting_deploy")  # awaiting_deploy, observing, improvement, regression or inconclusive
+    deployed_at = models.DateTimeField(null=True, blank=True)  # when the host reported this revision deployed, never when the PR opened
+    overlaps = models.JSONField(default=list)  # short shas of other deploys of the app inside the window
+    samples = models.JSONField(default=list)  # [[iso time, value], ...] of the metric
+    breaches = models.JSONField(default=dict)  # regression signal name -> highest value seen
+    evidence = models.JSONField(default=dict)  # the verdict's aggregates: samples, mean, change, attribution, reason
+    followup = models.CharField(max_length=10, default="")  # "", none or owner: set once, so a follow-up starts once
+    concluded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the metric and status."""
+        return f"{self.metric}: {self.status}"
