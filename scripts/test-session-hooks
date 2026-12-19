@@ -75,4 +75,45 @@ expect '[ "$took" -lt 10 ]' "a hanging dashboard held the hook for ${took}s"
 out=$(echo 'not json' | "$fs" hook start 2>&1); rc=$?
 expect '[ $rc = 0 ] && [ -z "$out" ]' "junk on stdin broke the hook"
 
+
+# Off the dashboard's host: over ssh to FACTORY_SSH_HOST (here from the laptop's host.env), the credential on stdin.
+# A fake ssh runs the remote script locally, in a fake host's home whose `uv` logs what reached it.
+R=$T/remote; mkdir -p "$R/.config/factory-relay" "$R/co/dashboard" "$R/.local/bin" "$T/bin" "$HOME/.config/factory-relay"
+echo "FACTORY_CHECKOUT=$R/co" >"$R/.config/factory-relay/host.env"
+echo "FACTORY_SSH_HOST=dash-host" >"$HOME/.config/factory-relay/host.env"
+cat >"$R/.local/bin/uv" <<UV
+#!/usr/bin/env bash
+shift 4  # run --no-sync python manage.py
+echo "pwd=\$PWD \$* tok=\${FACTORY_SESSION_TOKEN:-}" >>"$T/remote-calls"
+[ "\$2" = register ] && echo "FACTORY_SESSION_TOKEN=zq-ssh-cred-91c2"
+[ "\$2" = claim ] && { echo "CommandError: another holder has this work: s0 (active)" >&2; exit 1; }
+exit 0
+UV
+cat >"$T/bin/ssh" <<SSH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/ssh-args"
+[ -e "$T/unreachable" ] && { echo "ssh: connect to host: timed out" >&2; exit 255; }
+HOME=$R PATH=/usr/bin:/bin exec bash -c "\${@: -1}"
+SSH
+chmod +x "$R/.local/bin/uv" "$T/bin/ssh"
+ssh_fs() { env -u FACTORY_SESSION_CMD PATH="$T/bin:$PATH" FACTORY_CHECKOUT=$T/nowhere "$fs" "$@"; }
+out=$(ssh_fs register s9 --provider codex --repo jprevc/app --activity "it's a \$HOME; rm -rf x")
+expect '[ "$out" = "registered s9" ]' "register over ssh: $out"
+expect 'grep -q -- "-o BatchMode=yes -o ConnectTimeout=3 dash-host " "$T/ssh-args"' "ssh did not go to FACTORY_SSH_HOST from host.env in batch mode"
+want="pwd=$R/co/dashboard session register s9 --provider codex --repo jprevc/app --activity it's a \$HOME; rm -rf x tok="
+expect 'grep -qxF -- "$want" "$T/remote-calls"' "the remote command did not get the arguments verbatim, in the host's checkout"
+expect '[ "$(cat "$FACTORY_SESSION_DIR/s9")" = zq-ssh-cred-91c2 ]' "credential from ssh not stored"
+ssh_fs activity s9 note >/dev/null
+expect 'grep -qxF "pwd=$R/co/dashboard session activity s9 note tok=zq-ssh-cred-91c2" "$T/remote-calls"' "the credential did not reach the remote command"
+expect '! grep -q zq-ssh-cred "$T/ssh-args"' "the credential was in the ssh arguments"
+rc=0; err=$(ssh_fs claim s9 implementation '#7' 2>&1 >/dev/null) || rc=$?
+expect '[ "$rc" = 1 ] && [[ $err == *"holder has this work: s0"* ]]' "a refused claim over ssh did not stop the session: $rc $err"
+touch "$T/unreachable"
+rc=0; out=$(ssh_fs activity s9 note 2>&1) || rc=$?
+expect '[ "$rc" = 0 ] && [[ $out == *"carrying on"* ]]' "an unreachable host failed the session: $rc $out"
+rc=0; ssh_fs claim s9 implementation '#8' >/dev/null 2>&1 || rc=$?
+expect '[ "$rc" = 0 ]' "an unreachable host blocked a claim"
+out=$(printf '{"session_id":"s10","cwd":"%s"}' "$T/repo" | ssh_fs hook start 2>&1); rc=$?
+expect '[ $rc = 0 ] && [ -z "$out" ] && [ ! -e "$FACTORY_SESSION_DIR/s10" ]' "the start hook with an unreachable host was not silent: $out"
+
 exit $bad
