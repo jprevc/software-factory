@@ -1,6 +1,6 @@
 [Unit]
 OnFailure=factory-failed@%n.service
-Description=Factory backup check: restore the newest off-host backup into a throwaway directory and verify it
+Description=Factory backup check: the newest off-host backup exists, is fresh and is encrypted to the recipient
 After=network-online.target
 
 [Service]

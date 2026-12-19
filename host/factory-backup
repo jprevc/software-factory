@@ -5,14 +5,19 @@
                                      directories, a manifest of row counts and sha256s, tar.gz, encrypted to
                                      GPG_RECIPIENT's public key, copied off-host with rclone.
   factory-backup verify [--max-age-hours 36]
+                                     Check the newest off-host backup on this host, without the private key:
+                                     it exists, is not too old, is not empty and is encrypted to the
+                                     recipient. Fails when any of that is not so.
+  factory-backup drill [--max-age-hours 1080]
                                      Fetch the newest off-host backup, restore it into a temporary directory
-                                     and check it. Fails when there is no backup, the newest is too old, it
-                                     cannot be decrypted, or it is corrupt or incomplete.
+                                     and check it against its manifest. Needs the private key, so it runs on
+                                     the Owner's machine, not this host (export GPG_TTY=$(tty) first).
   factory-backup restore FILE DEST   Decrypt and unpack one backup (a local file; fetch it with rclone
                                      first) into the empty directory DEST. Needs only the private key, a
                                      gpg and this script: not the lost host. The restored scheduler is
                                      paused and DEST gets a RESTORED-UNRECONCILED marker: resume only after
-                                     reconciling (the Owner's private recovery notes).
+                                     reconciling (the Owner's private recovery notes). gpg runs in batch mode:
+                                     export GPG_TTY=$(tty) first so it can ask for the passphrase.
 
 Settings, from the environment or ~/.config/factory-backup/env (KEY=VALUE lines, mode 600):
   FACTORY_BACKUP_RECIPIENT   gpg key id or fingerprint to encrypt to (the public key only is on this host)
@@ -251,27 +256,39 @@ def check_restored(root: Path) -> dict[str, object]:
 
 
 def pause_restored(db: Path) -> None:
-    """Pauses the restored scheduler, so nothing dispatches until the Owner has reconciled."""
+    """Pauses the restored scheduler and discovery, so nothing starts until the Owner has reconciled.
+
+    It reads the table's columns instead of naming them: a column a later migration adds must not break a restore."""
+    now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M:%S")
     con = sqlite3.connect(db)
     try:
+        # (cid, name, type, notnull, default, pk) per column.
+        columns = {c[1]: c for c in con.execute("PRAGMA table_info(core_schedulercontrol)")}
+        pause = {"paused": 1, "reason": PAUSE_REASON, "paused_at": now}
+        if "discovery_paused" in columns:
+            pause["discovery_paused"] = 1
         with con:
-            con.execute("DELETE FROM core_schedulercontrol WHERE id = 1")
-            con.execute(
-                "INSERT INTO core_schedulercontrol (id, paused, reason, paused_at) VALUES (1, 1, ?, ?)",
-                (PAUSE_REASON, dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M:%S")),
-            )
-    finally:
-        con.close()
-    con = sqlite3.connect(db)
-    try:
-        if con.execute("SELECT paused FROM core_schedulercontrol WHERE id = 1").fetchone() != (1,):
+            sets = ", ".join(f'"{k}" = ?' for k in pause)
+            if not con.execute(f"UPDATE core_schedulercontrol SET {sets} WHERE id = 1", list(pause.values())).rowcount:
+                # No row yet: fill every other required column with its type's zero, as Django's defaults would.
+                row: dict[str, object] = {"id": 1, **pause}
+                for name, (_, _, kind, notnull, default, _) in columns.items():
+                    if name not in row and notnull and default is None:
+                        row[name] = 0 if any(t in kind.lower() for t in ("int", "bool", "real", "dec", "num")) else ""
+                names = ", ".join(f'"{k}"' for k in row)
+                con.execute(f"INSERT INTO core_schedulercontrol ({names}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+        wanted = ["paused", *(["discovery_paused"] if "discovery_paused" in columns else [])]
+        got = con.execute(f"SELECT {', '.join(wanted)} FROM core_schedulercontrol WHERE id = 1").fetchone()
+        if got != tuple(1 for _ in wanted):
             raise BackupError("restored scheduler is not paused")
+    except sqlite3.DatabaseError as e:
+        raise BackupError(f"could not pause the restored scheduler: {type(e).__name__}") from e
     finally:
         con.close()
 
 
-def verify(cfg: Mapping[str, str], max_age_hours: float, now: dt.datetime | None = None) -> str:
-    """Restores the newest off-host backup into a throwaway directory and checks it."""
+def newest_backup(cfg: Mapping[str, str], max_age_hours: float, now: dt.datetime | None = None) -> str:
+    """The newest off-host backup's name; raises when there is none or it is too old."""
     now = now or dt.datetime.now(dt.UTC)
     names = list_remote(cfg)
     if not names:
@@ -280,7 +297,50 @@ def verify(cfg: Mapping[str, str], max_age_hours: float, now: dt.datetime | None
     age = (now - name_time(newest)).total_seconds() / 3600
     if age > max_age_hours:
         raise BackupError(f"newest backup is {age:.0f} h old (limit {max_age_hours:g} h)")
+    return newest
+
+
+def encryption_keys(cfg: Mapping[str, str]) -> set[str]:
+    """The long ids of the recipient's encryption-capable keys, from its public key alone."""
+    recipient = cfg.get("FACTORY_BACKUP_RECIPIENT", "")
+    if not recipient:
+        raise BackupError("FACTORY_BACKUP_RECIPIENT is not set")
+    done = run([*gpg_base(cfg), "--with-colons", "--list-keys", recipient], "key lookup")
+    keys = set()
+    for line in done.stdout.decode().splitlines():
+        f = line.split(":")
+        if f[0] in ("pub", "sub") and len(f) > 11 and "e" in f[11]:
+            keys.add(f[4].upper())
+    if not keys:
+        raise BackupError("the recipient has no encryption key")
+    return keys
+
+
+def verify(cfg: Mapping[str, str], max_age_hours: float, now: dt.datetime | None = None) -> str:
+    """Checks the newest off-host backup without the private key, which never lives on this host.
+
+    The backup exists, is fresh, is not empty and is encrypted to the recipient. Whether it decrypts and matches
+    its manifest is `drill`'s job, on a machine that holds the private key."""
+    newest = newest_backup(cfg, max_age_hours, now)
+    wanted = encryption_keys(cfg)
     with tempfile.TemporaryDirectory(prefix="factory-verify-") as tmp:
+        fetched = Path(tmp) / newest
+        run([*rclone(cfg), "copyto", f"{remote(cfg)}/{newest}", str(fetched)], "download")
+        size = fetched.stat().st_size if fetched.is_file() else 0
+        if not size:
+            raise BackupError("newest backup is empty")
+        listed = run([*gpg_base(cfg), "--list-only", "--list-packets", str(fetched)], "packet listing")
+    found = {w.upper() for line in listed.stdout.decode().splitlines() if line.startswith(":pubkey enc packet:")
+             for w in line.replace(",", " ").split()[-1:]}
+    if not found & wanted:
+        raise BackupError("newest backup is not encrypted to the recipient")
+    return f"{newest}: present, {size} bytes, encrypted to the recipient"
+
+
+def drill(cfg: Mapping[str, str], max_age_hours: float, now: dt.datetime | None = None) -> str:
+    """Restores the newest off-host backup into a throwaway directory and checks it: needs the private key."""
+    newest = newest_backup(cfg, max_age_hours, now)
+    with tempfile.TemporaryDirectory(prefix="factory-drill-") as tmp:
         fetched = Path(tmp) / newest
         run([*rclone(cfg), "copyto", f"{remote(cfg)}/{newest}", str(fetched)], "download")
         summary = restore(cfg, fetched, Path(tmp) / "restored")
@@ -292,8 +352,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else None)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("run", help="back up now")
-    check = sub.add_parser("verify", help="restore the newest off-host backup into a throwaway directory")
+    check = sub.add_parser("verify", help="check the newest off-host backup without the private key")
     check.add_argument("--max-age-hours", type=float, default=36)
+    practice = sub.add_parser("drill", help="restore the newest off-host backup into a throwaway directory (needs the private key)")
+    practice.add_argument("--max-age-hours", type=float, default=24 * 45)
     rest = sub.add_parser("restore", help="restore one backup file into an empty directory")
     rest.add_argument("file", type=Path)
     rest.add_argument("dest", type=Path)
@@ -304,9 +366,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"backed up {make_backup(cfg)}")
         elif args.action == "verify":
             print(verify(cfg, args.max_age_hours))
+        elif args.action == "drill":
+            print(drill(cfg, args.max_age_hours))
         else:
             s = restore(cfg, args.file, args.dest)
-            print(f"restored {s['files']} files, {s['tables']} tables, {s['rows']} rows; dispatch is paused until you reconcile")
+            print(f"restored {s['files']} files, {s['tables']} tables, {s['rows']} rows; dispatch and discovery are paused until you reconcile")
     except BackupError as e:
         print(f"factory-backup: {e}", file=sys.stderr)
         return 1
