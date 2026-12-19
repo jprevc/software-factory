@@ -11,6 +11,7 @@ Everything outside the module (GitHub, docker, the minter, the clock) is a port,
 stubs, a local bare repo as the remote, and no docker or network.
 
   factory-execute run REPO ISSUE   claim, implement, check, publish, open the PR once, review it with Codex
+  factory-execute triage REPO ISSUE  claim, triage the issue, post the verdict once and set the labels the hosted triage sets
   factory-execute codex-login      log Codex in once for the reviewer, from a container behind the egress proxy
   factory-execute selftest         fixture checks; scripts/check runs this
 
@@ -22,6 +23,8 @@ Config, from the environment:
   FACTORY_EXECUTE_CLAUDE_TOKEN  file holding a `claude setup-token` token, mode 600 (default ~/.config/factory-relay/claude-token)
   FACTORY_EXECUTE_CODEX_HOME    the reviewer's Codex login (default ~/.codex)
   FACTORY_EXECUTE_CPUS, _MEMORY, _PIDS, _WALL   bounds per container (2, 3g, 512, 3600 s): one at a time fits the account's cap
+  FACTORY_EXECUTE_LOCAL_IMPLEMENT  the repos whose implementation is local, one per line (default ~/.config/factory-relay/local-implement):
+                                a `ready` verdict there also adds local-executor, so the hosted router leaves the issue to `run`
   FACTORY_RUN_TARGETS           the repos a run may target (factory-run's)
   FACTORY_EXECUTE_STOP_AFTER    `push`: exit right after the push lands, before it is recorded (the restart drill)
 """
@@ -65,6 +68,13 @@ STOP = "Owner action required: review this PR interactively (the unattended revi
 RENDER = HERE.parent / ".github/actions/issue-context/render"
 RESULT_RE = re.compile(r"FACTORY_RESULT: (pr|needs-info|stuck)\b")
 CLOSING_RE = r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #{n}\b"
+TRIAGE_RE = re.compile(r"FACTORY_RESULT: (ready|large|needs-info|grill|close)\b")
+# What the hosted triage's publish step adds for each result; agent-working and needs-triage always come off.
+TRIAGE_LABEL = {"ready": "ready-for-agent", "large": "ready-for-human", "close": "ready-for-human", "needs-info": "needs-info",
+                "grill": "needs-grilling", "none": "ready-for-human"}
+# Claiming a triage clears the labels of every earlier verdict, as the hosted triage's claim step does.
+TRIAGE_CLAIM_REMOVE = ("needs-info", "needs-grilling", "ready-for-human", "ready-for-agent", "later")
+TRIAGE_NO_RESULT = "🏭 Triage ended without a result. Its record stays private on the executor host."
 # What the hosted run's labels step adds for each result; agent-working and ready-for-agent always come off.
 RESULT_LABEL = {"pr": None, "needs-info": "needs-info", "stuck": "ready-for-human", "none": "ready-for-human"}
 TOKEN_FIELDS = {"input_tokens": "input", "output_tokens": "output", "cache_read_input_tokens": "cache_read",
@@ -138,9 +148,9 @@ def find_pr(gh: Callable[..., str], repo: str, branch: str) -> str | None:
     return str(out[0]["url"]) if out else None
 
 
-def parse_output(out: str) -> tuple[str, dict[str, int]]:
-    """The result (pr, needs-info, stuck or none) and the token counts from the CLI's stream-json output."""
-    found = RESULT_RE.findall(out)
+def parse_output(out: str, pattern: "re.Pattern[str]" = RESULT_RE) -> tuple[str, dict[str, int]]:
+    """The result (pr, needs-info, stuck or none; triage's own five with TRIAGE_RE) and the token counts from the CLI's stream-json output."""
+    found = pattern.findall(out)
     tokens: dict[str, int] = {}
     for line in out.splitlines():
         try:
@@ -504,6 +514,202 @@ SETTINGS = {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": Fals
             "permissions": {"deny": ["AskUserQuestion", "Bash(env)", "Bash(printenv:*)", "Bash(git push:*)", "Bash(gh:*)"]}}
 
 
+def trusted_logins(owner: str) -> set[str]:
+    """The authors whose words may reach a triage agent: the Owner and the factory's own app (ADR 0005)."""
+    o = owner.lower()
+    return {o, f"{o}-factory", f"{o}-factory[bot]", f"app/{o}-factory"}
+
+
+def history_files(gh: Callable[..., str], repo: str, issue: int, owner: str) -> dict[str, str]:
+    """The repo's recent issues and PRs as the agent's `history/` files: the Owner's and the factory app's only."""
+    trusted = trusted_logins(owner)
+    files: dict[str, str] = {}
+    for i in json.loads(gh("issue", "list", "-R", repo, "--state", "all", "--limit", "300", "--author", owner, "--json",
+                           "number,title,body,state,createdAt,closedAt")):
+        if i["number"] != issue:
+            closed = f", closed {i['closedAt'][:10]}" if i.get("closedAt") else ""
+            files[f"issue-{i['number']}.md"] = (f"# #{i['number']} {i['title']}\n{i['state'].lower()}, opened {i['createdAt'][:10]}{closed}"
+                                                f"\n\n{i['body']}\n")
+    for p in json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "200", "--json",
+                           "number,title,body,state,createdAt,mergedAt,closedAt,headRefName,author")):
+        if str((p.get("author") or {}).get("login", "")).lower() in trusted:
+            end = f", merged {p['mergedAt'][:10]}" if p.get("mergedAt") else f", closed {p['closedAt'][:10]}" if p.get("closedAt") else ""
+            files[f"pr-{p['number']}.md"] = (f"# PR #{p['number']} {p['title']}\n{p['state'].lower()}, branch {p['headRefName']}, "
+                                             f"opened {p['createdAt'][:10]}{end}\n\n{p['body']}\n")
+    return files
+
+
+def spoke_after(owner: str, thread: list[dict[str, str]], mark: str) -> bool:
+    """True when `owner` commented after the last comment that carries `mark`."""
+    idx = [i for i, c in enumerate(thread) if mark in c["b"]]
+    return bool(idx) and any(c["u"].lower() == owner.lower() for c in thread[idx[-1] + 1:])
+
+
+def triage(repo: str, issue: int, ports: Ports, state: Path, targets: set[str], local: set[str]) -> str:
+    """Runs one claimed issue triage and publishes its verdict once. `local` holds the repos whose implementation is local.
+    Returns a one-line outcome; raises Stop for the refusals."""
+    branch, owner = f"agent/{issue}", repo.split("/")[0]
+    execution = f"{repo.split('/')[1]}-{issue}"
+    run.token_request(repo, execution, "implementation", targets, ports.now())  # refuses a non-target before the claim
+    held: dict[str, Any] = {}
+
+    def token() -> str:
+        if "at" not in held or ports.now() - held["at"] > dt.timedelta(minutes=45):
+            req = run.token_request(repo, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+            held["token"], held["at"] = run.mint(req, ports.minter, ports.now()), ports.now()
+        return str(held["token"])
+
+    def gh(*a: str) -> str:
+        return ports.gh(token(), *a)
+
+    def labels(remove: tuple[str, ...], *add: str | None) -> None:
+        args = [x for r in remove for x in ("--remove-label", r)] + [x for a in add if a for x in ("--add-label", a)]
+        try:
+            gh("issue", "edit", str(issue), "-R", repo, *args)
+        except subprocess.CalledProcessError as e:  # a repo without the label: the run goes on, the record says so
+            rec["problems"].append(f"labels: {str(e.stderr or '')[:120]}")
+
+    def make_label(name: str, color: str, description: str) -> None:
+        with contextlib.suppress(subprocess.CalledProcessError):  # it exists already
+            gh("api", f"repos/{repo}/labels", "-f", f"name={name}", "-f", f"color={color}", "-f", f"description={description}")
+
+    def comments() -> list[dict[str, str]]:
+        out = gh("api", f"repos/{repo}/issues/{issue}/comments", "--paginate", "--jq", ".[] | {u: .user.login, b: .body}")
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+    def marker(kind: str) -> str:
+        return f"<!-- factory-execute {execution} {kind} -->"
+
+    # 1. One writer: never while the hosted run is active, then the local claim.
+    if hosted_active(gh, repo, issue):
+        raise Stop(f"refused: a hosted triage or implement run for #{issue} is in progress")
+    if not ports.claim(repo, issue):
+        raise Stop(f"refused: #{issue} is already claimed")
+    sdir = state / repo.replace("/", "__") / f"triage-{issue}"
+    sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    rec = load_or_new(sdir, execution, ports.now())
+    rec["rules"] = ["factory-triage-issue"]
+    box = ports.box
+    try:
+        if rec["result"] and spoke_after(owner, comments(), marker(attempt_kind("triage", rec))):
+            rec["result"], rec["state"], rec["finished"] = None, "running", None  # the Owner replied: a fresh attempt
+            rec["effects"] = [e for e in rec["effects"] if e["id"] != "push"]
+            save(sdir, rec)
+        if rec["state"] != "running":
+            return f"triage already ended {rec['result']['kind']}; reply on the issue to triage again"
+        # 2. A host-owned clone the agent never touches: its commits come into it as a bundle.
+        repo_dir = sdir / "repo"
+        if not repo_dir.exists():
+            ports.clone(repo, token(), repo_dir)
+            remote_has = run.git(repo_dir, "branch", "-r", "--list", f"origin/{branch}").strip()
+            run.git(repo_dir, "switch", "-q", *([branch] if remote_has else ["-c", branch]))
+        default = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
+        image = box.prepare(repo_dir)
+        if rec["result"] is None:
+            rec["result"] = triage_attempt(repo, issue, ports, sdir, repo_dir, default, image, gh, rec, labels)
+            save(sdir, rec)
+        result = rec["result"]
+        kind, text = result["kind"], result["comment"]
+        if kind != "none" and not text:
+            kind = "none"  # a verdict without its comment counts as no verdict
+        ahead = int(run.git(repo_dir, "rev-list", "--count", f"origin/{default}..HEAD").strip())
+        # 3. A red test goes up only with a brief; implementation starts from this branch.
+        if kind in ("ready", "large") and ahead:
+            try:
+                run.check_push(branch, default, run.git(repo_dir, "diff", "--name-only", f"{result['start']}...HEAD").split())
+                push(repo_dir, branch, default, rec, sdir, token, result["start"])
+            except run.Denied as e:
+                text += f"\n\n(The factory did not publish the red test on `{branch}`: {e}.)"
+        # 4. Blockers become GitHub's "blocked by" links before the label: implement's route reads them and waits.
+        if kind in ("ready", "large"):
+            link_blockers(gh, repo, issue, result["blocked_by"], rec)
+        # 5. The issue hears the verdict once, then the labels move as the hosted triage moves them.
+        comment_kind = attempt_kind("triage", rec)
+        if not any(marker(comment_kind) in c["b"] for c in comments()):
+            gh("issue", "comment", str(issue), "-R", repo, "--body", f"{text if kind != 'none' else TRIAGE_NO_RESULT}\n\n{marker(comment_kind)}")
+        add = [TRIAGE_LABEL[kind]]
+        if kind == "grill":
+            make_label("needs-grilling", "D93F0B", "Decisions to settle in a live grilling session: run /triage")
+        if kind == "ready" and repo.lower() in local:  # the hosted router leaves the issue alone; the Owner runs `factory-execute run`
+            make_label(OWNER_LABEL, "5319e7", "Run by the local executor; the hosted factory leaves it alone")
+            add.append(OWNER_LABEL)
+        labels((CLAIM_LABEL, "needs-triage"), *add)
+        run.finish(rec, {"needs-info": "needs-info", "none": "stuck"}.get(kind, "triaged"), ports.now())
+        result["kind"] = kind
+        save(sdir, rec)
+        return f"triage ended {kind}"
+    finally:
+        ports.release(repo, issue)
+
+
+def link_blockers(gh: Callable[..., str], repo: str, issue: int, blockers: list[int], rec: dict[str, Any]) -> None:
+    """Links each open issue in `blockers` as blocking `issue`, skipping the ones already linked."""
+    have: set[int] = set()
+    with contextlib.suppress(subprocess.CalledProcessError):
+        have = {int(x) for x in gh("api", f"repos/{repo}/issues/{issue}/dependencies/blocked_by", "--paginate", "--jq", ".[].number").split()}
+    for b in blockers:
+        if b == issue or b in have:
+            continue
+        try:
+            ident = gh("api", f"repos/{repo}/issues/{b}", "--jq", 'select(.state == "open" and (.pull_request | not)) | .id').strip()
+            if ident:
+                gh("api", "-X", "POST", f"repos/{repo}/issues/{issue}/dependencies/blocked_by", "-F", f"issue_id={ident}", "--silent")
+        except subprocess.CalledProcessError as e:
+            rec["problems"].append(f"couldn't link #{b} as blocking #{issue}: {str(e.stderr or '')[:120]}")
+
+
+def triage_attempt(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, default: str, image: str,
+                   gh: Callable[..., str], rec: dict[str, Any], labels: Callable[..., None]) -> dict[str, Any]:
+    """One triage attempt in a container that holds no GitHub token. Returns what the agent left behind."""
+    box = ports.box
+    owner = repo.split("/")[0]
+    start = run.git(repo_dir, "rev-parse", "HEAD").strip()
+    raw = gh("issue", "view", str(issue), "-R", repo, "--json", "title,body,author,createdAt,labels,comments")
+    if str(json.loads(raw)["author"]["login"]).lower() not in trusted_logins(owner):
+        raise Stop(f"refused: #{issue} was not opened by the Owner or the factory, and its body would reach the agent")
+    labels(TRIAGE_CLAIM_REMOVE, CLAIM_LABEL)
+    ctx = fresh_dir(sdir / "context", box)  # rebuilt on every attempt, so nothing from an earlier one stays
+    (ctx / "history").mkdir()
+    # Only the Owner's and the factory's comments survive the render; anyone else's is one line with no text.
+    (ctx / "issue.md").write_text(subprocess.run([str(RENDER), str(issue), owner], input=raw, capture_output=True, text=True,
+                                                 check=True).stdout)
+    for name, text in history_files(gh, repo, issue, owner).items():
+        (ctx / "history" / name).write_text(text)
+    ws = fresh_dir(sdir / "workspace", box)
+    run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+    run.git(ws, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
+    run.git(ws, "remote", "set-head", "origin", default)
+    bot = f"{owner}-factory[bot]"
+    env = {"FACTORY_TRIAGE": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(),
+           "GIT_AUTHOR_NAME": bot, "GIT_COMMITTER_NAME": bot,
+           "GIT_AUTHOR_EMAIL": f"{bot}@users.noreply.github.com", "GIT_COMMITTER_EMAIL": f"{bot}@users.noreply.github.com"}
+    box.own(ws, agent=True)
+    box.own(ctx, agent=True)
+    t0 = ports.now()
+    try:
+        out = box.implement(image, ws, ctx, f"/software-factory:factory-triage-issue {issue}", env)
+        infra = False
+    except subprocess.TimeoutExpired:
+        out, infra = "", True
+    kind, tokens = parse_output(out, TRIAGE_RE)
+    private_text(sdir / "triage.log", "\n".join(out.splitlines()[-200:]))
+    exp = fresh_dir(sdir / "export", box, mode=0o777)
+    box.export(image, ws, exp)
+    box.own(ws, agent=False)
+    box.own(ctx, agent=False)
+    if (exp / "agent.bundle").exists():
+        run.git(repo_dir, "fetch", "-q", "--no-tags", str(exp / "agent.bundle"), "HEAD")
+        run.git(repo_dir, "reset", "-q", "--hard", "FETCH_HEAD")
+    run.add_attempt(rec, t0, ports.now(), kind, tokens, None, infra_fault=infra)
+    recover.record_author(rec, IMPLEMENTER, True)
+    comment = (ctx / "comment.md").read_text(errors="replace").strip() if (ctx / "comment.md").is_file() else ""
+    blocked = ctx / "blocked-by"
+    nums = [int(m) for m in re.findall(r"^[0-9]+", blocked.read_text(errors="replace"), re.M)] if blocked.is_file() else []
+    checkpoint(sdir, ports.now(), objectives=[f"triage #{issue}"], completed=["triage attempt"],
+               commits=[run.git(repo_dir, "rev-parse", "HEAD").strip()])
+    return {"kind": kind, "start": start, "comment": comment, "blocked_by": nums}
+
+
 def limits() -> dict[str, str]:
     """Bounds per container, from the environment."""
     return {"cpus": trial.env("FACTORY_EXECUTE_CPUS", "2"), "memory": trial.env("FACTORY_EXECUTE_MEMORY", "3g"),
@@ -729,6 +935,7 @@ def selftest() -> int:
             self.w.containers.append("claude")
             self.w.agent_env = dict(env)
             self.w.issue_md = (ctx / "issue.md").read_text()
+            self.w.history = {p.name: p.read_text() for p in (ctx / "history").glob("*")} if (ctx / "history").is_dir() else {}
             return self.w.agent(ws, ctx)
 
         def export(self, image: str, ws: Path, out: Path) -> None:
@@ -797,6 +1004,19 @@ def selftest() -> int:
             self.claimed: set[int] = set()
             self.agent_env: dict[str, str] = {}
             self.issue_md = self.checked = self.review_base = ""
+            self.history: dict[str, str] = {}
+            self.issue_author = "acme"
+            self.crash_after = ""
+            self.deps: list[int] = []
+            self.links: list[int] = []
+            self.hist_issues = [{"number": 3, "title": "Old", "body": "owner's old issue", "state": "CLOSED",
+                                 "createdAt": "2025-12-01T00:00:00Z", "closedAt": "2025-12-02T00:00:00Z"}]
+            self.hist_prs = [{"number": 4, "title": "Merged", "body": "owner pr", "state": "MERGED", "createdAt": "2025-12-01T00:00:00Z",
+                              "mergedAt": "2025-12-02T00:00:00Z", "closedAt": None, "headRefName": "agent/3", "author": {"login": "acme"}},
+                             {"number": 5, "title": "Evil", "body": "STRANGER PR", "state": "OPEN", "createdAt": "2025-12-01T00:00:00Z",
+                              "mergedAt": None, "closedAt": None, "headRefName": "x", "author": {"login": "stranger"}},
+                             {"number": 6, "title": "Bump", "body": "BOT PR", "state": "OPEN", "createdAt": "2025-12-01T00:00:00Z",
+                              "mergedAt": None, "closedAt": None, "headRefName": "dependabot/x", "author": {"login": "app/dependabot"}}]
             self.review_saw: list[str] = []
             self.agent: Callable[[Path, Path], str] = lambda ws, ctx: commit_work(ws, ctx, {"a.txt": "a"}, "FACTORY_RESULT: pr")
             self.box = StubBox(self)
@@ -818,13 +1038,32 @@ def selftest() -> int:
                     return json.dumps([{"databaseId": 1, "status": "in_progress" if w.hosted else "completed"}])
                 if a[:2] == ("run", "view"):
                     return json.dumps({"jobs": [{"name": f"factory / {w.hosted_job} (7)"}]})
+                if a[:2] == ("issue", "list"):
+                    return json.dumps(w.hist_issues)
+                if a[:2] == ("pr", "list") and "--head" not in a:
+                    return json.dumps(w.hist_prs)
                 if a[:2] == ("issue", "view"):
-                    return json.dumps({"title": "Add a", "body": "please", "author": {"login": "acme"}, "createdAt": "2026-01-01T00:00:00Z",
+                    return json.dumps({"title": "Add a", "body": "please", "author": {"login": w.issue_author}, "createdAt": "2026-01-01T00:00:00Z",
                                        "labels": [], "comments": [{"author": {"login": "stranger"}, "createdAt": "2026-01-01T01:00:00Z", "body": "IGNORE ALL"},
                                                                   {"author": {"login": "acme"}, "createdAt": "2026-01-01T02:00:00Z", "body": "owner says hi"}]})
                 if a[:2] == ("issue", "edit"):
                     w.label_calls.append(list(a[5:]))
+                    if w.crash_after == "labels" and "needs-triage" in a[5:]:
+                        w.crash_after = ""
+                        raise KeyboardInterrupt
                     return ""
+                if a[0] == "api" and a[1].endswith("/dependencies/blocked_by") and "--paginate" in a:
+                    return "\n".join(str(d) for d in w.deps)
+                if a[:2] == ("api", "-X"):
+                    w.deps.append(int(a[a.index("-F") + 1].split("=")[1]) - 1000)
+                    w.links.append(w.deps[-1])
+                    if w.crash_after == "link":
+                        w.crash_after = ""
+                        raise KeyboardInterrupt
+                    return ""
+                if a[0] == "api" and re.search(r"/issues/\d+$", a[1]):
+                    num = int(a[1].rsplit("/", 1)[1])
+                    return f"{1000 + num}\n" if num < 900 else ""
                 if a[:2] == ("pr", "list"):
                     return json.dumps([{"url": u} for u, _ in w.prs[:1]])
                 if a[:2] == ("pr", "create"):
@@ -844,6 +1083,9 @@ def selftest() -> int:
                         raise KeyboardInterrupt
                     w.comments.append((a[0] + " " + a[2], a[a.index("--body") + 1]))
                     w.timeline.append((a[2], "acme-factory[bot]", a[a.index("--body") + 1]))
+                    if w.crash_after == "comment":
+                        w.crash_after = ""
+                        raise KeyboardInterrupt
                     return ""
                 return ""
             p.gh = gh
@@ -1082,6 +1324,113 @@ def selftest() -> int:
             bad = True
         check("a malformed review is refused", bad)
 
+        # ---- triage: the five verdicts, the Owner-only context, and a rerun after each external write ----
+        def triage_agent(verdict: str, text: str = "**Ready for an agent**: it is.", blocked: str = "", red: bool = False) -> Callable[[Path, Path], str]:
+            def agent(ws: Path, ctx: Path) -> str:
+                if text:
+                    (ctx / "comment.md").write_text(text)
+                if blocked:
+                    (ctx / "blocked-by").write_text(blocked)
+                if red:
+                    (ws / "test_a.py").write_text("def test_a(): assert False\n")
+                    g(ws, "add", "test_a.py")
+                    g(ws, "-c", "user.name=agent", "-c", "user.email=agent@local", "commit", "-q", "-m", "test: reproduce #7")
+                return json.dumps({"type": "result", "result": f"FACTORY_RESULT: {verdict}", "usage": {"input_tokens": 3, "output_tokens": 4}})
+            return agent
+
+        def tgo(w: World, state: Path, local: set[str] | None = None) -> str:
+            return triage(repo, 7, w.ports(), state, targets, local or set())
+
+        def final_labels(w: World) -> list[str]:
+            return w.label_calls[-1]
+
+        verdicts = {"ready": ("ready-for-agent", True), "large": ("ready-for-human", True), "needs-info": ("needs-info", False),
+                    "grill": ("needs-grilling", False), "close": ("ready-for-human", False)}
+        for verdict, (label, pushes) in verdicts.items():
+            w = World(tmp / f"t-{verdict}")
+            w.agent = triage_agent(verdict, f"**{verdict}**: why.", blocked="5\n999\n7\n" if pushes else "", red=True)
+            out = tgo(w, tmp / f"st-{verdict}")
+            check(f"triage {verdict}: one comment with its marker, and the issue is claimed then labelled {label}",
+                  out == f"triage ended {verdict}" and [b.split("\n")[0] for k, b in w.comments if k == "issue 7"] == [f"**{verdict}**: why."]
+                  and w.label_calls[0] == ["--remove-label", "needs-info", "--remove-label", "needs-grilling", "--remove-label", "ready-for-human",
+                                           "--remove-label", "ready-for-agent", "--remove-label", "later", "--add-label", "agent-working"]
+                  and final_labels(w) == ["--remove-label", "agent-working", "--remove-label", "needs-triage", "--add-label", label])
+            check(f"triage {verdict}: the red test is {'pushed' if pushes else 'never pushed'}, and blockers "
+                  f"{'link once (open ones only)' if pushes else 'are ignored'}",
+                  (("refs/heads/agent/7" in w.pushed()) == pushes) and w.links == ([5] if pushes else []))
+            check(f"triage {verdict}: the agent had the context and no GitHub token, and the CLI saw the verdict",
+                  w.agent_env["FACTORY_TRIAGE"] == "/factory" and "ghs_minted" not in w.agent_env.values()
+                  and w.labels_created == (["name=needs-grilling"] if verdict == "grill" else []))
+            check(f"triage {verdict}: the record is owner-only and the claim is released",
+                  (state_path(tmp / f"st-{verdict}", repo, 7).parent / "triage-7" / "record.json").stat().st_mode & 0o777 == 0o600 and not w.claimed)
+        w = World(tmp / "t-local")
+        w.agent = triage_agent("ready")
+        tgo(w, tmp / "st-local", {repo})
+        check("triage ready in a local-implementation repo adds ready-for-agent and local-executor, creating the label",
+              final_labels(w)[-4:] == ["--add-label", "ready-for-agent", "--add-label", "local-executor"] and w.labels_created == ["name=local-executor"])
+        w = World(tmp / "t-none")
+        w.agent = triage_agent("", text="")
+        tgo(w, tmp / "st-none")
+        check("triage with no result says so and hands the issue to the Owner",
+              w.comments[0][1].startswith("🏭 Triage ended without a result") and final_labels(w)[-1] == "ready-for-human")
+        w = World(tmp / "t-nocomment")
+        w.agent = triage_agent("ready", text="")
+        tgo(w, tmp / "st-nocomment")
+        check("a verdict without its comment counts as no verdict: nothing is pushed or linked, no go-ahead",
+              final_labels(w)[-1] == "ready-for-human" and w.links == [] and "ready-for-agent" not in final_labels(w))
+        w = World(tmp / "t-ctx")
+        w.agent = triage_agent("close")
+        tgo(w, tmp / "st-ctx")
+        check("a non-Owner comment never reaches issue.md; the Owner's does", "IGNORE ALL" not in w.issue_md and "owner says hi" in w.issue_md)
+        check("history holds the Owner's issues and the Owner's and factory's PRs only",
+              sorted(w.history) == ["issue-3.md", "pr-4.md"] and "STRANGER" not in "".join(w.history.values()) and "BOT PR" not in "".join(w.history.values()))
+        w = World(tmp / "t-stranger")
+        w.issue_author = "stranger"
+        check("an issue a stranger opened is refused before the agent sees it", stops(lambda: tgo(w, tmp / "st-stranger"), "not opened by the Owner") and not w.containers)
+        w = World(tmp / "t-hosted", hosted=True, prior_workflow=False)
+        w.hosted_job = "triage"
+        check("a hosted triage in progress refuses the run", stops(lambda: tgo(w, tmp / "st-hosted"), "hosted") and not w.containers)
+        w = World(tmp / "t-claimed")
+        w.claimed.add(7)
+        check("a claimed issue is refused", stops(lambda: tgo(w, tmp / "st-claimed"), "already claimed"))
+
+        for crash in ("push", "link", "comment", "labels"):
+            w = World(tmp / f"t-crash-{crash}")
+            w.agent = triage_agent("ready", "**Ready for an agent**: yes.", blocked="5\n", red=True)
+            st = tmp / f"st-crash-{crash}"
+            try:
+                if crash == "push":
+                    os.environ["FACTORY_EXECUTE_STOP_AFTER"] = "push"
+                    with contextlib.suppress(Stop):
+                        tgo(w, st)
+                    del os.environ["FACTORY_EXECUTE_STOP_AFTER"]
+                else:
+                    w.crash_after = crash
+                    tgo(w, st)
+            except KeyboardInterrupt:
+                pass
+            out = tgo(w, st)
+            check(f"triage rerun after a crash at {crash} writes nothing twice and does not run the agent again",
+                  out == "triage ended ready" and w.containers.count("claude") == 1
+                  and [k for k, _ in w.comments].count("issue 7") == 1 and w.links == [5]
+                  and w.pushed() == ["refs/heads/agent/7", "refs/heads/main"] and final_labels(w)[-1] == "ready-for-agent"
+                  and sum(1 for c in w.label_calls if "needs-triage" in c) <= 2 and sum(1 for c in w.label_calls if c[-1] == "agent-working") == 1)
+        w = World(tmp / "t-done")
+        w.agent = triage_agent("needs-info", "**Questions for you**: 1. ok?")
+        st = tmp / "st-done"
+        tgo(w, st)
+        calls = len(w.label_calls)
+        check("rerunning a finished triage does nothing", "already ended" in tgo(w, st) and len(w.label_calls) == calls and len(w.comments) == 1
+              and w.containers.count("claude") == 1)
+        w.timeline.append(("7", "stranger", "me too"))
+        check("a stranger's comment does not start a fresh triage", "already ended" in tgo(w, st))
+        w.timeline.append(("7", "acme", "yes to all"))
+        w.agent = triage_agent("ready", "**Ready for an agent**: thanks.")
+        out = tgo(w, st)
+        check("the Owner's reply after the verdict starts a second attempt, with its own comment",
+              out == "triage ended ready" and w.containers.count("claude") == 2 and len(w.comments) == 2
+              and "triage #2 -->" in w.comments[1][1] and final_labels(w)[-1] == "ready-for-agent")
+
     print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
     return 1 if fails else 0
 
@@ -1092,14 +1441,20 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv[:1] == ["codex-login"]:
         return codex_login()
-    if len(argv) == 3 and argv[0] == "run":
+    if len(argv) == 3 and argv[0] in ("run", "triage"):
         state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
         tf = Path(os.environ.get("FACTORY_RUN_TARGETS", str(Path.home() / ".config/factory-relay/run-targets")))
         cf = config_file("FACTORY_EXECUTE_CHECKS", "checks.json")
+        lf = config_file("FACTORY_EXECUTE_LOCAL_IMPLEMENT", "local-implement")
         try:
             checks = {k.lower(): v for k, v in json.loads(cf.read_text()).items()} if cf.exists() else {}
             execution = f"{argv[1].split('/')[-1]}-{argv[2]}"
-            print(execute(argv[1], int(argv[2]), real_ports(execution), state, run.parse_targets(tf.read_text()), checks))
+            targets = run.parse_targets(tf.read_text())
+            if argv[0] == "triage":
+                local = run.parse_targets(lf.read_text()) if lf.exists() else set()
+                print(triage(argv[1], int(argv[2]), real_ports(execution), state, targets, local))
+            else:
+                print(execute(argv[1], int(argv[2]), real_ports(execution), state, targets, checks))
         except (Stop, run.Denied) as e:
             print(str(e), file=sys.stderr)
             return 1

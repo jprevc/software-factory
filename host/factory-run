@@ -35,7 +35,7 @@ REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 EXECUTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 BRANCH_RE = re.compile(r"^agent/[0-9]+$")
 CHECKPOINT_FIELDS = ("objectives", "constraints", "decisions", "completed", "remaining", "files", "commits", "checks", "problems")
-TERMINAL = ("pr-opened", "needs-info", "stuck", "failed", "cancelled")
+TERMINAL = ("pr-opened", "triaged", "needs-info", "stuck", "failed", "cancelled")
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 
 
