@@ -83,3 +83,12 @@ The factory installs nothing here; the Owner does, during the cutover.
 ## Opening an Agent PR in a VS Code worktree
 
 Each browser opts in on the Config tab, under "This browser", which sets a long-lived cookie. With it, open Agent PRs get an icon button on Now's Cards and on their Activity thread header, linking to `wt:<encoded PR URL>`. Without it, nothing shows. The desktop must handle the `wt:` scheme: the setup line is in the Owner's `~/git/home/docs/workstation.md`, in another repo.
+
+## Board history migration (stage 6)
+
+`python manage.py board_history` moves the private Board's incidents, retros, reports and security findings into `BoardRecord`s. Export the Board first: `gh issue list --repo OWNER/factory-board --state all --limit 1000 --json number,title,body,labels,state,createdAt,closedAt,comments > board.json` (keep the file off the public tracker).
+
+- `import board.json`: idempotent; rerun on a fresh export to replay changes made during the transition. It prints counts only. A dangling link or a count mismatch exits non-zero and records the run as `paused`: nothing is deleted and the Board stays the prior store.
+- `backup DEST --passphrase-file F`: writes an AES-256 (GnuPG, authenticated) copy, owner-only, to `DEST`. Point `DEST` at storage off the host; the passphrase file lives elsewhere.
+- `verify-restore FILE --passphrase-file F`: decrypts and compares with the store. `restore FILE` rebuilds an empty store.
+- `status`: `ready to retire` is true only after a clean import and a matching restore. Retiring the Board is the final transfer's job, not this command's.

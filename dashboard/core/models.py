@@ -764,3 +764,55 @@ class Advice(models.Model):
     def __str__(self) -> str:
         """Returns the kind, direction and status."""
         return f"{self.kind} {self.requester}->{self.adviser}: {self.status}"
+
+
+class BoardRecord(models.Model):
+    """One incident, retro, report or security finding moved from the private Board, with where it came from.
+
+    Private: nothing here is served by a page or sent in a report; the Board's text stays in this table and its encrypted backups.
+    """
+
+    board = models.CharField(max_length=100)  # the source repo, owner/name: provenance
+    number = models.PositiveIntegerField()  # its issue number there
+    kind = models.CharField(max_length=10)  # incident, security, retro or report
+    title = models.CharField(max_length=300, default="")
+    body = models.TextField(default="", blank=True)
+    state = models.CharField(max_length=10, default="")
+    labels = models.JSONField(default=list)
+    comments = models.JSONField(default=list)  # author, text and time of each, as the Board had them
+    links = models.JSONField(default=list)  # Board issue numbers it names
+    external_links = models.JSONField(default=list)  # owner/repo#N it names in the app repos
+    opened_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    content_hash = models.CharField(max_length=64)  # of everything above, so a repeat import and a restore can tell what changed
+
+    class Meta:
+        ordering = ["board", "number"]
+        constraints = [models.UniqueConstraint(fields=["board", "number"], name="one_record_per_board_issue")]
+
+    def __str__(self) -> str:
+        """Returns the source and kind, never the text."""
+        return f"{self.board}#{self.number} ({self.kind})"
+
+
+class BoardImport(models.Model):
+    """One run of the Board migration: numbers only, and whether it reconciled (verified) or must pause."""
+
+    board = models.CharField(max_length=100)
+    at = models.DateTimeField()
+    source_total = models.PositiveIntegerField()
+    classified = models.PositiveIntegerField()
+    skipped = models.PositiveIntegerField()
+    created = models.PositiveIntegerField()
+    updated = models.PositiveIntegerField()
+    unchanged = models.PositiveIntegerField()
+    discrepancies = models.JSONField(default=list)  # sentences with counts, no record text
+    status = models.CharField(max_length=10)  # verified or paused
+    restore_verified_at = models.DateTimeField(null=True, blank=True)  # a backup of this store was decrypted and matched it
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the board and status."""
+        return f"{self.board} import: {self.status}"
