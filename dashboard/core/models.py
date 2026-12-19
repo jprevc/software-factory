@@ -870,3 +870,43 @@ class TaskOutcome(models.Model):
     def __str__(self) -> str:
         """Returns the Task the outcome belongs to."""
         return f"outcome of {self.task}"
+
+
+class ReviewSession(models.Model):
+    """One Owner sitting with interactive Codex over the pending reviews: private, so the Owner's minutes can be measured."""
+
+    started_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self) -> str:
+        """Returns when the session started."""
+        return f"review session {self.started_at:%Y-%m-%d %H:%M}"
+
+
+class ReviewRequest(models.Model):
+    """A Codex review a public repo's Claude-only PR needs, at one revision, waiting for an interactive session.
+
+    It stays `pending` until a verdict is recorded; a push makes it `stale`. Only a recorded verdict (clean or findings) is evidence of a
+    review: a session that could not read the change leaves the request pending with `blocked` counted.
+    """
+
+    repo = models.CharField(max_length=200)
+    number = models.PositiveIntegerField()  # the PR
+    revision = models.CharField(max_length=64)
+    status = models.CharField(max_length=10, default="pending")  # pending, stale, clean or findings
+    queued_at = models.DateTimeField()
+    notified_at = models.DateTimeField(null=True, blank=True)
+    session = models.ForeignKey(ReviewSession, null=True, blank=True, on_delete=models.SET_NULL, related_name="requests")
+    workspace = models.CharField(max_length=500, blank=True)  # this request's own read-only checkout
+    blocked = models.PositiveIntegerField(default=0)  # sessions that could not read the change
+    findings = models.JSONField(default=list)  # config/review-schema.json's findings
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["queued_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["repo", "number", "revision"], name="one_review_per_revision")]
+
+    def __str__(self) -> str:
+        """Returns the PR, its revision and the status."""
+        return f"{self.repo}#{self.number}@{self.revision[:7]}: {self.status}"

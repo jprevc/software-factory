@@ -1,5 +1,10 @@
 {% extends "core/base.html" %}
 {% block content %}
+<section aria-labelledby="review-queue"><h2 id="review-queue">Codex review queue</h2>
+{% if not reviews.length and not reviews.minutes %}<p class="empty">No public PR waits for an interactive Codex review.</p>{% else %}
+<p>{{ reviews.length }} waiting. Owner time: {{ reviews.total_minutes }} min over {{ reviews.minutes|length }} session{{ reviews.minutes|length|pluralize }}{% if reviews.minutes %} ({% for m in reviews.minutes %}{{ m }}{% if not forloop.last %}, {% endif %}{% endfor %} min){% endif %}. Kept here only.</p>
+{% if reviews.ages %}<ul>{% for request, age in reviews.ages %}<li>{{ request.repo }}#{{ request.number }} at {{ request.revision|slice:":7" }}: waiting {{ age }} min, no verdict yet{% if request.blocked %}; {{ request.blocked }} session{{ request.blocked|pluralize }} could not read it{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% endif %}</section>
 {% if control.paused %}<p class="banner">Paused{% if control.reason %}: {{ control.reason }}{% endif %}. Nothing new starts or resumes until the Owner resumes the scheduler.</p>{% endif %}
 {% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
 <table>

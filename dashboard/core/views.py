@@ -25,7 +25,16 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, evaluation, inbox, model_setting, numbers, policy, triage
+from . import (
+    capacity_store,
+    evaluation,
+    inbox,
+    model_setting,
+    numbers,
+    policy,
+    review_queue,
+    triage,
+)
 from . import report as rep
 from .charts import (
     Lane,
@@ -494,6 +503,7 @@ def tasks(request: HttpRequest) -> HttpResponse:
     held = {(r.repo, r.number): (r.question, r.history[-1]["id"] if r.history else "") for r in Triage.objects.exclude(question="")}
     context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "question": held.get((t.repo, t.number), ("", ""))[0], "token": held.get((t.repo, t.number), ("", ""))[1], "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
+    context["reviews"] = review_queue.measure(now=now)
     return render(request, "core/tasks.html", context)
 
 

@@ -114,6 +114,7 @@ class Ports:
     claude_token: Callable[[], str]
     box: Box
     now: Callable[[], dt.datetime]
+    enqueue_review: Callable[[str, int, str], str]      # (repo, PR number, revision) -> "" for a private repo, else the queue's status
 
 
 def hosted_active(gh: Callable[..., str], repo: str, issue: int) -> bool:
@@ -465,6 +466,16 @@ def reviewed(repo: str, pr: str, default: str, ports: Ports, sdir: Path, repo_di
         post(old)  # posted already, or the run died between recording it and posting it
         return f"pr {pr}; review already recorded"
     revision = run.git(repo_dir, "rev-parse", "HEAD").strip()
+    # Public Codex work stays interactive: the review waits in the dashboard's queue until the Owner runs it. It never times into approval.
+    queued = ports.enqueue_review(repo, number, revision)
+    if queued in ("clean", "findings"):  # the Owner already recorded the verdict, and the queue posted it
+        run.add_validation(rec, "review", True, queued)
+        save(sdir, rec)
+        return f"pr {pr}; review {queued}, recorded from the interactive queue; handed to hosted stewardship"
+    if queued:
+        run.add_validation(rec, "review", False, "queued")
+        save(sdir, rec)
+        return f"pr {pr}; review queued for an interactive Codex session"
     choice = review.choose_reviewer([{"vendor": a, "edited": True} for a in rec["authors"]], [REVIEWER])
     if choice["waiting"]:
         run.write_private(done, {"status": "absent"})
@@ -643,6 +654,21 @@ def real_ports(execution: str) -> Ports:  # pragma: no cover - the live pilot is
     p = Ports()
     p.now = lambda: dt.datetime.now(dt.UTC)
 
+    def enqueue_review(repo: str, number: int, revision: str) -> str:
+        """Asks the dashboard's `reviews queue`: a public repo is queued, a private one is reviewed here. A dashboard that
+        cannot be reached leaves the review to the Owner (the same stop as an unrunnable review), never to a silent pass.
+        FACTORY_PRIVATE_REPOS must be set here as on the dashboard: unset, every repo would look public."""
+        if "FACTORY_PRIVATE_REPOS" not in os.environ:
+            raise Stop(f"{STOP} (FACTORY_PRIVATE_REPOS is not set, so the repo's visibility is unknown)")
+        checkout = Path(os.environ.get("FACTORY_CHECKOUT", str(Path.home() / "Documents/git/software-factory")))
+        cp = subprocess.run(["uv", "run", "--no-sync", "python", "manage.py", "reviews", "queue", repo, str(number), revision],
+                            cwd=checkout / "dashboard", capture_output=True, text=True, check=False)
+        if cp.returncode:
+            raise Stop(f"{STOP} (the review queue is unreachable: {cp.stderr.strip()[-200:]})")
+        out = cp.stdout.strip()
+        return "" if out == "private" else out.split()[-1] if out.startswith("recorded") else "pending"
+    p.enqueue_review = enqueue_review
+
     def gh(token: str, *a: str) -> str:
         return subprocess.run(["gh", *a], capture_output=True, text=True, check=True,
                               env={**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"}).stdout
@@ -766,6 +792,8 @@ def selftest() -> int:
         """A local bare repo plus a recording GitHub stub."""
         def __init__(self, tmp: Path, hosted: bool = False, codex_fails: bool = False, prior_workflow: bool = False) -> None:
             self.hosted, self.codex_fails, self.check_passes, self.codex_blocked = hosted, codex_fails, True, False
+            self.public = False
+            self.queued: list[tuple[str, int, str]] = []
             self.bare = tmp / "remote.git"
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
             seed = tmp / "seed"
@@ -857,6 +885,12 @@ def selftest() -> int:
             p.minter = lambda req: {"token": "ghs_minted", "repositories": [{"full_name": repo}], "permissions": req["permissions"], "expires_at": req["expires_at"]}
             p.claude_token = lambda: "sk-claude"
             p.box = w.box
+
+            def enqueue_review(r: str, n: int, rev: str) -> str:
+                if w.public:
+                    w.queued.append((r, n, rev))
+                return "pending" if w.public else ""
+            p.enqueue_review = enqueue_review
             return p
 
         def pushed(self) -> list[str]:
@@ -1049,6 +1083,13 @@ def selftest() -> int:
         rv_stop = stops(lambda: go(w, tmp / "sk"), "interactively")
         rv = json.loads((state_path(tmp / "sk", repo, 7) / "review.json").read_text())
         check("an unrunnable review stops with an Owner action and is recorded absent", rv_stop and rv["status"] == "absent" and len(w.prs) == 1)
+
+        # A public repo's review is queued for an interactive session: Codex does not run and nothing is posted.
+        w = World(tmp / "pq")
+        w.public = True
+        out = go(w, tmp / "spq")
+        check("a public repo's review is queued, not run, and posts nothing", len(w.queued) == 1 and w.queued[0][1] == 9 and "queued" in out
+              and "codex" not in w.containers and not any(k.startswith("pr ") for k, _ in w.comments) and not (state_path(tmp / "spq", repo, 7) / "review.json").exists())
 
         # The reviewer ran but could not read the change: recorded absent, never as a finding.
         w = World(tmp / "l")

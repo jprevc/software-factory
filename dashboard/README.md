@@ -31,6 +31,10 @@ Each pass judges the queued Tasks in order (an Owner override, then the lane urg
 
 On start the scheduler checks each running Task's worker before replaying anything. A worker that survived is kept (**Recovering** ends). A lost worker with no unconfirmed remote write resumes once (**Waiting to resume**, then running). Anything uncertain, a second loss or an unreadable worker ref, shows **Owner action required** with the last confirmed evidence, and holds the slot until the Owner cancels it. Run `scheduler run --once` to try it with fixtures.
 
+## Codex review queue
+
+Public Codex work stays interactive, so for a repo not named in `FACTORY_PRIVATE_REPOS` the local executor queues a `ReviewRequest` for the PR at its revision (`manage.py reviews queue REPO PR REVISION`) and the Owner gets an ntfy notice naming the PR, nothing else. A push makes the pending request stale and queues a new one. `manage.py reviews session` opens an Owner session: one read-only workspace per pending request, at its own revision, under `FACTORY_REVIEW_WORKSPACES` (default `~/.local/state/factory-dashboard/reviews`; revisions come from `https://github.com/{repo}.git`, or `FACTORY_REVIEW_SOURCE`). Review each in one interactive Codex session, write its verdict in `config/review-schema.json`'s shape, and run `reviews record ID verdict.json` (posted once to the PR), then `reviews done SESSION_ID`. A request stays pending until a verdict is recorded; `reviewed: false` is missing evidence, not a clean review. Queue length, each request's age and the Owner's minutes per session are shown on the Tasks tab and appear in no notification or comment. The executor needs the same `FACTORY_PRIVATE_REPOS` as the dashboard (it stops when unset), and `manage.py inbox` retries a notice that failed to send.
+
 ## Diagnostics
 
     uv run --project dashboard python manage.py diagnostics <project> <directory>
