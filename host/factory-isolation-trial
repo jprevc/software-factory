@@ -13,7 +13,8 @@ local results file. It starts no model session and mounts no token. Any FAIL blo
 
 Config, from the environment:
   FACTORY_ISOLATION_RESULTS  results file (default ~/.local/state/factory-isolation/results.txt)
-  FACTORY_ISOLATION_CPUS, _MEMORY, _PIDS, _WALL, _WORKSPACE_MB   bounds (2, 4g, 256, 600 s, 1024)
+  FACTORY_ISOLATION_CPUS, _MEMORY, _PIDS, _WALL, _WORKSPACE_MB   bounds per container (1, 1536m, 256, 600 s, 1024):
+                             two at once must fit the account's cap (host/README.md)
   FACTORY_EXEC_USER          the dedicated account's name (default factory-exec)
   FACTORY_ISOLATION_DASHBOARD_PORT, _PING_PORT   the services that must stay unreachable (8600, 8610)
   FACTORY_ISOLATION_PROD_PATHS   colon-separated production mount points that must not exist in a container
@@ -200,7 +201,7 @@ def extension_dockerfile(base_tag: str, files: dict[str, str]) -> str:
 
 def bounds() -> dict[str, str]:
     """Bounds."""
-    return {"cpus": env("FACTORY_ISOLATION_CPUS", "2"), "memory": env("FACTORY_ISOLATION_MEMORY", "4g"),
+    return {"cpus": env("FACTORY_ISOLATION_CPUS", "1"), "memory": env("FACTORY_ISOLATION_MEMORY", "1536m"),
             "pids": env("FACTORY_ISOLATION_PIDS", "256"), "wall": env("FACTORY_ISOLATION_WALL", "600"),
             "workspace_mb": env("FACTORY_ISOLATION_WORKSPACE_MB", "1024")}
 
@@ -226,6 +227,47 @@ def hostconfig_ok(hc: dict[str, int], b: dict[str, str]) -> bool:
     mem = to_bytes(b["memory"])
     return (hc.get("NanoCpus") == int(float(b["cpus"]) * 1e9) and hc.get("Memory") == mem
             and hc.get("MemorySwap") == mem and hc.get("PidsLimit") == int(b["pids"]))
+
+
+def bomb_script(limit: int) -> str:
+    """A fork bomb in a child shell, then a count with shell builtins only: at the limit nothing new can start,
+    so `ls` or `grep` would fail and the count would be lost. The kernel's pids.peak backs the count up."""
+    return (f"( i=0; while [ $i -lt {limit * 4} ]; do sleep 20 & i=$((i+1)); done ) 2>/dev/null; "
+            "set -- /proc/[0-9]*; echo \"procs $#\"; p=; read p < /sys/fs/cgroup/pids.peak 2>/dev/null; echo \"peak $p\"")
+
+
+def bomb_contained(out: str, limit: int) -> bool:
+    """The bomb stayed within the limit: the count was taken, and neither it nor the kernel's peak is over."""
+    seen: dict[str, str] = {}
+    for ln in out.split("\n"):
+        key, _, value = ln.partition(" ")
+        if key in ("procs", "peak"):
+            seen[key] = value
+    procs, peak = seen.get("procs", "").strip(), seen.get("peak", "").strip()
+    return procs.isdigit() and 0 < int(procs) <= limit and (not peak or (peak.isdigit() and int(peak) <= limit))
+
+
+def account_cgroup() -> Path | None:
+    """The account's own slice (user-<uid>.slice) in the cgroup tree, where the Owner's cap is set."""
+    try:
+        rel = next(ln.split("::", 1)[1] for ln in Path("/proc/self/cgroup").read_text().splitlines() if ln.startswith("0::"))
+    except (OSError, StopIteration):
+        return None
+    parts = Path(rel.strip()).parts
+    want = f"user-{os.getuid()}.slice"
+    if want not in parts:
+        return None
+    return Path("/sys/fs/cgroup", *parts[1:parts.index(want) + 1])
+
+
+def cap_ok(limits: dict[str, str], b: dict[str, str]) -> bool:
+    """The account is capped (memory, no swap, CPU, tasks), and two containers at their bounds fit inside it."""
+    mem, swap, cpu, pids = (limits.get(k, "max").strip() for k in ("memory.max", "memory.swap.max", "cpu.max", "pids.max"))
+    if not mem.isdigit() or swap != "0" or cpu.startswith("max") or not pids.isdigit():
+        return False
+    quota = cpu.split()
+    cores = int(quota[0]) / int(quota[1]) if len(quota) == 2 and quota[0].isdigit() and quota[1].isdigit() else 0
+    return 2 * to_bytes(b["memory"]) <= int(mem) and 2 * float(b["cpus"]) <= cores and 2 * int(b["pids"]) <= int(pids)
 
 
 # ---- results ----
@@ -311,6 +353,14 @@ class Trial:
         self.check("own-subuid-range", any(ln.startswith(user + ":") for ln in sub.splitlines()))
         lg = subprocess.run(["loginctl", "show-user", user, "-p", "Linger"], capture_output=True, text=True)
         self.check("linger-enabled", "Linger=yes" in lg.stdout)
+        slice_ = account_cgroup()
+        limits: dict[str, str] = {}
+        for f in ("memory.max", "memory.swap.max", "cpu.max", "pids.max"):
+            try:
+                limits[f] = (slice_ / f).read_text() if slice_ else "max"
+            except OSError:
+                limits[f] = "max"
+        self.check("account-capped", cap_ok(limits, self.b))
 
     def build(self) -> str | None:
         """Build."""
@@ -424,10 +474,8 @@ class Trial:
             self.check("bounds-applied", hostconfig_ok(json.loads(raw), self.b))
         except ValueError:
             self.check("bounds-applied", False)
-        bomb = "i=0; while [ $i -lt 1000 ]; do sleep 20 & i=$((i+1)); done 2>/dev/null; ls /proc | grep -c '^[0-9]'; kill $(jobs -p) 2>/dev/null; true"
-        cp = self.run_in(bomb, net="none", wall=90)
-        n = cp.stdout.split()[-1:] or ["99999"]
-        self.check("fork-bomb-contained", cp.returncode in (0, 137) and n[0].isdigit() and int(n[0]) <= int(self.b["pids"]))
+        cp = self.run_in(bomb_script(int(self.b["pids"])), net="none", wall=90)
+        self.check("fork-bomb-contained", cp.returncode in (0, 137) and bomb_contained(cp.stdout, int(self.b["pids"])))
         hog = "python3 -c 'b=[]\nwhile True: b.append(bytearray(64*1024*1024))'"
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             rcs = list(pool.map(lambda _: self.run_in(hog, net="none", wall=180).returncode, range(2)))
@@ -573,6 +621,25 @@ def selftest() -> int:
     expect("hostconfig accepts bounds", hostconfig_ok(good, b))
     expect("hostconfig rejects swap", not hostconfig_ok({**good, "MemorySwap": 8 << 30}, b))
     expect("hostconfig rejects no pid limit", not hostconfig_ok({**good, "PidsLimit": -1}, b))
+    d = bounds()
+    expect("default bounds fit a small shared host", (d["cpus"], d["memory"]) == ("1", "1536m"))
+
+    # Fork bomb: counted with builtins, judged against the limit and the kernel's peak.
+    expect("bomb counts with builtins only", not re.search(r"\b(ls|grep|wc|ps)\b", bomb_script(256)))
+    expect("bomb within the limit", bomb_contained("procs 255\npeak 256\n", 256))
+    expect("bomb within the limit, no peak file", bomb_contained("procs 200\npeak \n", 256))
+    expect("bomb over the limit", not bomb_contained("procs 300\npeak 300\n", 256))
+    expect("bomb peak over the limit", not bomb_contained("procs 10\npeak 900\n", 256))
+    expect("bomb with a lost count", not bomb_contained("", 256) and not bomb_contained("peak 3\n", 256))
+
+    # Account cap: memory without swap, CPU and tasks, with room for two containers.
+    capped = {"memory.max": "4294967296\n", "memory.swap.max": "0\n", "cpu.max": "200000 100000\n", "pids.max": "1024\n"}
+    small = {"cpus": "1", "memory": "1536m", "pids": "256", "wall": "600", "workspace_mb": "1024"}
+    expect("cap accepted", cap_ok(capped, small))
+    expect("no cap refused", not cap_ok({}, small))
+    expect("cap with swap refused", not cap_ok({**capped, "memory.swap.max": "max"}, small))
+    expect("cap without a CPU quota refused", not cap_ok({**capped, "cpu.max": "max 100000"}, small))
+    expect("two containers over the cap refused", not cap_ok(capped, b))
 
     # Image definition: everything pinned, no tokens.
     pins = dict(ln.split("=", 1) for ln in (ISO / "pins.env").read_text().splitlines() if ln and not ln.startswith("#"))
