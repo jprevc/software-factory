@@ -221,12 +221,12 @@ def test_an_unavailable_group_waits_and_is_not_redrawn(started: list[int]) -> No
     assert again.actual_profile == "claude-expert" and not again.mixed
 
 
-def test_a_group_policy_forbids_for_the_repo_is_not_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_public_repo_draws_its_codex_arm_too(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FACTORY_PRIVATE_REPOS")
-    start()  # one claude arm, one codex arm; the repo is public, so Codex may not serve it unattended
+    start()  # one claude arm, one codex arm; the repo is public, and Codex serves it unattended (ADR 0027)
     task = experiment_task()
     made, why = experiments.assignment_for(task, rng=random.Random(1))
-    assert made is None and "fewer than two" in why
+    assert made is not None, why
 
 
 def test_the_original_group_is_kept_when_the_owner_overrides(started: list[int]) -> None:

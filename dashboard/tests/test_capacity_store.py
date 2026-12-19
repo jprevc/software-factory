@@ -80,14 +80,13 @@ def test_a_partial_response_keeps_its_window_and_fails_the_missing_one(tmp_path:
     assert not capacity_store.eligibility(Provider.CODEX, public=False, mode=Mode.INTERACTIVE, now=timezone.now()).eligible
 
 
-def test_public_codex_stays_interactive_and_eligibility_is_apart_from_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_public_codex_is_eligible_unattended_and_eligibility_is_apart_from_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     both(tmp_path, monkeypatch, reading(0.1, 0.1), reading(0.1, 0.1))
     call_command("usage")
     now = timezone.now()
     assert capacity_store.eligibility(Provider.CODEX, public=True, mode=Mode.INTERACTIVE, now=now).eligible
-    blocked = capacity_store.eligibility(Provider.CODEX, public=True, mode=Mode.UNATTENDED, now=now)
-    assert not blocked.eligible and blocked.reasons == ["public Codex work stays interactive"]
-    assert all(w.usable for w in blocked.windows)  # capacity is there; the rule, not the reading, blocks it
+    unattended = capacity_store.eligibility(Provider.CODEX, public=True, mode=Mode.UNATTENDED, now=now)
+    assert unattended.eligible and unattended.reasons == [] and all(w.usable for w in unattended.windows)
 
 
 def test_an_expired_reading_is_stale_and_shows_as_history_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

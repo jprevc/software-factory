@@ -40,11 +40,10 @@ def both_windows(**reading_options: object) -> list[CapacityReading]:
     return [reading("five_hour", **reading_options), reading("seven_day", **reading_options)]  # type: ignore[arg-type]
 
 
-def test_public_codex_stays_interactive() -> None:
+def test_codex_serves_public_and_private_repos_unattended_and_interactively() -> None:
     readings = [reading(window, provider=Provider.CODEX) for window in ("five_hour", "seven_day")]
-    assert not provider_eligibility(
-        Provider.CODEX, public=True, mode=Mode.UNATTENDED, readings=readings, now=NOW
-    ).eligible
+    unattended = provider_eligibility(Provider.CODEX, public=True, mode=Mode.UNATTENDED, readings=readings, now=NOW)
+    assert unattended.eligible and unattended.reasons == []
     assert provider_eligibility(
         Provider.CODEX, public=True, mode=Mode.INTERACTIVE, readings=readings, now=NOW
     ).eligible

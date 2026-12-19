@@ -90,11 +90,11 @@ def test_fixed_below_the_minimum_or_unknown_is_rejected_with_a_reason() -> None:
     assert unknown.outcome is Outcome.REJECTED and "not one this factory knows" in unknown.blockers[0].text
 
 
-def test_public_codex_work_is_not_dispatched_unattended() -> None:
+def test_public_codex_work_is_dispatched_unattended() -> None:
     decision = decide(request(mode="fixed", profile="codex-expert", public=True), codex=both_windows(0.9))
-    assert decision.outcome is Outcome.REJECTED and "public Codex work stays interactive" in decision.blockers[0].text
+    assert decision.outcome is not Outcome.REJECTED and decision.profile is not None and decision.profile.name == "codex-expert"
     automatic = decide(request(public=True), claude=both_windows(0.1), codex=both_windows(0.9))
-    assert automatic.outcome is Outcome.QUEUED  # Codex is excluded, so only Claude's shortfall remains
+    assert automatic.profile is not None and automatic.profile.provider.value == "codex"  # Claude is short, so Codex takes it
 
 
 def test_each_local_constraint_blocks_and_the_slot_is_primary() -> None:

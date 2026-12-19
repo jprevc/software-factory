@@ -12,7 +12,7 @@ The [earlier reviews](orchestration-review-history.md) cover superseded drafts. 
 | Container isolation | High | Accepted |
 | Loss of host | High | Accepted |
 | Untrusted input | High | Accepted |
-| Interactive review queue | Medium | Partly accepted |
+| Interactive review queue | Medium | Partly accepted; superseded by ADR 0027 |
 | Missing capacity | Medium | Accepted |
 | System complexity | Medium | Declined |
 | Recovery and ingress | Medium | Accepted |
@@ -68,6 +68,8 @@ Filter feeds before delivery and test hostile comments in stewardship and discov
 **Codex response**
 
 Measure waits and group interactive reviews. **Declined automatic Codex authorship.** Public Codex implementation would also require interactive use and would override the approved selection policy. No review backlog cap.
+
+**Later:** superseded by ADR 0027. Unattended Codex login on public repos is allowed, so there is no interactive queue; public PRs get the unattended Codex review.
 
 </details>
 
