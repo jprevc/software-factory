@@ -152,3 +152,14 @@ Records and checkpoints are private state on the host and never go to a public t
 - **Owner view.** `render` shows authors, reviewer, counts, and per finding severity, rationale, response and correction, with rejections marked. Effort and tokens stay in the private record.
 
 `scripts/check` runs `factory-review selftest` (fixtures and a local repo, no network).
+
+## factory-steward: one local stewardship round (Stage 4)
+
+`host/factory-steward` decides what a steward round does with a PR's feedback, CI and conflicts, and keeps it to one writer.
+
+- **What counts.** `classify` keeps Owner comments as feedback. Third-party text, the factory's own replies, duplicate events, checks on a commit that is no longer the head and a repeated conflict are dropped with a reason. On a draft only Owner feedback acts: CI and conflicts wait. Owner notes starting `factory:` are kept apart as retrospective notes and never answered.
+- **Replies and validation.** `reply_targets` gives one reply per thread. `validate` refuses a fix unless the check passed on the head being handed back. `check_action` refuses approve, merge, close and request changes: only the Owner merges.
+- **Budget and escalation.** One task budget is shared by every round. After two unattended rounds in a row (no Owner feedback between them) the PR is escalated and waits for the Owner. Owner feedback resets the count; a spent budget stops everything.
+- **One writer.** `claim` takes a per-PR lease shared with hosted stewardship; the second writer is refused until it is released or expires.
+
+`scripts/check` runs `factory-steward selftest` (fixtures, no network). Moving live PRs from hosted stewardship is an Owner step that follows the Stage 4 acceptance and rollback conditions.
