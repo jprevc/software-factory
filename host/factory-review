@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""factory-review: one advisory independent review of an implementation, recorded before the Owner sees the PR.
+
+The executor calls these functions after an implementation is prepared as a PR (Stage 2, docs/orchestration-plan.md).
+It never merges, and it never asks for a second pass: only the Owner merges.
+
+  factory-review render RECORD.json   print the Owner-facing summary of a review record
+  factory-review selftest             fixture checks against a local repo; scripts/check runs this
+"""
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+VENDORS = ("claude", "codex")
+SEVERITIES = ("critical", "high", "medium", "low", "nit")
+DISPOSITIONS = ("accepted", "rejected")
+# A review is absent until it ran: a clean review is a recorded run with zero findings, never a missing one.
+STATUSES = ("absent", "waiting", "clean", "findings", "evaluated")
+
+
+class Denied(Exception):
+    """The step was refused; the message says which rule."""
+
+
+def iso(t: dt.datetime) -> str:
+    """Returns t as UTC text, second precision."""
+    return t.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---- who reviews ----
+
+def authors_of(attempts: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The vendors that directly edited the artifact in any attempt, retries included. Feedback alone gives no authorship."""
+    return {a["vendor"] for a in attempts if a.get("edited")}
+
+
+def choose_reviewer(attempts: Iterable[Mapping[str, Any]], eligible: Iterable[str]) -> dict[str, Any]:
+    """Picks the reviewing vendor: never an author; either only when both wrote it (marked shared); otherwise wait.
+
+    Supporting work always uses Automatic, so no preference or Fixed setting is taken: eligible is the whole input.
+    Returns {"vendor": str|None, "shared": bool, "waiting": bool, "authors": [...]}.
+    """
+    authors = authors_of(attempts)
+    if not authors:
+        raise Denied("no author recorded: an implementation has at least one editing vendor")
+    unknown = authors - set(VENDORS)
+    if unknown:
+        raise Denied(f"unknown vendor {sorted(unknown)}")
+    pool = [v for v in VENDORS if v in set(eligible)]
+    shared = authors == set(VENDORS)
+    candidates = pool if shared else [v for v in pool if v not in authors]
+    out: dict[str, Any] = {"authors": sorted(authors), "shared": shared}
+    if not candidates:
+        # Wait for an eligible reviewer: a missing review never passes as a clean one, and the author never reviews itself.
+        return {**out, "vendor": None, "waiting": True}
+    # Prefer the vendor that did not write the most, so a shared review leans away from the heavier author.
+    weight = {v: sum(1 for a in attempts if a.get("edited") and a["vendor"] == v) for v in VENDORS}
+    return {**out, "vendor": min(candidates, key=lambda v: (weight[v], VENDORS.index(v))), "waiting": False}
+
+
+# ---- the clean workspace ----
+
+def git(cwd: Path, *args: str) -> str:
+    """Runs git in cwd with no hooks and no global config, and returns stdout."""
+    r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    if r.returncode:
+        raise Denied(f"git {args[0]} failed: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def clean_workspace(source: str, revision: str, dest: Path) -> Path:
+    """Checks out exactly the recorded revision, and only it, into a new empty directory for the reviewer.
+
+    Nothing of the implementation's workspace comes along: no untracked files, no session state, no other branches.
+    """
+    if dest.exists() and any(dest.iterdir()):
+        raise Denied("review workspace must start empty")
+    dest.mkdir(parents=True, exist_ok=True)
+    git(dest, "init", "-q")
+    git(dest, "fetch", "-q", "--no-tags", source, revision)
+    git(dest, "checkout", "-q", "--detach", "FETCH_HEAD")
+    if git(dest, "rev-parse", "HEAD").strip() != git(dest, "rev-parse", revision + "^{commit}").strip():
+        raise Denied("review workspace is not at the recorded revision")
+    return dest
+
+
+# ---- the review record ----
+
+def new_review(revision: str, profile: Mapping[str, Any], choice: Mapping[str, Any], effort: Mapping[str, Any]) -> dict[str, Any]:
+    """Starts a review for revision. profile (provider, model, reasoning) and the implementation effort are kept for evaluation."""
+    for k in ("provider", "model", "reasoning"):
+        if not profile.get(k):
+            raise Denied(f"reviewer profile needs {k}")
+    if choice.get("waiting") or not choice.get("vendor"):
+        raise Denied("no eligible reviewer: the review waits")
+    if profile["provider"] != choice["vendor"]:
+        raise Denied("the profile is not the chosen vendor")
+    return {"revision": revision, "status": "waiting", "reviewer": dict(profile), "authors": list(choice["authors"]),
+            "shared_authorship": bool(choice["shared"]), "implementation_effort": dict(effort), "findings": [],
+            "checks": [], "second_pass_required": False, "merged_by_factory": False}
+
+
+def record_result(rev: dict[str, Any], findings: list[Mapping[str, Any]], now: dt.datetime) -> None:
+    """Records what the reviewer returned. Zero findings is the clean review, recorded explicitly."""
+    if rev["status"] != "waiting":
+        raise Denied("the review already has a result")
+    out = []
+    for i, f in enumerate(findings, 1):
+        if f.get("severity") not in SEVERITIES:
+            raise Denied(f"finding {i}: severity must be one of {SEVERITIES}")
+        if not f.get("rationale"):
+            raise Denied(f"finding {i}: a rationale is required")
+        out.append({"id": i, "severity": f["severity"], "rationale": f["rationale"], "disposition": None, "response": None, "correction": None})
+    rev["findings"] = out
+    rev["status"] = "findings" if out else "clean"
+    rev["reviewed_at"] = iso(now)
+
+
+def evaluate(rev: dict[str, Any], finding_id: int, disposition: str, response: str, correction: str | None = None) -> None:
+    """The author's call on one finding: accepted needs the correction commit, rejected needs the reasons."""
+    if disposition not in DISPOSITIONS:
+        raise Denied(f"disposition must be one of {DISPOSITIONS}")
+    if not response.strip():
+        raise Denied("a response is required for every finding")
+    if disposition == "accepted" and not correction:
+        raise Denied("an accepted finding names its correction")
+    if disposition == "rejected" and correction:
+        raise Denied("a rejected finding has no correction")
+    for f in rev["findings"]:
+        if f["id"] == finding_id:
+            f.update(disposition=disposition, response=response, correction=correction)
+            return
+    raise Denied(f"no finding {finding_id}")
+
+
+def run_final_checks(rev: dict[str, Any], command: str, revision: str, passed: bool, summary: str) -> None:
+    """Records the full check on revision, which must be the revision after the accepted corrections."""
+    rev["checks"].append({"command": command, "revision": revision, "passed": passed, "summary": summary})
+
+
+def finish(rev: dict[str, Any], final_revision: str, corrections_applied: Iterable[str], now: dt.datetime) -> None:
+    """Hands the PR to the Owner. Refused until every finding has a disposition and the checks passed on the final revision.
+
+    This is the end: there is no repeat pass, and nothing here merges.
+    """
+    if rev["status"] == "waiting":
+        raise Denied("the review has no result yet: absent evidence is not a clean review")
+    open_ = [f["id"] for f in rev["findings"] if not f["disposition"]]
+    if open_:
+        raise Denied(f"findings without a disposition: {open_}")
+    applied = set(corrections_applied)
+    missing = [f["id"] for f in rev["findings"] if f["disposition"] == "accepted" and f["correction"] not in applied]
+    if missing:
+        raise Denied(f"accepted findings whose correction is not on the branch: {missing}")
+    last = rev["checks"][-1] if rev["checks"] else None
+    if not last or last["revision"] != final_revision or not last["passed"]:
+        raise Denied("the final checks have not passed on the final revision, after the corrections")
+    rev["final_revision"] = final_revision
+    rev["status"] = "evaluated"
+    rev["handed_to_owner_at"] = iso(now)
+
+
+# ---- what the Owner sees ----
+
+def counts(rev: Mapping[str, Any]) -> dict[str, int]:
+    """Totals by severity and by disposition."""
+    out = {"total": len(rev["findings"]), "accepted": 0, "rejected": 0, "open": 0}
+    for s in SEVERITIES:
+        out[s] = sum(1 for f in rev["findings"] if f["severity"] == s)
+    for f in rev["findings"]:
+        out[f["disposition"] or "open"] += 1
+    return out
+
+
+def render(rev: Mapping[str, Any]) -> str:
+    """Owner-facing Markdown: authors, reviewer, counts, and per finding severity, disposition, rationale and response.
+
+    Rejections are marked. Private measurements (effort, tokens) are not here: they stay in the record.
+    """
+    r = rev["reviewer"]
+    shared = " (shared authorship: both vendors wrote this)" if rev["shared_authorship"] else ""
+    lines = [f"Authors: {', '.join(rev['authors'])}{shared}. Reviewer: {r['provider']} {r['model']}, reasoning {r['reasoning']}."]
+    if rev["status"] == "waiting":
+        return lines[0] + "\n\nReview: **absent**. It has not run, so nothing here says the code is clean."
+    c = counts(rev)
+    if not rev["findings"]:
+        lines.append("Review: **clean**. The reviewer ran on this revision and found nothing (0 findings).")
+    else:
+        sev = ", ".join(f"{c[s]} {s}" for s in SEVERITIES if c[s])
+        lines.append(f"Review: {c['total']} findings ({sev}); {c['accepted']} accepted, {c['rejected']} rejected, {c['open']} open.")
+    for f in rev["findings"]:
+        d = f["disposition"] or "open"
+        mark = "⚠️ **REJECTED**" if d == "rejected" else d
+        lines.append(f"\n<details><summary>#{f['id']} {f['severity']}: {mark}</summary>\n\n"
+                     f"Rationale: {f['rationale']}\n\nResponse: {f['response'] or '(none yet)'}\n\n"
+                     f"Correction: {f['correction'] or 'none'}\n</details>")
+    if rev["checks"]:
+        last = rev["checks"][-1]
+        lines.append(f"\nFinal checks on {last['revision'][:12]}: {'passed' if last['passed'] else 'FAILED'}, {last['summary']}")
+    lines.append("\nAdvisory only. No second pass is required, and only the Owner merges.")
+    return "\n".join(lines)
+
+
+# ---- selftest ----
+
+def selftest() -> int:
+    """Runs every fixture, prints PASS or FAIL per line, and returns 1 if any failed."""
+    fails: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            fails.append(name)
+
+    def denied(fn: Callable[[], object]) -> bool:
+        try:
+            fn()
+        except Denied:
+            return True
+        return False
+
+    now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+    both = ["claude", "codex"]
+    c1 = [{"vendor": "claude", "edited": True}]
+    check("a claude-written artifact goes to codex", choose_reviewer(c1, both)["vendor"] == "codex")
+    check("a codex-written artifact goes to claude", choose_reviewer([{"vendor": "codex", "edited": True}], both)["vendor"] == "claude")
+    retry = [{"vendor": "claude", "edited": True}, {"vendor": "codex", "edited": False}]
+    check("feedback alone gives no authorship", choose_reviewer(retry, both)["vendor"] == "codex" and choose_reviewer(retry, both)["authors"] == ["claude"])
+    check("an earlier retry's author still counts", choose_reviewer([{"vendor": "claude", "edited": True}, {"vendor": "claude", "edited": False}], both)["vendor"] == "codex")
+    shared = choose_reviewer([{"vendor": "claude", "edited": True}, {"vendor": "codex", "edited": True}], both)
+    check("both authors: either may review, marked shared", shared["shared"] and shared["vendor"] in both)
+    check("both authors: only one eligible still reviews", choose_reviewer([{"vendor": "claude", "edited": True}, {"vendor": "codex", "edited": True}], ["codex"])["vendor"] == "codex")
+    w = choose_reviewer(c1, ["claude"])
+    check("an ineligible independent vendor makes the review wait", w["waiting"] and w["vendor"] is None)
+    check("nobody eligible makes it wait", choose_reviewer(c1, [])["waiting"])
+    check("no author is refused", denied(lambda: choose_reviewer([{"vendor": "claude", "edited": False}], both)))
+    check("an unknown vendor is refused", denied(lambda: choose_reviewer([{"vendor": "gpt", "edited": True}], both)))
+
+    prof = {"provider": "codex", "model": "m", "reasoning": "high"}
+    effort = {"attempts": 2, "seconds": 900}
+    choice = choose_reviewer(c1, both)
+    check("a waiting review cannot start", denied(lambda: new_review("abc", prof, w, effort)))
+    check("a profile that is not the chosen vendor is refused", denied(lambda: new_review("abc", {**prof, "provider": "claude"}, choice, effort)))
+    check("a profile without reasoning is refused", denied(lambda: new_review("abc", {**prof, "reasoning": ""}, choice, effort)))
+
+    absent = new_review("abc", prof, choice, effort)
+    check("a review that has not run renders as absent, not clean", "**absent**" in render(absent) and "**clean**" not in render(absent))
+    check("an absent review cannot be handed over", denied(lambda: finish(absent, "abc", [], now)))
+    clean = new_review("abc", prof, choice, effort)
+    record_result(clean, [], now)
+    check("zero findings is recorded as clean", clean["status"] == "clean" and "**clean**" in render(clean) and "0 findings" in render(clean))
+    check("a second result is refused", denied(lambda: record_result(clean, [], now)))
+    check("clean needs final checks before handoff", denied(lambda: finish(clean, "abc", [], now)))
+    run_final_checks(clean, "scripts/check", "abc", True, "all passed")
+    finish(clean, "abc", [], now)
+    check("a clean review is handed over with no repeat required", clean["status"] == "evaluated" and clean["second_pass_required"] is False and clean["merged_by_factory"] is False)
+
+    rev = new_review("abc", prof, choice, effort)
+    check("a finding needs a valid severity", denied(lambda: record_result(rev, [{"severity": "urgent", "rationale": "x"}], now)))
+    check("a finding needs a rationale", denied(lambda: record_result(rev, [{"severity": "low"}], now)))
+    record_result(rev, [{"severity": "high", "rationale": "off by one"}, {"severity": "nit", "rationale": "naming"}], now)
+    check("findings are recorded with no disposition yet", rev["status"] == "findings" and counts(rev)["open"] == 2)
+    check("handoff waits for every disposition", denied(lambda: finish(rev, "def", [], now)))
+    check("an accepted finding names its correction", denied(lambda: evaluate(rev, 1, "accepted", "fixed")))
+    check("every finding needs a response", denied(lambda: evaluate(rev, 1, "accepted", " ", "c1")))
+    check("a rejected finding has no correction", denied(lambda: evaluate(rev, 2, "rejected", "style", "c9")))
+    check("an unknown finding is refused", denied(lambda: evaluate(rev, 9, "rejected", "no")))
+    evaluate(rev, 1, "accepted", "fixed the bound", "c1")
+    evaluate(rev, 2, "rejected", "matches the glossary")
+    check("a correction missing from the branch blocks handoff", denied(lambda: finish(rev, "def", [], now)))
+    check("checks that never ran block handoff", denied(lambda: finish(rev, "def", ["c1"], now)))
+    run_final_checks(rev, "scripts/check", "abc", True, "ok")
+    check("checks on the pre-correction revision do not count", denied(lambda: finish(rev, "def", ["c1"], now)))
+    run_final_checks(rev, "scripts/check", "def", False, "1 failed")
+    check("failing final checks block handoff", denied(lambda: finish(rev, "def", ["c1"], now)))
+    run_final_checks(rev, "scripts/check", "def", True, "all passed")
+    finish(rev, "def", ["c1"], now)
+    out = render(rev)
+    check("the summary shows severity, rationale, response and correction", all(s in out for s in ("high", "off by one", "fixed the bound", "c1")))
+    check("a rejection is highlighted", "⚠️ **REJECTED**" in out and out.count("REJECTED") == 1)
+    check("counts show severity and disposition", counts(rev)["high"] == 1 and counts(rev)["accepted"] == 1 and counts(rev)["rejected"] == 1)
+    check("the summary shows authors and the reviewer", "claude" in out and "codex m" in out)
+    check("the summary keeps private effort out", "900" not in out and "implementation_effort" not in out)
+    check("effort, profile and findings are kept for evaluation", rev["implementation_effort"] == effort and rev["reviewer"] == prof and len(rev["findings"]) == 2)
+    sh = new_review("abc", {**prof, "provider": shared["vendor"]}, shared, effort)
+    check("shared authorship is flagged", "shared authorship" in render(sh))
+
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        os.environ.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+                           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"})
+        src = root / "src"
+        src.mkdir()
+        git(src, "init", "-q", "-b", "main")
+        (src / "a.txt").write_text("1")
+        git(src, "add", "."), git(src, "commit", "-qm", "one")
+        first = git(src, "rev-parse", "HEAD").strip()
+        (src / "a.txt").write_text("2")
+        git(src, "commit", "-qam", "two")
+        (src / "notes.txt").write_text("session state")  # untracked: must not reach the reviewer
+        ws = clean_workspace(str(src), first, root / "review")
+        check("the reviewer gets exactly the recorded revision", git(ws, "rev-parse", "HEAD").strip() == first and (ws / "a.txt").read_text() == "1")
+        check("untracked implementation files do not come along", not (ws / "notes.txt").exists())
+        check("a used workspace is refused", denied(lambda: clean_workspace(str(src), first, ws)))
+        check("an unknown revision is refused", denied(lambda: clean_workspace(str(src), "0" * 40, root / "r2")))
+
+    print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    """Runs the command in argv and returns the exit status."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    if len(argv) == 2 and argv[0] == "render":
+        print(render(json.loads(Path(argv[1]).read_text())))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

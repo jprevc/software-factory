@@ -112,7 +112,10 @@ The run that reads a Report and changes at most two lines in this repo where a n
 ## Loop 5: code to pitches
 
 **Investigation**:
-The private record of one Sweep looking at one area of an App repo: the evidence it saw (only the Owner's and trusted words), the revision, and the outcome (proposed, asked, dismissed or nothing useful). The same evidence is not investigated again at the same revision; changed evidence is, and a newer revision is revisited after the cooldown. The Owner can name an area to go first, but never past an exclusion.
+The private record of one Sweep looking at one area of an App repo: the evidence it saw (only the Owner's and trusted words), the revision, and the outcome (proposed, probe, asked, dismissed or nothing useful). The same evidence is not investigated again at the same revision; changed evidence is, and a newer revision is revisited after the cooldown. The Owner can name an area to go first, but never past an exclusion.
+
+**Initiative policy**:
+How the dashboard routes what a Sweep found: implement it as a reviewed PR when the evidence is clear and the change reversible, investigate when the evidence is thin, ask the Owner (in the inbox) for an open product choice, a conflicting commitment or a one-way door, or dismiss it, always with a recorded reason. Complexity alone never asks. Work in another repo is a separate Task there with its own permissions, tests and PR. Discovered work draws on one shared budget, never starts more discovery, links at most two deep, and stops entirely while the Owner has paused discovery (existing Tasks and PRs carry on). Code: `dashboard/core/initiative.py`.
 
 **Sweep**:
 One Run that reads an App repo the way its maintainer would, ranks what it would change (bugs, docs, features, standards, refactors, names, dead code, slop) and files the best as Pitches, at most as many as the repo has free slots under its cap. Filing nothing is a good result. A **security Sweep** is a separate Run on the Board that looks only for Security findings.

@@ -97,6 +97,9 @@ host/factory-run selftest
 echo "== factory-publish: approval binding, single use, audit and denial fixtures"
 host/factory-publish selftest
 
+echo "== factory-review: reviewer independence, clean vs absent, dispositions, final checks and clean workspace fixtures"
+host/factory-review selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do
