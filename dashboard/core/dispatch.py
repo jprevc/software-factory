@@ -11,8 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from . import capacity
-from .capacity import Mode, Provider, WindowStatus
+from .capacity import Provider, WindowStatus
 from .policy import TIERS
 
 DEFAULT_PROVIDER = Provider.CLAUDE  # a Fixed request that names no profile means the intended tier on this provider
@@ -74,7 +73,6 @@ class Request:
     profile: str  # a profile name, or "default"
     preferred_tier: str  # already raised to the minimum
     minimum_tier: str
-    public: bool
     cost: float  # the estimated attempt, as a fraction of each window
 
 
@@ -235,16 +233,7 @@ def decide(
     options, rejection = candidates(request)
     if rejection:
         return Decision(Outcome.REJECTED, None, [Blocker(BlockerKind.POLICY, rejection)], [rejection], None)
-    allowed, policy_blockers = [], []
-    for profile in options:
-        denial = capacity.access_denial(profile.provider, public=request.public, mode=Mode.UNATTENDED)
-        if denial:
-            policy_blockers.append(Blocker(BlockerKind.POLICY, f"{profile.name}: {denial}"))
-        else:
-            allowed.append(profile)
-    if not allowed:
-        reasons = [b.text for b in policy_blockers]
-        return Decision(Outcome.REJECTED, None, policy_blockers, reasons, None)
+    allowed = options
     fits = {
         provider: fit_provider(provider, statuses.get(provider, []), reserved=reserve.reserved.get(provider, 0.0), cost=request.cost, reserve=reserve.fraction, now=now)
         for provider in dict.fromkeys(p.provider for p in allowed)

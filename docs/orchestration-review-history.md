@@ -121,6 +121,8 @@ Public-repo review can deadlock.
 
 Queue interactive review and notify the Owner. Distinguish unattended eligibility.
 
+**Later:** superseded by ADR 0027. Unattended Codex is allowed on public repos, so the review never waits on an interactive session.
+
 </details>
 
 <details>

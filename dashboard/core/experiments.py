@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from django.db import transaction
 from django.db.models import F
 
-from . import capacity, capacity_store
-from .capacity import Mode, Provider
 from .dispatch import PROFILES
 from .models import Experiment, ExperimentAssignment, ExperimentEvent, Task
 from .policy import OWNER, ROLE_TIERS, TIERS, Actor, resolve
@@ -169,11 +167,8 @@ def _eligible(experiment: Experiment, task: Task) -> bool:
 
 
 def _permitted(group: Group, task: Task) -> bool:
-    """Whether the group's profile may serve the Task at all (provider policy and the Task's minimum tier): an arm it could never start on is not drawn."""
-    provider, _, tier = group.profile.partition("-")
-    public = task.repo not in capacity_store.private_repos()
-    if capacity.access_denial(Provider(provider), public=public, mode=Mode.UNATTENDED):
-        return False
+    """Whether the group's profile may serve the Task at all (the Task's minimum tier): an arm it could never start on is not drawn."""
+    tier = group.profile.rpartition("-")[2]
     return TIERS.index(tier) >= TIERS.index(resolve(task).minimum_tier)
 
 
