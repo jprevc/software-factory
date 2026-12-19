@@ -517,14 +517,24 @@ def live(command: str) -> int:
     return 0 if ok else 1
 
 
+def capture_file() -> Path:
+    """The hostname log the capture proxy writes. The proxy runs as the image's `agent` user, which rootless Docker
+    maps to another host uid, so the folder must let it in and the file must let it write: a private mkdtemp
+    folder made every write fail and dropped each proxied connection."""
+    folder = Path(tempfile.mkdtemp(prefix="factory-capture-"))
+    folder.chmod(0o711)
+    cap = folder / "hosts.txt"
+    cap.touch()
+    cap.chmod(0o666)
+    return cap
+
+
 def serve_capture() -> int:
     """Start the proxy on the agent network allowing everything; the Owner logs in from a container and reads the hosts."""
     d = real_docker
     d("network", "create", "--internal", AGENT_NET)
     d("network", "create", EGRESS_NET)
-    cap = Path(tempfile.mkdtemp()) / "hosts.txt"
-    cap.touch()
-    cap.chmod(0o666)
+    cap = capture_file()
     print(f"capturing hostnames to {cap}; inside a container on {AGENT_NET} set HTTPS_PROXY=http://{PROXY}:{PROXY_PORT}")
     print("Ctrl-C when done, then read the file. Remove the networks with: docker network rm " + f"{AGENT_NET} {EGRESS_NET}")
     d("run", "-d", "--rm", "--name", PROXY, f"--network={EGRESS_NET}", "-e", "FACTORY_ISOLATION_CAPTURE=/cap/hosts.txt", "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation",
@@ -669,6 +679,11 @@ def selftest() -> int:
 
     def fake(*a: str, **_: object) -> "subprocess.CompletedProcess[str]":
         return subprocess.CompletedProcess(a, 0, "abc123\n" if a[0] == "ps" else "", "")
+
+    cap = capture_file()
+    expect("capture folder lets the proxy's uid in", cap.parent.stat().st_mode & 0o001 != 0)
+    expect("capture file lets the proxy's uid write", cap.stat().st_mode & 0o002 != 0)
+    shutil.rmtree(cap.parent)
 
     expect("leftover container fails the trial", leftovers(fake))
     expect("clean runtime passes", not leftovers(lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")))
