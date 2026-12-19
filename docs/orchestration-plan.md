@@ -94,7 +94,7 @@ Look for correctness, reliability, security, performance, maintainability, usabi
 
 Analyze ordinary Owner reviews, corrections, closed PRs and explicit `factory:` notes once per event. Separate task feedback from inferred repository and shared preferences. Keep inferences distinct from approved rules. Distinguish rejected objectives from rejected solutions. Record unknown reasons and suppress substantially identical repeat work pending new evidence. Periodically audit clarification burden, repeated findings, failures, retries, discovery yield and subscription waste. Link weekly private reports and retrospectives to evidence. Propose or implement improvements through PRs.
 
-### Monitoring and recovery
+### Monitoring
 
 Centralize common infrastructure monitoring where useful. Let each project choose instrumentation, storage and diagnostic tools. Standardize discovery of approved diagnostic operations and access to their sanitized results. A trusted component executes only approved operations with bounded inputs. Agents receive permitted evidence through Django, never direct production access. Prefer aggregates, durations, counts and allowlisted fields. Apply repository-specific disclosure rules before agent or vendor access. Keep raw production records, credentials, personal information and sensitive content out of agent context and public artifacts.
 
@@ -102,13 +102,13 @@ Assess observability during implementation and review. Sweeps actively identify 
 
 Use inexpensive checks for sustained anomalies, group repeats and investigate with filtered evidence. Dismiss, observe, instrument, diagnose, implement or ask. Reproduce defects where possible. Record expected measurable outcomes, baseline, regression signals and observation window. Schedule verification against actual deployment and record improvement, regression or inconclusive evidence, including confounding changes.
 
-Only trusted automation may execute explicitly preauthorized deterministic recovery procedures under their defined conditions. Verify results and escalate ambiguity. Agents cannot invent live commands, merge code or bypass review. A restart can restore service while a permanent fix awaits Owner merge.
+Automatic recovery (preauthorized restarts and similar procedures) is deferred until a real need arises, and then gets its own issue. Until then the Owner responds to an outage by hand, and a permanent fix arrives as a PR the Owner merges. Agents cannot run live commands, merge code or bypass review.
 
 ## Dashboard and operations
 
 Use Tailscale Owner identity through a trusted proxy. Prevent direct backend access and reject spoofed identity headers. Authorize each operation server-side. Scope agent access independently of Owner access. Provide all factory controls in Django and link to GitHub for PR review and merge.
 
-Consolidate actionable questions, PRs, failures, incidents, security findings, proposals and experiment decisions in a prioritized inbox. Group related requests and clear resolved items. Keep routine progress, review requests, ordinary questions and verified recovery on the dashboard. Warn there about persistent capacity trouble. Use one configurable external channel for intervention-requiring failures and unresolved production incidents. Alert immediately on serious security concerns. Deduplicate until material change and keep alerts free of sensitive evidence. Choose the channel during implementation.
+Consolidate actionable questions, PRs, failures, incidents, security findings, proposals and experiment decisions in a prioritized inbox. Group related requests and clear resolved items. Keep routine progress, review requests and ordinary questions on the dashboard. Warn there about persistent capacity trouble. Use one configurable external channel for intervention-requiring failures and unresolved production incidents. Alert immediately on serious security concerns. Deduplicate until material change and keep alerts free of sensitive evidence. Choose the channel during implementation.
 
 Keep encrypted automatic backups of the database and configuration off-host from the start. Verify that restoration does not depend on the lost host. Verify restores periodically. Keep a global pause and show recovery status. After restore, reconcile surviving processes, workspaces, GitHub and consequential actions before enabling dispatch. Never blindly replay uncertain operations.
 
@@ -149,16 +149,16 @@ Keep each existing capability operational until its replacement passes validatio
 | 3. Interactive sessions | Register from both providers, test offline reconnect, conflicting claims, asynchronous delegation, critique and cross-provider resume. | Disable integration and preserve handoffs for manual continuation. |
 | 4. Triage and stewardship | Validate dashboard and GitHub actions, draft handling, escalation, notifications and current-head CI feedback. Verify that a hostile third-party comment is excluded and triggers no action. | Pause affected routes and preserve pending feedback. |
 | 5. Discovery and learning | Exercise autonomous implementation, escalation, cross-repository permissions, rejection suppression and self-improvement PRs. Repeat the hostile-comment test for discovery. | Pause discovery and keep existing PRs available. |
-| 6. Production feedback | Demonstrate sanitized diagnostics, anomaly grouping, authorized recovery, deployment verification and temporary monitoring follow-up. Reject an agent-invented command and escalate an ambiguous result without replay. Verify private history migration. | Disable new collectors and recovery actions. Retain prior evidence and manual response. |
+| 6. Production feedback | Demonstrate sanitized diagnostics, anomaly grouping, deployment verification and temporary monitoring follow-up. Verify private history migration. | Disable new collectors. Retain prior evidence and manual response. |
 | 7. Evaluation | Test balanced allocation, Fixed waits, Automatic handoff, mixed runs, uncertain attribution and small samples against captured records. | Pause experiments and retain original groups and outcomes. |
 | 8. Retirement | Verify replacement coverage, independent CI and deployment, restored private records and outage replay. Verify only signed Ping is publicly reachable. Retire obsolete Callers, Router jobs, Board dependency, variables, schedules and credentials. Reconcile ADRs and terminology. | Defer removal where dependencies remain. After removal recover locally from tested backups. |
 
-Set numeric retry budgets, isolation test details, resource thresholds and recovery procedures during implementation. Keep further vendors, optimization objectives and implementation outside this planning effort.
+Set numeric retry budgets, isolation test details and resource thresholds during implementation. Keep further vendors, optimization objectives and implementation outside this planning effort.
 
 ## Acceptance examples for implementation tickets
 
 - Dispatch a preferred profile at an exact fit. With one stale window, queue Fixed and Experiment unchanged. Verify Automatic never crosses the minimum or replenishes an exhausted budget.
 - For a Claude-only public change, show the pending unattended Codex review. Distinguish a completed clean review from missing evidence. For dual authorship, mark shared review and surface a rejected finding with both rationales.
-- Simulate lost telemetry and an ambiguous remote push. Show historical readings, block replay, notify once and reject an unauthorized recovery command. Confirm a quiet worker with a healthy heartbeat remains running.
+- Simulate lost telemetry and an ambiguous remote push. Show historical readings, block replay and notify once. Confirm a quiet worker with a healthy heartbeat remains running.
 - Replay an overridden experimental assignment. Count one original assignment, preserve both attempts and exclude mixed execution from direct single-profile results.
 - Close a PR containing one Owner feedback note and unrelated comments. Replay the close event. Expect one relevant private retrospective entry, one reference in the weekly report, no public disclosure and no automatic rule change.
