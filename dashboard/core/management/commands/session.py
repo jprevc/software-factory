@@ -4,7 +4,9 @@ A session's own operations need its credential (`FACTORY_SESSION_TOKEN`, printed
 are the Owner's and the scheduler's: no session credential opens them.
 """
 
+import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -72,20 +74,25 @@ class Command(BaseCommand):
         ck.add_argument("--artifact", action="append", default=[], help="a file produced or changed (repeatable)")
         ck.add_argument("--pr", type=int, default=None)
         ck.add_argument("--directory", default=".", help="the workspace")
+        ck.add_argument("--facts-stdin", action="store_true", help="read the workspace's facts as JSON on stdin, sent from the session's own host")
         ls = sub.add_parser("handoffs", help="list a repo's handoffs, newest first", description="List saved handoffs.")
         ls.add_argument("--repo", required=True)
+        ls.add_argument("--handoff", default="", help="only this handoff or session id")
+        ls.add_argument("--json", action="store_true", help="print the full records as JSON, which a session on another host reads to know what to measure")
         take = sub.add_parser("takeover", help="resume a handoff after verifying it", description="Verify a handoff against the workspace and GitHub, show what changed and the open decisions; exits 1 while it is pending.")
         take.add_argument("--repo", required=True)
         take.add_argument("--handoff", default="", help="a handoff or session id; default the newest")
         take.add_argument("--as", dest="as_session", required=True, help="the resuming session id")
         take.add_argument("--provider", required=True, choices=sorted(sessions.PROVIDERS))
         take.add_argument("--directory", default=".")
+        take.add_argument("--facts-stdin", action="store_true", help="read the workspace's facts as JSON on stdin")
         take.add_argument("--offline", action="store_true", help="skip GitHub")
         settle = sub.add_parser("settle", help="reconcile a pending handoff after reconnecting", description="Verify again; a conflict needs --outcome saying how it was settled.")
         settle.add_argument("--repo", required=True)
         settle.add_argument("--handoff", default="")
         settle.add_argument("--outcome", default="")
         settle.add_argument("--directory", default=".")
+        settle.add_argument("--facts-stdin", action="store_true", help="read the workspace's facts as JSON on stdin")
         settle.add_argument("--offline", action="store_true")
         sub.add_parser("expire", help="Owner: lapse overdue claims into reconciliation", description="Move claims past their expiry to reconciling, then retry Wayfinder claims whose GitHub mirror failed. A timer runs it.")
         rec = sub.add_parser("reconcile", help="Owner: record what an expired holder left and free the subject", description="Free a reconciling claim.")
@@ -163,23 +170,33 @@ class Command(BaseCommand):
             raise CommandError("nothing to release")
 
     def _handoff(self, action: str, options: dict[str, Any]) -> None:
-        """The handoff actions, which need no credential and no network: a handoff is a private local file."""
+        """The handoff actions, which need no credential and no network: a handoff is a private local file on this host.
+
+        The workspace is read where the session is: from `--directory` here, or from the facts `factory-session` sends on stdin.
+        """
+        facts = json.loads(sys.stdin.read() or "{}") if options.get("facts_stdin") else None
         try:
             if action == "checkpoint":
                 saved = handoffs.save(session=options["session"], provider=options["provider"], repo=options["repo"], kind=options["kind"],
                                       summary=options["summary"], workdir=Path(options["directory"]), decisions=options["decision"],
-                                      artifacts=options["artifact"], pr=options["pr"])
+                                      artifacts=options["artifact"], pr=options["pr"], facts=facts)
                 self.stdout.write(f"saved {saved['id']}")
             elif action == "handoffs":
-                for h in handoffs.all_handoffs(repo=options["repo"]):
+                rows = handoffs.all_handoffs(repo=options["repo"])
+                if options["handoff"]:
+                    rows = [h for h in rows if options["handoff"] in (h["id"], h["session"])]
+                if options["json"]:
+                    self.stdout.write(json.dumps(rows))
+                for h in [] if options["json"] else rows:
                     self.stdout.write(f"{h['id']} {h['kind']} {h['summary'][:80]} reconcile={h['reconcile']}")
             else:
                 client = None if options["offline"] else self._client()
                 if action == "takeover":
                     report = handoffs.resume(options["handoff"], repo=options["repo"], as_session=options["as_session"], as_provider=options["provider"],
-                                             workdir=Path(options["directory"]), client=client)
+                                             workdir=Path(options["directory"]), client=client, facts=facts)
                 else:
-                    report = handoffs.reconcile(options["handoff"], repo=options["repo"], workdir=Path(options["directory"]), client=client, outcome=options["outcome"])
+                    report = handoffs.reconcile(options["handoff"], repo=options["repo"], workdir=Path(options["directory"]), client=client,
+                                                outcome=options["outcome"], facts=facts)
                 self.stdout.write("\n".join(report.lines()))
                 if report.pending:
                     raise CommandError("handoff is pending")

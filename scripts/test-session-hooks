@@ -93,7 +93,7 @@ cat >"$T/bin/ssh" <<SSH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$T/ssh-args"
 [ -e "$T/unreachable" ] && { echo "ssh: connect to host: timed out" >&2; exit 255; }
-HOME=$R PATH=/usr/bin:/bin exec bash -c "\${@: -1}"
+HOME=\${FAKE_REMOTE_HOME:-$R} PATH=/usr/bin:/bin exec bash -c "\${@: -1}"
 SSH
 chmod +x "$R/.local/bin/uv" "$T/bin/ssh"
 ssh_fs() { env -u FACTORY_SESSION_CMD PATH="$T/bin:$PATH" FACTORY_CHECKOUT=$T/nowhere "$fs" "$@"; }
@@ -115,5 +115,55 @@ rc=0; ssh_fs claim s9 implementation '#8' >/dev/null 2>&1 || rc=$?
 expect '[ "$rc" = 0 ]' "an unreachable host blocked a claim"
 out=$(printf '{"session_id":"s10","cwd":"%s"}' "$T/repo" | ssh_fs hook start 2>&1); rc=$?
 expect '[ $rc = 0 ] && [ -z "$out" ] && [ ! -e "$FACTORY_SESSION_DIR/s10" ]' "the start hook with an unreachable host was not silent: $out"
+
+# Handoffs over ssh: the workspace is read on this side and the real `session` command, behind the fake ssh, keeps the store.
+# Its GitHub client is a stub that finds no pull request, so a takeover that can reach "GitHub" verifies.
+rm -f "$T/unreachable"; REAL_UV=$(command -v uv); R2=$T/remote2; D=$ROOT/dashboard
+mkdir -p "$R2/.config/factory-relay" "$R2/.local/bin" "$T/handoffs"
+printf 'FACTORY_CHECKOUT=%s\nFACTORY_DASHBOARD_DB=%s\nFACTORY_HANDOFF_DIR=%s\n' "$ROOT" "$T/real.db" "$T/handoffs" >"$R2/.config/factory-relay/host.env"
+cat >"$T/launch.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(os.environ["FACTORY_CHECKOUT"], "dashboard"))
+os.environ["DJANGO_SETTINGS_MODULE"] = "factory_dashboard.settings"
+import django; django.setup()
+from django.core.management import execute_from_command_line
+from core.management.commands import session
+session.Command._client = lambda self: type("NoPulls", (), {"get": lambda self, path: []})()
+execute_from_command_line(["manage.py", *sys.argv[1:]])
+PY
+printf '#!/usr/bin/env bash\nshift 4\nexec %s run --quiet --locked --project %s python %s "$@"\n' "$REAL_UV" "$D" "$T/launch.py" >"$R2/.local/bin/uv"
+chmod +x "$R2/.local/bin/uv"
+real() { FAKE_REMOTE_HOME=$R2 ssh_fs "$@"; }
+FACTORY_DASHBOARD_DB=$T/real.db "$REAL_UV" run --quiet --locked --project "$D" python "$D/manage.py" migrate -v0 >/dev/null
+ws=$T/ws; git init -q "$ws"; git -C "$ws" config user.email t@t; git -C "$ws" config user.name t
+echo rules >"$ws/CLAUDE.md"; echo one >"$ws/out.txt"; git -C "$ws" add -A; git -C "$ws" commit -qm first
+echo scratch >"$ws/dirty.txt"
+real register s20 --provider claude --repo jprevc/app >/dev/null; real register s21 --provider codex --repo jprevc/app >/dev/null
+out=$(real checkpoint s20 handover "next: wire it" --provider claude --repo jprevc/app --directory "$ws" --artifact out.txt)
+expect '[[ $out == saved* ]]' "checkpoint over ssh: $out"
+h=$(ls "$T/handoffs"/*.json)
+expect '[ "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"head\"])" "$h")" = "$(git -C "$ws" rev-parse HEAD)" ]' "the handoff did not record the workspace's head"
+expect 'python3 -c "import json,sys;d=json.load(open(sys.argv[1]));assert d[\"branch\"] and d[\"dirty\"]==[\"?? dirty.txt\"] and d[\"rules\"][\"CLAUDE.md\"] and d[\"artifacts\"][\"out.txt\"]" "$h"' "the handoff lacks the workspace's branch, dirty files, rule or artifact digests"
+out=$(real handoffs --repo jprevc/app)
+expect '[[ $out == *handover*"next: wire it"* ]]' "handoffs over ssh: $out"
+echo changed >"$ws/CLAUDE.md"; echo two >"$ws/out.txt"; git -C "$ws" commit -qam second
+rc=0; out=$(real takeover --repo jprevc/app --as s21 --provider codex --directory "$ws" --offline 2>&1) || rc=$?
+expect '[ "$rc" = 1 ] && [[ $out == *"rule changed since: CLAUDE.md"* && $out == *"artifact changed since: out.txt"* && $out == *"HEAD moved: 1 new commit"* ]]' "takeover did not report the change: $rc $out"
+rc=0; err=$(real claim s21 implementation '#7' 2>&1 >/dev/null) || rc=$?
+expect '[ "$rc" = 1 ] && [[ $err == *"reconcile handoff"* ]]' "a pending handoff did not block the claim over ssh: $rc $err"
+rc=0; out=$(real settle --repo jprevc/app --directory "$ws" 2>&1) || rc=$?
+expect '[ "$rc" = 0 ] && [[ $out == *"status: verified"* ]]' "settle over ssh: $rc $out"
+out=$(real claim s21 implementation '#7')
+expect '[[ $out == claimed* ]]' "settling did not let the claim through: $out"
+
+touch "$T/unreachable"
+# No dashboard: a checkpoint keeps a local copy and says so; the others carry on.
+export FACTORY_HANDOFF_DIR=$T/local-handoffs
+out=$(ssh_fs checkpoint s20 milestone "half done" --provider claude --repo jprevc/app --directory "$ws")
+expect '[[ $out == *"saved a local copy"* ]] && [ "$(ls "$FACTORY_HANDOFF_DIR" | wc -l)" = 1 ]' "an unreachable dashboard did not leave a local copy: $out"
+out=$(FACTORY_SESSIONS=off "$fs" checkpoint s20 milestone "off" --provider claude --repo jprevc/app --directory "$ws")
+expect '[[ $out == *"saved a local copy"* ]] && [ "$(ls "$FACTORY_HANDOFF_DIR" | wc -l)" = 2 ]' "FACTORY_SESSIONS=off did not leave a local copy: $out"
+rc=0; out=$(ssh_fs takeover --repo jprevc/app --as s21 --provider codex 2>&1) || rc=$?
+expect '[ "$rc" = 0 ] && [[ $out == *"carrying on"* ]]' "takeover with no dashboard failed the session: $rc $out"
 
 exit $bad
