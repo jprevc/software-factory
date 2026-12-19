@@ -123,20 +123,53 @@ What the image and network look like:
 - `host/isolation/pins.env` pins the base image by digest and the Claude Code, Codex and `gh` versions. Skills and rules are built in from this repo and the image is tagged with its commit.
 - Containers sit on an `--internal` Docker network. The only way out is the proxy container (`CONNECT` to the hostnames in `host/isolation/egress-allowlist`, port 443). Telemetry is switched off by env var. Package registries are allowed only while an image builds.
 - A repository extends the image with a manifest from `host/isolation/extension-formats` (`apt.list`, `package-lock.json`). The extension image is built `FROM` the common image with network, tagged by manifest hash, and rebuilt when the manifest changes.
-- Bounds: 2 CPUs, 4 GiB, no swap, 256 pids, a 1 GiB workspace, `--rm`, and a 10-minute wall clock the trial enforces itself. Override with `FACTORY_ISOLATION_*` (see the script's header).
+- Bounds per container: 1 CPU, 1536m, no swap, 256 pids, a 1 GiB workspace, `--rm`, and a 10-minute wall clock the trial enforces itself. Override with `FACTORY_ISOLATION_*` (see the script's header); two containers at once must still fit the account's cap (step 3).
 
 ### Owner setup (once)
 
-1. Create the account: `sudo useradd --create-home --shell /bin/bash factory-exec`. Don't add it to the `docker` group. Check `grep factory-exec /etc/subuid /etc/subgid` shows its own range (`sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 factory-exec` if not).
-2. `sudo loginctl enable-linger factory-exec`.
-3. Install rootless Docker for it: `sudo apt install docker-ce-rootless-extras uidmap`, then as `factory-exec` (via `sudo machinectl shell factory-exec@`): `dockerd-rootless-setuptool.sh install`, `systemctl --user enable --now docker`, and `export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock`.
-4. Check it has no way to your rootful Docker or app data: `ls -l /var/run/docker.sock` is not writable by it, and `/home/<owner>` and the app volumes are not readable.
-5. Load the nftables backstop with the account's uid in `host/isolation/nftables.conf` (`id -u factory-exec`), then `sudo nft -f host/isolation/nftables.conf`. Persist it the way the host persists its other rules.
-6. Clone this repo as `factory-exec`. Run `host/factory-isolation-trial capture`, log in to Codex from a container on the agent network with `HTTPS_PROXY` set, stop the capture and compare the hostnames it prints with the `provider-codex` group in `host/isolation/egress-allowlist`. Fix the list if the login uses other hosts.
-7. Run `host/factory-isolation-trial run` as `factory-exec`. It prints `PILOT UNBLOCKED` only if every line is PASS.
-8. Post only the check names with PASS/FAIL on the Stage 1 issue. All PASS: close it. Any FAIL: the pilot stays blocked and you open a VM-reassessment issue.
+Run each step as the Owner unless it says `factory-exec`. `sudo machinectl shell factory-exec@` opens that account's session (plain `sudo -u` lacks the user session rootless Docker needs); open it on its own, wait for the prompt, then type: lines pasted with it are lost. That account has no password and no sudo.
 
-Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table inet factory_exec`, and disable lingering. Nothing else on the host changes.
+1. Packages and account: `sudo apt update && sudo apt install uidmap systemd-container` (rootless Docker comes with `docker-ce-rootless-extras`). `sudo apt-mark manual slirp4netns libslirp0`, or a later `apt autoremove` takes rootless networking away. `sudo useradd --create-home --shell /bin/bash factory-exec`; don't add it to the `docker` group. `grep factory-exec /etc/subuid /etc/subgid` shows its own range (`sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 factory-exec` if not). `sudo -u factory-exec ls /home/<owner>` must say Permission denied (`chmod 750` your home if not).
+2. `sudo loginctl enable-linger factory-exec`.
+3. Cap the whole account, so nothing it runs (Docker, image builds, containers) can starve the host. On a 15 GB, 4-core host shared with other services, `/etc/systemd/system/user-<uid>.slice.d/50-factory-exec-cap.conf`:
+   ```
+   [Slice]
+   MemoryHigh=3500M
+   MemoryMax=4G
+   MemorySwapMax=0
+   CPUQuota=200%
+   TasksMax=1024
+   ```
+   then `sudo systemctl daemon-reload`. Without it the trial's two memory-hog containers pushed the host into swap until SSH stopped answering. Two containers at the trial's bounds (1 CPU, 1536m, 256 pids each) must fit inside the cap: the `account-capped` check reads it.
+4. As `factory-exec`: `dockerd-rootless-setuptool.sh install`. If it stops on AppArmor or unprivileged user namespaces (Ubuntu 24.04), run the `sudo tee /etc/apparmor.d/…rootlesskit` block it prints as the Owner and install again. Then `printf '{ "dns": ["1.1.1.1", "9.9.9.9"] }\n' > ~/.config/docker/daemon.json`, `systemctl --user restart docker`, and `echo 'export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock' >> ~/.bashrc`. `docker info --format '{{.SecurityOptions}}'` shows `name=rootless`, and `cat /sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/cgroup.controllers` lists `cpu memory pids`.
+5. The nftables backstop, with the account's uid and in a unit of its own. Don't enable `nftables.service`: its default config starts with `flush ruleset`, which also wipes Docker's rules.
+   ```
+   sed "s/10001/$(id -u factory-exec)/g" host/isolation/nftables.conf | sudo tee /etc/factory-exec.nft >/dev/null
+   sudo nft -c -f /etc/factory-exec.nft
+   ```
+   and `/etc/systemd/system/factory-exec-nft.service`:
+   ```
+   [Unit]
+   Description=Firewall backstop for the factory-exec account: no loopback, LAN or tailnet
+   Before=user@<uid>.service network-pre.target
+   Wants=network-pre.target
+
+   [Service]
+   Type=oneshot
+   RemainAfterExit=yes
+   ExecStartPre=-/usr/sbin/nft delete table inet factory_exec
+   ExecStart=/usr/sbin/nft -f /etc/factory-exec.nft
+   ExecStop=/usr/sbin/nft delete table inet factory_exec
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+   then `sudo systemctl daemon-reload && sudo systemctl enable --now factory-exec-nft.service`. `grep nameserver /etc/resolv.conf` must say `127.0.0.53`, the one address the backstop lets the account ask; another resolver needs its own line in the file. As `factory-exec`, `docker run --rm alpine nslookup github.com` resolves, and a `wget` from a container to the host's LAN address on :8600 times out.
+6. As `factory-exec`, clone this repo. Run `host/factory-isolation-trial capture`, log in to Codex from a container on the agent network with `HTTPS_PROXY` set, stop the capture and compare the hostnames it prints with the `provider-codex` group in `host/isolation/egress-allowlist`. Fix the list if the login uses other hosts.
+7. Run `host/factory-isolation-trial run` as `factory-exec`. The first run builds the image for some minutes before printing more. It prints `PILOT UNBLOCKED` only if every line is PASS.
+8. Post only the check names with PASS/FAIL on the Stage 1 issue. Any FAIL: the pilot stays blocked and you open a VM-reassessment issue.
+
+Rollback: `docker system prune -af` as `factory-exec`, `sudo systemctl disable --now factory-exec-nft.service`, remove the slice drop-in, and disable lingering. Nothing else on the host changes.
 
 ## factory-run: one scoped implementation (Stage 2)
 
