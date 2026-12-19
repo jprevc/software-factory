@@ -85,6 +85,9 @@ JSON
 )
 [[ $(jq -c '[.[].id]' <<<"$out") == "[1,2,4,5]" ]] || { echo "steward-feed filter with allowed actors wrong: $out"; exit 1; }
 
+echo "== pr-closing-check: a PR body with Owner steps never closes its issue"
+scripts/pr-closing-check selftest
+
 echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
 scripts/test-autodeploy
 
