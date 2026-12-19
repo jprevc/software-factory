@@ -182,6 +182,43 @@ Rollback: `docker system prune -af` as `factory-exec`, `sudo systemctl disable -
 
 Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.
 
+## factory-mint: tokens for the executor (Stage 2)
+
+`host/factory-mint` keeps the GitHub App key out of the executor's account. The server runs as the Owner, one connection at a time through `factory-mint.socket` (`/run/factory-mint/mint.sock`, group `factory-exec`, mode 0660), and mints only what its own copy of the rules allows, whatever the request says. That means the kernel-reported peer uid must be `factory-exec`'s, the repository must be in the Owner's `run-targets`, the role must come from `factory-run`'s ROLES (never workflows or administration), and the token lives at most an hour and covers one repository. Each request appends one owner-only line to `~/.local/state/factory-mint/audit.jsonl`: time, peer uid, execution, repository, role and outcome, never a token. `factory-execute` runs `host/factory-mint` with no arguments as its default minter. `scripts/check` runs `factory-mint selftest` (no network, no key).
+
+### Owner setup (once)
+
+1. The sandbox: create a private `jprevc/factory-sandbox` with a README, and add it to the factory App's installation (GitHub → Settings → Applications → the App → Configure → Repository access).
+2. The targets, in both accounts (the server's copy decides; the executor's only lets it refuse early):
+   ```
+   printf 'jprevc/factory-sandbox\njprevc/lead-finder\n' > ~/.config/factory-relay/run-targets && chmod 600 ~/.config/factory-relay/run-targets
+   ```
+   and the same as `factory-exec`, after `mkdir -p ~/.config/factory-relay`.
+3. `mkdir -p ~/.local/state/factory-mint && chmod 700 ~/.local/state/factory-mint`.
+4. Install the units with your name and checkout:
+   ```
+   sed "s|OWNER|$USER|g" host/systemd/system/factory-mint@.service | sudo tee /etc/systemd/system/factory-mint@.service >/dev/null
+   sudo cp host/systemd/system/factory-mint.socket /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now factory-mint.socket
+   ls -l /run/factory-mint/mint.sock    # srw-rw---- root factory-exec
+   ```
+   If your checkout isn't `~/Documents/git/software-factory`, fix `ExecStart` and `ReadWritePaths` in the installed unit.
+5. The live mint, as `factory-exec` from its clone. It prints the grant's scope and checks the token against the sandbox and against a repository outside the targets, without ever printing the token:
+   ```
+   G=$(host/factory-run request jprevc/factory-sandbox sandbox-1 | host/factory-mint) && echo "$G" | python3 -c 'import json,sys; g=json.load(sys.stdin); print(g["expires_at"], [r["full_name"] for r in g["repositories"]], sorted(g["permissions"]))'
+   T=$(echo "$G" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+   curl -s -o /dev/null -w 'sandbox %{http_code}\n' -H "Authorization: Bearer $T" https://api.github.com/repos/jprevc/factory-sandbox
+   curl -s -o /dev/null -w 'pursegraph %{http_code}\n' -H "Authorization: Bearer $T" https://api.github.com/repos/jprevc/pursegraph/collaborators
+   unset G T
+   ```
+   Expect one repository, the `implementation` permissions plus `metadata`, `sandbox 200`, and `pursegraph 403` or `404`. Then ask the server directly for a repository outside the targets, which skips the executor's own early refusal:
+   ```
+   printf '{"repository":"jprevc/pursegraph","repositories":["pursegraph"],"execution":"x","role":"implementation","permissions":{"contents":"read"},"expires_at":"%s"}' "$(date -u -d '+30 min' +%FT%TZ)" | host/factory-mint
+   ```
+   It must print `factory-mint: repository is not an authorized target` and exit 1. Both requests are in your audit file.
+
+Rollback: `sudo systemctl disable --now factory-mint.socket`, and remove the two units. The key never left your account.
+
 ## Stage 2 pilot: one claimed implementation end to end
 
 `host/factory-execute run REPO ISSUE` (as `factory-exec`) runs one Owner issue from claim to a reviewed PR. `scripts/check` runs `factory-execute selftest` (CLI, GitHub and docker stubbed, a local bare repo as the remote). The live pilot is the Owner's step (#299).
@@ -194,7 +231,7 @@ After a restart, rerun the same command: `factory-recover` checks the remote, re
 
 1. The Stage 1 trial printed `PILOT UNBLOCKED` (see above) and its PASS/FAIL lines are on the Stage 1 issue.
 2. `jprevc/lead-finder` is listed in `~/.config/factory-relay/run-targets`.
-3. A minter command that reads the token request (JSON) on stdin and prints the GitHub installation-token grant, running outside any container with the app key; set `FACTORY_EXECUTE_MINTER` to it.
+3. `factory-mint` is installed and its live mint passed (see above). `factory-execute` uses `host/factory-mint` by default; `FACTORY_EXECUTE_MINTER` overrides it.
 4. Claude and Codex are logged in for `factory-exec` (Codex login per step 6 of the trial setup), and the image is built.
 
 ### Starting the pilot

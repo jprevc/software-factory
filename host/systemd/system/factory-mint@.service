@@ -1,0 +1,18 @@
+# One connection, served as the Owner, who holds the app key (host/factory-mint serve). Install with the
+# Owner's name and checkout in place of OWNER and the path (host/README.md, factory-mint).
+[Unit]
+Description=Factory token minter: one request from the executor
+
+[Service]
+Type=oneshot
+User=OWNER
+ExecStart=/home/OWNER/Documents/git/software-factory/host/factory-mint serve
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/OWNER/.local/state/factory-mint
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

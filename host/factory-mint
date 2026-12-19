@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""factory-mint: GitHub App installation tokens for the executor, minted outside the executor's account.
+
+The app key stays with the Owner's account. The executor (`factory-exec`) only reaches a Unix socket, and the
+server decides what it gets, whatever it asks for: one repository from run-targets, a role from factory-run's
+ROLES (never workflows or administration), at most an hour, and only for the executor's uid.
+
+  factory-mint            the client, run by factory-execute as factory-exec: the token request (JSON) on stdin
+                          goes to the socket, the grant (JSON) comes back on stdout; a refusal exits 1
+  factory-mint serve      the server, one connection on stdin/stdout (systemd socket activation, Accept=yes),
+                          run as the Owner: checks the request, mints, answers, appends one audit line
+  factory-mint selftest   fixture checks, no network and no key; scripts/check runs this
+
+Settings:
+  FACTORY_MINT_SOCKET   the socket (default /run/factory-mint/mint.sock)
+  FACTORY_MINT_CLIENT   the only account the server answers (default factory-exec)
+  FACTORY_RUN_TARGETS   the repositories a token may cover (default ~/.config/factory-relay/run-targets)
+  FACTORY_MINT_API      the GitHub API (default https://api.github.com)
+The app: ~/.config/factory-relay/app.json ({"app_id": ...}) and app-key.pem, as for factory-github-token.
+Audit: ~/.local/state/factory-mint/audit.jsonl, one owner-only line per request: time, peer uid, execution,
+repository, role and outcome. Never a token or a key.
+"""
+import base64
+import datetime as dt
+import json
+import os
+import pwd
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+_spec = spec_from_loader("factory_run", SourceFileLoader("factory_run", str(HERE / "factory-run")))
+assert _spec and _spec.loader
+run = module_from_spec(_spec)
+_spec.loader.exec_module(run)
+
+SOCKET = os.environ.get("FACTORY_MINT_SOCKET", "/run/factory-mint/mint.sock")
+CFG = Path.home() / ".config/factory-relay"
+AUDIT = Path.home() / ".local/state/factory-mint/audit.jsonl"
+MAX_REQUEST = 64 * 1024
+NEVER = {"workflows", "administration", "secrets", "members", "organization_administration"}
+Api = Callable[[str, str, Mapping[str, Any] | None], Mapping[str, Any]]
+
+
+class Refused(Exception):
+    """A request the server will not mint for; the message names the reason, never a token."""
+
+
+def now() -> dt.datetime:
+    """Now."""
+    return dt.datetime.now(dt.UTC)
+
+
+def vet(request: Mapping[str, Any], targets: set[str], at: dt.datetime) -> dict[str, Any]:
+    """The request as the server will mint it, rebuilt by factory-run's own rules. Raises Refused."""
+    try:
+        repo, execution, role = str(request["repository"]), str(request["execution"]), str(request["role"])
+        wanted = request.get("permissions")
+        expires = run.parse_time(str(request["expires_at"]))
+    except (KeyError, TypeError, ValueError) as e:
+        raise Refused(f"malformed request: {type(e).__name__}") from None
+    if not isinstance(wanted, dict):
+        raise Refused("malformed request: permissions")
+    if NEVER & set(wanted):
+        raise Refused("a permission that is never minted was asked for")
+    ttl = int((expires - at).total_seconds())
+    try:
+        vetted: dict[str, Any] = run.token_request(repo, execution, role, targets, at, ttl=ttl, wanted=wanted)
+    except run.Denied as e:
+        raise Refused(str(e)) from None
+    if NEVER & set(vetted["permissions"]):
+        raise Refused("a permission that is never minted was asked for")
+    return vetted
+
+
+def jwt(app_id: str, key: Path, at: dt.datetime) -> str:
+    """The app's JWT, signed with openssl so the key never enters Python's memory."""
+    def b64(b: bytes) -> str:
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    t = int(at.timestamp())
+    head = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    body = b64(json.dumps({"iat": t - 60, "exp": t + 540, "iss": app_id}).encode())
+    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)], input=f"{head}.{body}".encode(),
+                         capture_output=True, check=True).stdout
+    return f"{head}.{body}.{b64(sig)}"
+
+
+def github(token: str, base: str) -> Api:
+    """A JSON call to the GitHub API as the app."""
+    def call(method: str, path: str, body: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        req = urllib.request.Request(base.rstrip("/") + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory-mint"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                out: Mapping[str, Any] = json.load(r)
+                return out
+        except urllib.error.HTTPError as e:
+            raise Refused(f"GitHub answered {e.code} to {method} {path.split('?')[0]}") from None
+    return call
+
+
+def mint(vetted: Mapping[str, Any], api: Api) -> dict[str, Any]:
+    """An installation token for exactly the vetted repository and permissions, reduced to what the client needs."""
+    inst = api("GET", f"/repos/{vetted['repository']}/installation", None)
+    grant = api("POST", f"/app/installations/{inst['id']}/access_tokens",
+                {"repositories": vetted["repositories"], "permissions": vetted["permissions"]})
+    out = {"token": grant.get("token"), "expires_at": grant.get("expires_at"), "permissions": grant.get("permissions", {}),
+           "repositories": [{"full_name": r.get("full_name")} for r in grant.get("repositories") or []]}
+    if NEVER & set(out["permissions"]):
+        raise Refused("GitHub granted a permission that is never minted")
+    return out
+
+
+def peer_uid(conn: socket.socket) -> int:
+    """The connecting process's uid, from the kernel."""
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    return int(struct.unpack("3i", creds)[1])
+
+
+def audit(path: Path, entry: Mapping[str, Any]) -> None:
+    """One owner-only line; never a token."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def answer(conn: socket.socket, client_uid: int, targets: set[str], api_for: Callable[[], Api], log: Path,
+           at: dt.datetime) -> None:
+    """Serves one connection: peer, size, policy, mint, answer and audit."""
+    entry: dict[str, Any] = {"time": run.iso(at)}
+    try:
+        uid = peer_uid(conn)
+        entry["peer_uid"] = uid
+        if uid != client_uid:
+            raise Refused("this account may not ask for tokens")
+        data = b""
+        while len(data) <= MAX_REQUEST:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > MAX_REQUEST:
+            raise Refused("request too large")
+        try:
+            request = json.loads(data)
+        except ValueError:
+            raise Refused("request is not JSON") from None
+        if not isinstance(request, dict):
+            raise Refused("request is not an object")
+        entry |= {k: str(request.get(k, ""))[:100] for k in ("execution", "repository", "role")}
+        grant = mint(vet(request, targets, at), api_for())
+        conn.sendall(json.dumps(grant).encode())
+        entry["outcome"] = "minted"
+    except Refused as e:
+        entry["outcome"] = f"refused: {e}"
+        conn.sendall(json.dumps({"error": str(e)}).encode())
+    except Exception as e:  # the client gets no detail it could use; the audit keeps the kind
+        entry["outcome"] = f"failed: {type(e).__name__}"
+        conn.sendall(json.dumps({"error": "minting failed"}).encode())
+    finally:
+        audit(log, entry)
+
+
+def serve() -> int:
+    """systemd hands over one accepted connection as stdin."""
+    conn = socket.socket(fileno=os.dup(0))
+    client = os.environ.get("FACTORY_MINT_CLIENT", "factory-exec")
+    targets = run.parse_targets(Path(os.environ.get("FACTORY_RUN_TARGETS", CFG / "run-targets")).read_text())
+
+    def api_for() -> Api:
+        app_id = str(json.loads((CFG / "app.json").read_text())["app_id"])
+        return github(jwt(app_id, CFG / "app-key.pem", now()), os.environ.get("FACTORY_MINT_API", "https://api.github.com"))
+
+    try:
+        answer(conn, pwd.getpwnam(client).pw_uid, targets, api_for, AUDIT, now())
+    finally:
+        conn.close()
+    return 0
+
+
+def client() -> int:
+    """Request on stdin to the socket, grant on stdout; a refusal goes to stderr and exits 1."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(60)
+        s.connect(SOCKET)
+        s.sendall(sys.stdin.buffer.read(MAX_REQUEST + 1))
+        s.shutdown(socket.SHUT_WR)
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+    reply = json.loads(data or b"{}")
+    if "error" in reply or "token" not in reply:
+        print(f"factory-mint: {reply.get('error', 'no answer')}", file=sys.stderr)
+        return 1
+    sys.stdout.write(json.dumps(reply))
+    return 0
+
+
+def selftest() -> int:
+    """Selftest."""
+    bad: list[str] = []
+
+    def expect(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            bad.append(name)
+
+    at = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.UTC)
+    targets = {"jprevc/factory-sandbox"}
+
+    def req(**kw: Any) -> dict[str, Any]:
+        r = run.token_request("jprevc/factory-sandbox", "sandbox-1", "implementation", targets, at, ttl=run.MAX_TTL)
+        return {**r, **kw}
+
+    def refused(r: Mapping[str, Any]) -> bool:
+        try:
+            vet(r, targets, at)
+        except Refused:
+            return True
+        return False
+
+    expect("a target and the implementation role pass", vet(req(), targets, at)["repositories"] == ["factory-sandbox"])
+    expect("another repository is refused", refused(req(repository="jprevc/pursegraph", repositories=["pursegraph"])))
+    expect("an unknown role is refused", refused(req(role="admin")))
+    expect("workflows are refused", refused(req(permissions={**req()["permissions"], "workflows": "write"})))
+    expect("administration is refused", refused(req(permissions={"administration": "write"})))
+    expect("a permission outside the role is refused", refused(req(permissions={"deployments": "write"})))
+    expect("more than the role's level is refused", refused(req(permissions={"actions": "write"})))
+    expect("over an hour is refused", refused(req(expires_at=run.iso(at + dt.timedelta(hours=2)))))
+    expect("an expired request is refused", refused(req(expires_at=run.iso(at - dt.timedelta(minutes=1)))))
+    expect("a malformed request is refused", refused({"repository": "jprevc/factory-sandbox"}))
+    expect("the server mints for the vetted repository, not the requested list",
+           vet(req(repositories=["pursegraph", "factory-sandbox"]), targets, at)["repositories"] == ["factory-sandbox"])
+
+    calls: list[tuple[str, str, Any]] = []
+
+    def stub(method: str, path: str, body: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        calls.append((method, path, body))
+        if method == "GET":
+            return {"id": 42}
+        return {"token": "ghs_x", "expires_at": run.iso(at + dt.timedelta(hours=1)), "permissions": {**body["permissions"], "metadata": "read"} if body else {},
+                "repositories": [{"full_name": "jprevc/factory-sandbox", "private": True}]}
+
+    grant = mint(vet(req(), targets, at), stub)
+    expect("mint asks for exactly one repository and the role's permissions",
+           calls[-1][2] == {"repositories": ["factory-sandbox"], "permissions": run.ROLES["implementation"]})
+    expect("the grant keeps only what the client checks", set(grant) == {"token", "expires_at", "permissions", "repositories"}
+           and grant["repositories"] == [{"full_name": "jprevc/factory-sandbox"}])
+    expect("factory-run accepts GitHub's hour-long token for an hour-long request",
+           run.accept_grant(req(), grant, at) == "ghs_x")
+
+    def wide(method: str, path: str, body: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        return {"id": 1} if method == "GET" else {"token": "t", "permissions": {"workflows": "write"}}
+    try:
+        mint(vet(req(), targets, at), wide)
+        expect("a wider grant than asked is refused", False)
+    except Refused:
+        expect("a wider grant than asked is refused", True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "audit.jsonl"
+
+        def exchange(payload: bytes, client_uid: int) -> dict[str, Any]:
+            a, b = socket.socketpair()
+            with a, b:
+                a.sendall(payload)
+                a.shutdown(socket.SHUT_WR)
+                answer(b, client_uid, targets, lambda: stub, log, at)
+                b.close()
+                out: dict[str, Any] = json.loads(a.recv(1 << 20))
+                return out
+
+        me = os.getuid()
+        expect("the executor's uid gets a token", exchange(json.dumps(req()).encode(), me).get("token") == "ghs_x")
+        expect("another uid is refused", "error" in exchange(json.dumps(req()).encode(), me + 1))
+        expect("a non-target is refused over the socket",
+               "error" in exchange(json.dumps(req(repository="jprevc/pursegraph")).encode(), me))
+        expect("an oversized request is refused", "error" in exchange(b"x" * (MAX_REQUEST + 10), me))
+        lines = log.read_text().splitlines()
+        expect("one audit line per request", len(lines) == 4)
+        expect("the audit never holds a token", "ghs_x" not in log.read_text())
+        expect("the audit is owner-only", log.stat().st_mode & 0o077 == 0)
+
+    if bad:
+        print("factory-mint selftest failed: " + ", ".join(bad))
+        return 1
+    print("factory-mint selftest ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    """The command line."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    if argv[:1] == ["serve"]:
+        return serve()
+    if not argv:
+        return client()
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

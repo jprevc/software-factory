@@ -119,7 +119,14 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str])
     """Runs one claimed implementation. Returns a one-line outcome; raises Stop for the Owner-action endings."""
     branch = f"agent/{issue}"
     execution = f"{repo.split('/')[1]}-{issue}"
-    request = run.token_request(repo, execution, "implementation", targets, ports.now())  # refuses a non-target
+    run.token_request(repo, execution, "implementation", targets, ports.now())  # refuses a non-target before the claim
+
+    def mint_token() -> str:
+        # A fresh request per mint: a GitHub App token always lives an hour from when it is minted, so a request
+        # made earlier in the run would be outlived by it, and accept_grant would refuse the token.
+        return run.mint(run.token_request(repo, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL),
+                        ports.minter, ports.now())
+
     # 1. One writer: never while the hosted run is active, then the local claim.
     if hosted_implement_active(ports.gh, repo, issue):
         raise Stop(f"refused: a hosted implement run for #{issue} is in progress")
@@ -133,7 +140,7 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str])
         default = run.git(work, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
         # 2-3. The container and the implementing CLI. The token is minted here, outside it.
         if not any(e["id"] == "implementation" and e["state"] == "confirmed" for e in rec["effects"]) and not rec["effects"]:
-            token = run.mint(request, ports.minter, ports.now())
+            token = mint_token()
             t0 = ports.now()
             res = ports.container(IMPLEMENTER, {"GH_TOKEN": token, "FACTORY_ISSUE": str(issue)}, work, f"/factory-implement {issue}")
             run.add_attempt(rec, t0, ports.now(), res.get("outcome", "failed"), res.get("tokens", {}), res.get("quota"))
@@ -156,7 +163,7 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str])
             save(sdir, rec)
             raise Stop(recover.describe(rec) if d["action"] == "owner" else d["reason"])
         if "push" in plan["redo"]:
-            run.publish(work, remote, branch, default, run.mint(request, ports.minter, ports.now()))
+            run.publish(work, remote, branch, default, mint_token())
         recover.confirm_effect(rec, "push")
         save(sdir, rec)
         # Open the PR once: look first, create only when none exists.
