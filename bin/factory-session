@@ -13,6 +13,11 @@ the repo, and prints nothing of it: no hook output, log or transcript ever holds
 Fail open: with FACTORY_SESSIONS=off, or when the dashboard can't be reached or answers badly, the hooks do
 nothing and `factory-session` exits 0. The one answer that stops a session is a refused `claim`: it exits 1 and
 says who holds the work. FACTORY_SESSION_CMD replaces the `session` command (tests stub it).
+
+Where the dashboard runs: on the host with its checkout (FACTORY_CHECKOUT, default ~/Documents/git/software-factory)
+the command runs there. On any other machine it runs on FACTORY_SSH_HOST (from the environment or
+~/.config/factory-relay/host.env, default bosgame) over ssh, as the desktop's factory-sessions.service does. The
+credential then travels on ssh's stdin, never in an argument, and an unreachable host is one more way to fail open.
 """
 import json
 import os
@@ -23,7 +28,7 @@ import sys
 import time
 from pathlib import Path
 
-TIMEOUT = 5
+TIMEOUT = 8  # an ssh round trip plus Django's start; the hooks allow 10
 THROTTLE = 60  # seconds between activity reports from the hook: each renews the claims, which last far longer
 TOKEN_LINE = re.compile(r"^FACTORY_SESSION_TOKEN=(\S+)\s*$", re.M)
 REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -48,21 +53,52 @@ def key(session: str) -> str:
     return re.sub(r"[^\w.-]", "_", session)[:100]
 
 
-def command() -> list[str]:
-    """The `session` command's argv."""
+# Run on the dashboard's host by ssh: its own host.env (as its units load it), the credential read from stdin.
+REMOTE_SCRIPT = (
+    'set -a; . "$HOME/.config/factory-relay/host.env" 2>/dev/null; set +a; '
+    'IFS= read -r FACTORY_SESSION_TOKEN || true; '
+    'if [ -n "$FACTORY_SESSION_TOKEN" ]; then export FACTORY_SESSION_TOKEN; else unset FACTORY_SESSION_TOKEN; fi; '
+    'cd "${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}/dashboard" && '
+    'PATH="$HOME/.local/bin:$PATH" exec uv run --no-sync python manage.py session'
+)
+
+
+def host_env(name: str) -> str:
+    """A setting from the environment, else from ~/.config/factory-relay/host.env, else ""."""
+    if value := os.environ.get(name):
+        return value
+    try:
+        text = (Path.home() / ".config/factory-relay/host.env").read_text()
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        k, _, v = line.strip().partition("=")
+        if k == name:
+            return v.strip().strip("'\"")
+    return ""
+
+
+def command(args: list[str]) -> tuple[list[str], bool]:
+    """The argv that runs `session` with these arguments, and whether the credential goes on stdin (ssh) or by environment."""
     if stub := os.environ.get("FACTORY_SESSION_CMD"):
-        return shlex.split(stub)
+        return [*shlex.split(stub), *args], False
     checkout = os.environ.get("FACTORY_CHECKOUT") or str(Path.home() / "Documents/git/software-factory")
-    return ["uv", "run", "--no-sync", "--project", f"{checkout}/dashboard", "python", f"{checkout}/dashboard/manage.py", "session"]
+    if Path(checkout, "dashboard/manage.py").is_file():
+        return ["uv", "run", "--no-sync", "--project", f"{checkout}/dashboard", "python", f"{checkout}/dashboard/manage.py", "session", *args], False
+    host = host_env("FACTORY_SSH_HOST") or "bosgame"
+    remote = " ".join([REMOTE_SCRIPT, *map(shlex.quote, args)])
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, remote], True
 
 
 def run(args: list[str], token: str = "") -> tuple[int, str, str] | None:
-    """Runs the `session` command; None when it can't be run or takes too long. The credential goes by environment, never argv."""
+    """Runs the `session` command; None when it can't be run or takes too long. The credential never goes in argv."""
     env = {k: v for k, v in os.environ.items() if k != "FACTORY_SESSION_TOKEN"}
-    if token:
+    argv, by_stdin = command(args)
+    if token and not by_stdin:
         env["FACTORY_SESSION_TOKEN"] = token
     try:
-        r = subprocess.run([*command(), *args], capture_output=True, text=True, timeout=TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT, env=env, input=token + "\n" if by_stdin else None,
+                           stdin=None if by_stdin else subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.returncode, r.stdout, r.stderr
