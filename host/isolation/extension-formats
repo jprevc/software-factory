@@ -2,3 +2,7 @@
 # A manifest is read at build time only; the build has network, the run does not.
 package-lock.json
 apt.list
+uv.lock
+# A uv.lock comes with its pyproject.toml, and with .python-version when the repo has one.
+pyproject.toml
+.python-version
