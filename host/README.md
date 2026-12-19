@@ -179,3 +179,14 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 - **One writer.** `claim` takes a per-PR lease shared with hosted stewardship; the second writer is refused until it is released or expires.
 
 `scripts/check` runs `factory-steward selftest` (fixtures, no network). Moving live PRs from hosted stewardship is an Owner step that follows the Stage 4 acceptance and rollback conditions.
+
+## factory-learn: private retrospective evidence and rejection suppression (Stage 5)
+
+`host/factory-learn` keeps a private JSON ledger (mode 0600, on the host) of what the Owner's reviews, corrections, closed PRs and `factory:` notes teach.
+
+- **Once per event.** `ingest` processes each event id once, and a PR closure once per PR however often GitHub redelivers it. Third-party text is dropped. A merged PR rejects nothing.
+- **Scopes.** Ordinary comments are task feedback. A `factory:` note is explicit and its words ("always", "every", "all projects") make it shared, else repo. The same feedback on two PRs is inferred as a repo preference, across repos as a shared one. An inference is only `proposed`: `rules` changes only when the Owner calls `approve`.
+- **Rejections.** A PR closed unmerged records whether the Owner rejected the objective, only the solution, or gave no reason (`unknown`, kept as such). `gate` (exit 3) suppresses substantially identical work: the objective when that was rejected, the solution when only that was, both when unknown. Evidence the rejection did not have lets the work through.
+- **What leaves.** `proposal` gives the title and body of an ordinary issue or PR. It quotes only an explicit `factory:` note, never inferred feedback or other discussion. `report_refs` gives the weekly report counts only (ADR 0008).
+
+`FACTORY_OWNER=<login> factory-learn ingest LEDGER < events.json` folds events in; `factory-learn gate LEDGER < candidate.json` checks a candidate. `scripts/check` runs `factory-learn selftest` (fixtures, no network). Starting it on live work is an Owner step that follows the Stage 5 acceptance and rollback conditions.

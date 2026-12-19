@@ -106,6 +106,9 @@ host/factory-review selftest
 echo "== factory-steward: current feedback and CI, drafts, budget, escalation and one-writer fixtures"
 host/factory-steward selftest
 
+echo "== factory-learn: once-per-event feedback, scopes, no silent rules, rejection suppression and private-evidence fixtures"
+host/factory-learn selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service; do
