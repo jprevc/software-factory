@@ -91,6 +91,9 @@ scripts/pr-closing-check selftest
 echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
 scripts/test-autodeploy
 
+echo "== factory-mint: the server's policy, the socket exchange and the audit (no network, no key)"
+host/factory-mint selftest >/dev/null
+
 echo "== factory-isolation-trial: allow-list, proxy, extensions, bounds and results fixtures (no container runtime)"
 host/factory-isolation-trial selftest
 
@@ -123,7 +126,7 @@ host/factory-improve selftest
 
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
-for f in host/systemd/*.service; do
+for f in host/systemd/*.service host/systemd/system/*.service; do
   while read -r line; do
     cmd=${line#*=}; cmd=${cmd#[-@+!:]}
     [[ $cmd == /* || $cmd == %h/* ]] || { echo "$f: ExecStart is not absolute: $line"; bad=1; }

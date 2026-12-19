@@ -1,0 +1,16 @@
+# The executor's only way to a GitHub token (host/factory-mint). A system unit: the executor's account can't
+# reach the Owner's user session. Only the factory-exec group may connect; the server also checks the peer uid.
+[Unit]
+Description=Factory token minter socket: scoped GitHub App tokens for the executor
+
+[Socket]
+ListenStream=/run/factory-mint/mint.sock
+SocketUser=root
+SocketGroup=factory-exec
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

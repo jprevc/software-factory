@@ -389,7 +389,8 @@ def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[0] == "request":
         path = Path(os.environ.get("FACTORY_RUN_TARGETS", Path.home() / ".config/factory-relay/run-targets"))
         try:
-            req = token_request(argv[1], argv[2], "implementation", parse_targets(path.read_text()), dt.datetime.now(dt.UTC))
+            # An hour: GitHub App tokens always live that long, and a shorter request would be outlived by its token.
+            req = token_request(argv[1], argv[2], "implementation", parse_targets(path.read_text()), dt.datetime.now(dt.UTC), ttl=MAX_TTL)
         except (Denied, OSError) as e:
             print(f"refused: {e}", file=sys.stderr)
             return 1
