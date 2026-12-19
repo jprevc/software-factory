@@ -300,6 +300,21 @@ def leftovers(docker: Docker) -> bool:
     return bool(out or nets)
 
 
+def start_proxy(docker: Docker, b: dict[str, str], agent_net: str, egress_net: str, proxy: str,
+                image: str = IMAGE) -> None:
+    """The internal agent network, the egress network and the allow-list proxy joining them (factory-execute's too)."""
+    docker("network", "create", "--internal", agent_net)
+    docker("network", "create", egress_net)
+    docker("run", "-d", "--name", proxy, *[a for a in bound_args(b) if a != "--rm"], "--rm",
+           f"--network={egress_net}", "-v", f"{ISO / 'egress-allowlist'}:/opt/factory/isolation/egress-allowlist:ro",
+           "-v", f"{HERE / 'factory-isolation-trial'}:/usr/local/bin/factory-isolation-trial:ro",
+           "-v", f"{ISO / 'extension-formats'}:/opt/factory/isolation/extension-formats:ro",
+           "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation",
+           "--entrypoint", "python3", image, "/usr/local/bin/factory-isolation-trial", "proxy")
+    docker("network", "connect", agent_net, proxy)
+    time.sleep(2)
+
+
 def real_docker(*args: str, timeout: int = 900, input_: str | None = None) -> "subprocess.CompletedProcess[str]":
     """Real docker."""
     try:
@@ -370,7 +385,8 @@ class Trial:
         commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         with tempfile.TemporaryDirectory() as ctx:
             shutil.copy(ISO / "Dockerfile", ctx)
-            shutil.copytree(REPO / "skills", Path(ctx) / "skills")
+            shutil.copytree(REPO / ".claude-plugin", Path(ctx) / "plugin" / ".claude-plugin")
+            shutil.copytree(REPO / "skills", Path(ctx) / "plugin" / "skills")
             shutil.copytree(REPO / "config", Path(ctx) / "config")
             args: list[str] = []
             for k, v in {**pins, "FACTORY_COMMIT": commit}.items():
@@ -385,14 +401,17 @@ class Trial:
 
     def tools(self) -> None:
         """Tools."""
-        cp = self.run_in("claude --version; codex --version; git --version; gh --version | head -1",
+        cp = self.run_in("claude --version; codex --version; git --version; gh --version | head -1; uv --version",
                          net="none")
         out = cp.stdout
         self.check("tools-claude", cp.returncode == 0 and self.pins["CLAUDE_CODE_VERSION"] in out)
         self.check("tools-codex", self.pins["CODEX_VERSION"] in out)
         self.check("tools-git", "git version" in out)
         self.check("tools-github-cli", self.pins["GH_VERSION"] in out)
-        cp = self.run_in("test -f /opt/factory/skills/factory-implement/SKILL.md && "
+        self.check("tools-uv", f"uv {self.pins['UV_VERSION']}" in out)
+        cp = self.run_in("test -f /opt/factory/plugins/software-factory/skills/factory-implement/SKILL.md && "
+                         "test -f /opt/factory/plugins/software-factory/.claude-plugin/plugin.json && "
+                         "test -f /opt/factory/plugins/mattpocock-skills/.claude-plugin/plugin.json && "
                          "test -f /opt/factory/config/headless-settings.json && cat /opt/factory/COMMIT", net="none")
         self.check("shared-skills-and-rules-built-in", cp.returncode == 0)
         self.check("image-tagged-with-repo-commit", cp.stdout.strip() == self.commit)
@@ -424,17 +443,8 @@ class Trial:
 
     def network(self) -> None:
         """Network."""
-        self.d("network", "create", "--internal", AGENT_NET)
-        self.d("network", "create", EGRESS_NET)
+        start_proxy(self.d, self.b, AGENT_NET, EGRESS_NET, PROXY)
         allow = parse_allowlist((ISO / "egress-allowlist").read_text())
-        self.d("run", "-d", "--name", PROXY, *[a for a in bound_args(self.b) if a != "--rm"], "--rm",
-               f"--network={EGRESS_NET}", "-v", f"{ISO / 'egress-allowlist'}:/opt/factory/isolation/egress-allowlist:ro",
-               "-v", f"{HERE / 'factory-isolation-trial'}:/usr/local/bin/factory-isolation-trial:ro",
-               "-v", f"{ISO / 'extension-formats'}:/opt/factory/isolation/extension-formats:ro",
-               "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation",
-               "--entrypoint", "python3", IMAGE, "/usr/local/bin/factory-isolation-trial", "proxy")
-        self.d("network", "connect", AGENT_NET, PROXY)
-        time.sleep(2)
         for group, hosts in allow.items():
             self.check(f"egress-allowed-{group}", self.proxied(sorted(hosts)[0]))
         self.check("egress-denied-other-host", not self.proxied("example.com"))
@@ -655,7 +665,8 @@ def selftest() -> int:
     pins = dict(ln.split("=", 1) for ln in (ISO / "pins.env").read_text().splitlines() if ln and not ln.startswith("#"))
     expect("base pinned by digest", re.search(r"@sha256:[0-9a-f]{64}$", pins["BASE_IMAGE"]) is not None)
     expect("versions pinned", all(re.fullmatch(r"\d+(\.\d+)*", pins[k]) for k in
-                                  ("CLAUDE_CODE_VERSION", "CODEX_VERSION", "GH_VERSION")))
+                                  ("CLAUDE_CODE_VERSION", "CODEX_VERSION", "GH_VERSION", "UV_VERSION")))
+    expect("plugin commit pinned", re.fullmatch(r"[0-9a-f]{40}", pins["MATTPOCOCK_SKILLS_SHA"]) is not None)
     expect("dockerfile has no secret", not re.search(r"(?i)token|secret|password", (ISO / "Dockerfile").read_text()))
 
     # Results: a recorded line is a name and PASS/FAIL, nothing else; a leftover or a FAIL blocks the pilot.

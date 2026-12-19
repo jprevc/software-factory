@@ -223,26 +223,42 @@ Rollback: `sudo systemctl disable --now factory-mint.socket`, and remove the two
 
 `host/factory-execute run REPO ISSUE` (as `factory-exec`) runs one Owner issue from claim to a reviewed PR. `scripts/check` runs `factory-execute selftest` (CLI, GitHub and docker stubbed, a local bare repo as the remote). The live pilot is the Owner's step (#299).
 
-What it does, in order: refuses while a hosted `implement (<n>)` job is queued or running (an unreadable run list counts as running), then takes the local claim; starts the common image on the agent network; mints a token through `factory-run` (the app key stays in the minter, outside the container) and runs Claude; publishes `agent/<n>` with `factory-run publish`; opens the PR once; runs Codex in a clean container through `factory-review`; writes the private record and checkpoints under `~/.local/state/factory-execute/`. After the review the PR goes to hosted stewardship. If the unattended review can't run, the review is recorded `absent` and the run stops with "Owner action required: review this PR interactively"; record those Owner minutes privately.
+No container ever holds a GitHub token. Every GitHub read and write is the executor's, with a token from `factory-mint`:
 
-After a restart, rerun the same command: `factory-recover` checks the remote, reuses the push already made (no second push or branch), and the PR step looks before it creates.
+1. Refuses a repo outside run-targets, or one with no check command, then refuses while a hosted `implement (<n>)` job is queued or running (an unreadable run list counts as running), then takes the local claim and labels the issue `agent-working`.
+2. Clones the repo into a private, host-owned copy and writes `issue.md` for the agent with only your comments and the factory's.
+3. Runs Claude in the common image on the agent network, behind the egress proxy, with `CLAUDE_CODE_OAUTH_TOKEN` as its only secret. The skill's "Local executor" mode commits and writes the PR title and body, or the issue comment, to files. The commits come out as a git bundle made in a container. Neither the repo's code nor the agent's git ever runs on the host.
+4. Runs the repo's full check (`checks.json`) on the agent's last commit, in a fresh container with no network. If it fails, the run ends stuck: no PR, the branch pushed for you, and the issue told without the output (that stays in `check.log`).
+5. Pushes `agent/<n>` once, opens the PR once with the agent's title and body (`Closes #n` is added unless the body says `Part of #n`), posts the comment once and moves the labels as the hosted run does. A branch that changes `.github/workflows/` is not published.
+6. Runs Codex (`codex exec`, read-only sandbox, read-only mount) on a clean checkout of the pushed commit, and posts its findings on the PR. After the review the PR goes to hosted stewardship. If the review can't run, it's recorded `absent` and the run stops with "Owner action required: review this PR interactively"; record those Owner minutes privately.
+
+Everything private stays under `~/.local/state/factory-execute/<repo>/issue-<n>/`: the record, checkpoints, `implement.log` (the last 200 lines of the CLI's output), `check.log` and `review.json`.
+
+After a restart, rerun the same command. The implementation and the check aren't run again, `factory-recover` checks the remote and reuses a push that landed, and the PR and the comments are looked for before they're made.
+
+Containers run as uid 10001 with every capability dropped, a read-only root, `no-new-privileges` and these bounds: `FACTORY_EXECUTE_CPUS`, `_MEMORY`, `_PIDS`, `_WALL` (2, 3g, 512, 3600 s). They run one at a time, so the account's 4G cap holds. The workspace is a bind mount, so its size is bounded by the disk, not by a tmpfs as in the trial.
 
 ### Owner prerequisites (#361)
 
-1. The Stage 1 trial printed `PILOT UNBLOCKED` (see above) and its PASS/FAIL lines are on the Stage 1 issue.
-2. `jprevc/lead-finder` is listed in `~/.config/factory-relay/run-targets`.
+1. The Stage 1 trial printed `PILOT UNBLOCKED` on the current image. Rerun `host/factory-isolation-trial run` after pulling a change to `host/isolation/` or to the skills: the executor uses the last image the trial built.
+2. The repo is listed in `~/.config/factory-relay/run-targets`, both yours (the minter reads it) and `factory-exec`'s.
 3. `factory-mint` is installed and its live mint passed (see above). `factory-execute` uses `host/factory-mint` by default; `FACTORY_EXECUTE_MINTER` overrides it.
-4. Claude and Codex are logged in for `factory-exec` (Codex login per step 6 of the trial setup), and the image is built.
+4. As `factory-exec`, `~/.config/factory-relay/checks.json` maps each target to its full check, run with `sh -c` in the repo's root:
+   ```json
+   {"jprevc/factory-sandbox": "test -s README.md"}
+   ```
+5. As `factory-exec`, `~/.config/factory-relay/claude-token` holds a token from `claude setup-token` (run it anywhere you're logged in to Claude), mode 600.
+6. As `factory-exec`, `host/factory-execute codex-login` logs Codex in for the reviewer through the egress proxy. Its login lives in `~/.codex` (`FACTORY_EXECUTE_CODEX_HOME`), owned by the container's user.
 
 ### Starting the pilot
 
-1. Pick a small issue in `jprevc/lead-finder`. Do not give it `ready-for-agent`, and don't comment on it while the local claim is held.
-2. As `factory-exec`: `host/factory-execute run jprevc/lead-finder <n>`.
+1. Stage 1 is `jprevc/factory-sandbox`; `jprevc/lead-finder` comes once it passes. Pick a small issue. Do not give it `ready-for-agent`, and don't comment on it while the local claim is held.
+2. As `factory-exec`: `host/factory-execute run jprevc/factory-sandbox <n>`.
 3. Read the PR and the review; merge or close it yourself. Nothing here merges.
 
 ### Rollback
 
-Roll back on any of: a second push or PR for one issue, a hosted run and the local claim active together, a token wider than the `implementation` role, or any Stage 1 check turning FAIL. Then stop the command, remove the claim file in `~/.local/state/factory-execute/claims/`, `docker system prune -af` as `factory-exec`, and carry on with the hosted workflow, which was never disabled.
+Roll back on any of: a second push or PR for one issue, a hosted run and the local claim active together, a token wider than the `implementation` role, or any Stage 1 check turning FAIL. Then stop the command, remove the claim file in `~/.local/state/factory-execute/claims/`, `docker rm -f factory-exec-proxy && docker system prune -af` as `factory-exec`, and carry on with the hosted workflow, which was never disabled.
 
 ### Where measurements stay
 

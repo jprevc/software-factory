@@ -136,19 +136,22 @@ def git(workdir: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
     return p.stdout
 
 
+def auth_env(token: str | None) -> dict[str, str]:
+    """Git environment that sends `token` to GitHub in a header. In the environment, not argv: argv is readable by every local user."""
+    extra = {"GIT_TERMINAL_PROMPT": "0"}
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        extra |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraHeader",
+                  "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
+    return extra
+
+
 def publish(workdir: Path, remote: str, branch: str, default_branch: str, token: str | None = None) -> str:
     """Push HEAD as `branch`, after the checks; returns the pushed commit. The token goes in a header, not the URL."""
     base = f"origin/{default_branch}"
     changed = git(workdir, "diff", "--name-only", f"{base}...HEAD").split()
     check_push(branch, default_branch, changed)
-    args = ["push", remote, f"HEAD:refs/heads/{branch}"]
-    extra = {"GIT_TERMINAL_PROMPT": "0"}
-    if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        # In the environment, not argv: argv is readable by every local user.
-        extra |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraHeader",
-                  "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
-    git(workdir, *args, env=extra)
+    git(workdir, "push", remote, f"HEAD:refs/heads/{branch}", env=auth_env(token))
     return git(workdir, "rev-parse", "HEAD").strip()
 
 
