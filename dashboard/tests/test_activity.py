@@ -185,7 +185,8 @@ def test_the_page_shows_day_headings_threads_and_a_count() -> None:
     journey()
     issue(2, at(days=2))
     body = page()
-    assert "Today" in body and ">2 Work items · " in body
+    # journey() reaches 10 hours back, which is yesterday's date shortly after midnight.
+    assert ("Today" in body or "Yesterday" in body) and ">2 Work items · " in body
     assert 'class="jl"' in body and "Rounds ×2" in body
     assert 'class="plat' in body
 
