@@ -726,3 +726,31 @@ class Incident(models.Model):
     def __str__(self) -> str:
         """Returns the key and route."""
         return f"{self.key}: {self.route}"
+
+
+class Advice(models.Model):
+    """One request to the other vendor's coordinator for an opinion, a critique or a formal review of a Task's work.
+
+    The context it was prepared from is versioned. The coordinator's response and the Owner's judgment of it are separate fields.
+    """
+
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="advice")
+    kind = models.CharField(max_length=10)  # opinion (proposal withheld), critique (proposal included) or review (mandatory)
+    requester = models.CharField(max_length=20)  # the provider whose coordinator asks
+    adviser = models.CharField(max_length=20)  # the other provider
+    status = models.CharField(max_length=15)  # awaiting_owner, queued, delivered, skipped or refused
+    reason = models.CharField(max_length=300, default="")
+    context_version = models.CharField(max_length=64, default="")
+    context = models.JSONField(default=dict)  # what the adviser was given: item name -> text (the proposal only for critique and review)
+    response = models.TextField(default="", blank=True)  # the adviser coordinator's answer, as given
+    stale = models.BooleanField(default=False)  # an input changed after the context was prepared
+    owner_judgment = models.TextField(default="", blank=True)  # the Owner's decision on the response, never the coordinator's words
+    judged_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        """Returns the kind, direction and status."""
+        return f"{self.kind} {self.requester}->{self.adviser}: {self.status}"
