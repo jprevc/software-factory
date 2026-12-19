@@ -64,6 +64,8 @@ def settings(environ: Mapping[str, str] | None = None, path: Path | None = None)
     out: dict[str, str] = {}
     file = path or SETTINGS_FILE
     if file.is_file():
+        if file.stat().st_mode & 0o077:
+            raise BackupError("the settings file must be owner-only (chmod 600)")
         for line in file.read_text().splitlines():
             key, sep, value = line.partition("=")
             if sep and not line.lstrip().startswith("#"):
@@ -180,6 +182,7 @@ def make_backup(cfg: Mapping[str, str], now: dt.datetime | None = None) -> str:
         out = work / name
         run([*gpg_base(cfg), "--trust-model", "always", "--recipient", recipient, "--output", str(out), "--encrypt", str(archive)], "encryption")
         archive.unlink()
+        out.chmod(0o600)
         run([*rclone(cfg), "copyto", str(out), f"{dest}/{name}"], "upload")
     return name
 
@@ -295,8 +298,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     rest.add_argument("file", type=Path)
     rest.add_argument("dest", type=Path)
     args = parser.parse_args(argv)
-    cfg = settings()
     try:
+        cfg = settings()
         if args.action == "run":
             print(f"backed up {make_backup(cfg)}")
         elif args.action == "verify":

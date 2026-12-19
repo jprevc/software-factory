@@ -137,9 +137,21 @@ Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table in
 - **Token.** `token_request` asks for one repository, one execution id and one role, for at most an hour (default 30 min). The `implementation` role is `contents`, `issues`, `pull_requests` write and `actions`, `checks` read: never workflows or administration, and nothing that merges. A repository not in `~/.config/factory-relay/run-targets` (one `owner/name` per line) is refused, and so is a minted token that is wider, longer or covers more repos than asked.
 - **Push.** `publish` pushes only `agent/<n>`, never forced, never the default branch, and refuses a branch that changes `.github/workflows/`.
 - **Record.** `new_record` keeps the original assignment beside the provider and model that actually ran, plus rules, tools, effort, attempts, validation and times. Token counts and the estimated quota impact are separate fields; infrastructure faults don't spend an agent attempt.
-- **Checkpoint.** `write_checkpoint` saves objectives, constraints, decisions, completed and remaining work, files, commits, checks and problems as numbered owner-only JSON, independent of vendor sessions. `retain_workspace` keeps the workspace until the retention date after a terminal state; `sweep` deletes only those.
+- **Checkpoint.** `write_checkpoint` saves objectives, constraints, decisions, completed and remaining work, files, commits, checks and problems as numbered owner-only JSON, independent of vendor sessions. `retain_workspace` records the terminal state and time (a workspace expires 7 days later); `sweep` deletes only those, never an active, unmarked or held one.
 
 Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.
+
+## factory-retention: expiring temporary artifacts (Stage 7)
+
+`factory-retention sweep` (nightly, `factory-retention.timer`) deletes detailed logs after 30 days, workspaces 7 days after their run turned terminal and temporary diagnostic files after 14 days. Change a period with `FACTORY_RETENTION_LOG_DAYS`, `_WORKSPACE_DAYS` or `_DIAGNOSTIC_DAYS`; the directories are `FACTORY_RETENTION_LOGS`, `_WORKSPACES` and `_DIAGNOSTICS` (default `~/.local/state/factory/{logs,workspaces,diagnostics}`). Full transcripts are off (`FACTORY_RETENTION_TRANSCRIPTS=on` to keep them).
+
+- **Holds.** `factory-retention hold NAME` keeps one workspace, log or diagnostic for an active investigation until `release NAME`. Active and unmarked workspaces are never deleted.
+- **Kept indefinitely.** Sanitized structured history, handoffs, audit, learning, evaluation and aggregates live outside those three directories and never expire; a target named for one of them is refused.
+- **After a restore.** Holds and workspace markers come back with the backup. While a `RESTORED-UNRECONCILED` marker sits beside the state or a target directory, a sweep deletes nothing and says so in `factory-retention status`.
+- **Failures.** A failed deletion makes the sweep exit non-zero, so `OnFailure=` files the incident. Output and `last-sweep.json` carry counts and error kinds, never names or content.
+- **Backups.** `factory-backup` refuses a settings file other users can read, and writes the encrypted backup owner-only before upload.
+
+`scripts/check` runs `factory-retention selftest`. Enable with `systemctl --user enable --now factory-retention.timer` after linking `host/factory-retention` into `~/.local/bin/`. Rollback: disable the timer; nothing else depends on it.
 
 ## factory-publish: workflow changes, published only after exact Owner approval (Stage 2)
 
@@ -190,3 +202,11 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 - **What leaves.** `proposal` gives the title and body of an ordinary issue or PR. It quotes only an explicit `factory:` note, never inferred feedback or other discussion. `report_refs` gives the weekly report counts only (ADR 0008).
 
 `FACTORY_OWNER=<login> factory-learn ingest LEDGER < events.json` folds events in; `factory-learn gate LEDGER < candidate.json` checks a candidate. `scripts/check` runs `factory-learn selftest` (fixtures, no network). Starting it on live work is an Owner step that follows the Stage 5 acceptance and rollback conditions.
+
+## factory-improve: audit evidence links and limits on agent changes (Stage 5)
+
+`host/factory-improve links < records.json` groups recurring clarifications, rejections, retries, review findings, manual recoveries and low-yield investigations by topic. Each supporting record (`id`) counts once, however many lists it appears in, and the output holds ids and counts only, for the private Board.
+
+`host/factory-improve guard < paths` exits 3 and names every path an agent's PR may not change: `config/`, `systemd/`, deployment, token and approval scripts, the isolation allow-list, `bin/`, `.github/`, `scripts/check` and the guard itself. Rules, skills, tests and other tooling still change through an ordinary PR that the Owner reviews and merges. `factory-audit` runs it before committing.
+
+`scripts/check` runs `factory-improve selftest` (no network): the links, the guard, a paused `bin/factory-dispatch` making no GitHub call (so open PRs stay as they are), hostile comments and closes adding nothing to the `factory-learn` ledger, and duplicate suppression. The guard is advisory inside the audit run; the Owner's merge is the enforcement, so protect these paths with CODEOWNERS before relying on it. Switching schedules on live work is an Owner step.

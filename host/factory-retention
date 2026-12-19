@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""factory-retention: expires temporary artifacts and keeps investigation evidence.
+
+  factory-retention sweep          delete what has expired, record the outcome, exit non-zero if any deletion failed
+  factory-retention status         print the last outcome (counts and error kinds only)
+  factory-retention hold NAME      keep the workspace, log or diagnostic called NAME until released
+  factory-retention release NAME   let it expire again
+  factory-retention selftest       fixture checks; scripts/check runs this
+
+Defaults (docs/orchestration-plan.md): detailed logs 30 days, workspaces 7 days after their run turned terminal, temporary
+diagnostics 14 days, full transcripts off. Settings, from the environment:
+  FACTORY_RETENTION_LOG_DAYS / _WORKSPACE_DAYS / _DIAGNOSTIC_DAYS   whole days, at least 1
+  FACTORY_RETENTION_TRANSCRIPTS                                     `on` to keep full transcripts at all (default off)
+  FACTORY_RETENTION_LOGS / _WORKSPACES / _DIAGNOSTICS               the directories that expire (default under ~/.local/state/factory)
+  FACTORY_RETENTION_STATE                                           holds and the last outcome (default ~/.local/state/factory-retention)
+
+Only those three directories are ever cleaned. Sanitized structured history, handoffs, audit, learning, evaluation and
+aggregates are not there and never expire; a directory named for one of them is refused as a target. Active workspaces
+and held names are never deleted. After a restore (a RESTORED-UNRECONCILED marker beside the state or a target) nothing
+is deleted until the Owner has reconciled. Output and the outcome file carry counts and error kinds, never names or content.
+
+Standard library only.
+"""
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+HOME = Path.home()
+DEFAULT_DAYS = {"logs": 30, "workspaces": 7, "diagnostics": 14}
+KINDS = tuple(DEFAULT_DAYS)
+PROTECTED = frozenset({"handoffs", "history", "audit", "learning", "evaluation", "aggregates", "records", "checkpoints"})
+RESTORED_MARKER = "RESTORED-UNRECONCILED"
+
+
+class RetentionError(Exception):
+    """A setting or target that is refused; the message says which, never what it held."""
+
+
+def load_run() -> Any:
+    """factory-run's workspace marker logic, so the format has one owner. It sits beside this script."""
+    path = str(Path(__file__).resolve().parent / "factory-run")
+    loader = importlib.machinery.SourceFileLoader("factory_run", path)
+    spec = importlib.util.spec_from_loader("factory_run", loader)
+    assert spec
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def settings(env: Mapping[str, str]) -> dict[str, Any]:
+    """Days per kind, the target directories, the state directory and whether transcripts are kept. Raises RetentionError on a bad value."""
+    base = HOME / ".local/state/factory"
+    out: dict[str, Any] = {"days": {}, "dirs": {}}
+    for kind in KINDS:
+        raw = env.get(f"FACTORY_RETENTION_{kind.upper().rstrip('S')}_DAYS", "")
+        try:
+            days = int(raw) if raw else DEFAULT_DAYS[kind]
+        except ValueError as e:
+            raise RetentionError(f"the {kind} days setting is not a whole number") from e
+        if days < 1:
+            raise RetentionError(f"the {kind} days setting must be at least 1")
+        out["days"][kind] = days
+        out["dirs"][kind] = Path(env.get(f"FACTORY_RETENTION_{kind.upper()}") or base / kind)
+    out["state"] = Path(env.get("FACTORY_RETENTION_STATE") or HOME / ".local/state/factory-retention")
+    out["transcripts"] = env.get("FACTORY_RETENTION_TRANSCRIPTS", "off").lower() in {"on", "1", "true"}
+    return out
+
+
+def check_target(path: Path) -> None:
+    """Refuses a target that is a home or root directory, or sits in a long-lived store."""
+    resolved = path.resolve()
+    if resolved in {Path("/"), HOME.resolve()} or PROTECTED & {part.lower() for part in resolved.parts}:
+        raise RetentionError("a target would reach a store that never expires")
+
+
+def write_private(path: Path, data: Mapping[str, Any] | list[str]) -> None:
+    """Atomic and owner-only."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def holds(state: Path) -> frozenset[str]:
+    """Names kept for an active investigation."""
+    try:
+        return frozenset(json.loads((state / "holds.json").read_text()))
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def set_hold(state: Path, name: str, on: bool) -> None:
+    """Adds or removes a hold. A name is one path component, never a path."""
+    if not name or name in {".", ".."} or "/" in name or "\x00" in name:
+        raise RetentionError("a hold names one workspace, log or diagnostic, not a path")
+    current = set(holds(state))
+    (current.add if on else current.discard)(name)
+    write_private(state / "holds.json", sorted(current))
+
+
+def restored(state: Path, dirs: Mapping[str, Path]) -> bool:
+    """Whether a restore has not been reconciled yet."""
+    return any((d / RESTORED_MARKER).exists() for d in (state, state.parent, *dirs.values(), *(p.parent for p in dirs.values())))
+
+
+def expired_files(root: Path, days: int, now: dt.datetime, held: frozenset[str]) -> list[Path]:
+    """Regular files and symlinks under root last modified `days` or more before now, not held. Never follows a symlink."""
+    cutoff = (now - dt.timedelta(days=days)).timestamp()
+    found = []
+    for base, dirnames, names in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in held]
+        for name in names:
+            path = Path(base, name)
+            if name in held:
+                continue
+            try:
+                if path.lstat().st_mtime <= cutoff:
+                    found.append(path)
+            except OSError:
+                continue
+    return found
+
+
+def sweep(cfg: Mapping[str, Any], now: dt.datetime, remove: Callable[[Path], None] = Path.unlink) -> dict[str, Any]:
+    """Deletes what has expired and returns the outcome: counts and error kinds. Repeating it deletes nothing more."""
+    outcome: dict[str, Any] = {"at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "deleted": dict.fromkeys(KINDS, 0), "failed": dict.fromkeys(KINDS, 0), "paused": ""}
+    for kind in KINDS:
+        check_target(cfg["dirs"][kind])
+    if restored(cfg["state"], cfg["dirs"]):
+        outcome["paused"] = "restored and not reconciled"
+        return outcome
+    held = holds(cfg["state"])
+    run = load_run()
+    for kind in ("logs", "diagnostics"):
+        root = cfg["dirs"][kind]
+        if not root.is_dir():
+            continue
+        for path in expired_files(root, cfg["days"][kind], now, held):
+            try:
+                remove(path)
+                outcome["deleted"][kind] += 1
+            except OSError as e:
+                outcome["failed"][kind] += 1
+                outcome.setdefault("errors", {}).setdefault(type(e).__name__, 0)
+                outcome["errors"][type(e).__name__] += 1
+    root = cfg["dirs"]["workspaces"]
+    if root.is_dir():
+        gone, failed = run.sweep(root, now, cfg["days"]["workspaces"], held, lambda p: remove_tree(p, remove))
+        outcome["deleted"]["workspaces"], outcome["failed"]["workspaces"] = len(gone), failed
+        if failed:
+            outcome.setdefault("errors", {})["OSError"] = outcome.get("errors", {}).get("OSError", 0) + failed
+    return outcome
+
+
+def remove_tree(path: Path, remove: Callable[[Path], None]) -> None:
+    """Deletes a workspace; a custom `remove` is applied to its files so failures can be injected."""
+    if remove is Path.unlink:
+        shutil.rmtree(path)
+        return
+    for f in path.rglob("*"):
+        if f.is_file():
+            remove(f)
+    shutil.rmtree(path)
+
+
+def failed(outcome: Mapping[str, Any]) -> bool:
+    """Whether any deletion failed."""
+    return any(outcome["failed"].values())
+
+
+def summary(outcome: Mapping[str, Any]) -> str:
+    """One line: counts and error kinds only."""
+    if outcome["paused"]:
+        return f"retention paused: {outcome['paused']}"
+    parts = [f"{k}: {outcome['deleted'][k]} deleted, {outcome['failed'][k]} failed" for k in KINDS]
+    errors = ", ".join(f"{k} x{v}" for k, v in sorted(outcome.get("errors", {}).items()))
+    return "; ".join(parts) + (f" (errors: {errors})" if errors else "")
+
+
+def selftest() -> int:
+    """Runs every fixture, prints PASS or FAIL per line, and returns 1 if any failed."""
+    bad: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            bad.append(name)
+
+    def refused(fn: Callable[[], object]) -> bool:
+        try:
+            fn()
+        except RetentionError:
+            return True
+        return False
+
+    now = dt.datetime(2026, 6, 1, 12, tzinfo=dt.UTC)
+    day = dt.timedelta(days=1)
+
+    def age(path: Path, by: dt.timedelta) -> None:
+        stamp = (now - by).timestamp()
+        os.utime(path, (stamp, stamp), follow_symlinks=False)
+
+    d = settings({})
+    check("defaults are 30, 7 and 14 days with transcripts off", d["days"] == {"logs": 30, "workspaces": 7, "diagnostics": 14} and not d["transcripts"])
+    custom = settings({"FACTORY_RETENTION_LOG_DAYS": "5", "FACTORY_RETENTION_TRANSCRIPTS": "on"})
+    check("a setting overrides its default", custom["days"]["logs"] == 5 and custom["transcripts"])
+    check("a non-number or zero is refused", refused(lambda: settings({"FACTORY_RETENTION_LOG_DAYS": "x"})) and refused(lambda: settings({"FACTORY_RETENTION_WORKSPACE_DAYS": "0"})))
+
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        dirs = {k: root / "factory" / k for k in KINDS}
+        env = {"FACTORY_RETENTION_STATE": str(root / "state"), **{f"FACTORY_RETENTION_{k.upper()}": str(v) for k, v in dirs.items()}}
+        cfg = settings(env)
+        for v in dirs.values():
+            v.mkdir(parents=True)
+        run = load_run()
+
+        def file(kind: str, name: str, by: dt.timedelta) -> Path:
+            p = dirs[kind] / name
+            p.write_text("private detail")
+            age(p, by)
+            return p
+
+        old_log, edge_log, new_log = file("logs", "old", 31 * day), file("logs", "edge", 30 * day), file("logs", "new", 30 * day - dt.timedelta(minutes=1))
+        old_diag, new_diag = file("diagnostics", "old", 14 * day), file("diagnostics", "new", 13 * day)
+        for name, state, at in (("done-8d", "pr-opened", now - 8 * day), ("done-7d", "stuck", now - 7 * day), ("done-6d", "failed", now - 6 * day), ("active", "running", now - 90 * day)):
+            (dirs["workspaces"] / name).mkdir()
+            (dirs["workspaces"] / name / "f").write_text("x")
+            run.retain_workspace(dirs["workspaces"] / name, state, at, 7)
+        (dirs["workspaces"] / "unmarked").mkdir()
+        keep = root / "factory" / "handoffs"
+        keep.mkdir()
+        (keep / "h.json").write_text("{}")
+        age(keep / "h.json", 900 * day)
+
+        out = sweep(cfg, now)
+        left = {p.name for p in dirs["workspaces"].iterdir()}
+        check("a log expires at its limit and not a minute before", not old_log.exists() and not edge_log.exists() and new_log.exists())
+        check("a diagnostic expires at 14 days", not old_diag.exists() and new_diag.exists())
+        check("a workspace expires 7 days after its terminal state", left == {"done-6d", "active", "unmarked"})
+        check("an active run's workspace is kept however old", "active" in left)
+        check("counts are reported", out["deleted"] == {"logs": 2, "workspaces": 2, "diagnostics": 1} and not failed(out))
+        check("long-lived stores are untouched", (keep / "h.json").exists())
+        check("repeating the cleanup deletes nothing more", sweep(cfg, now)["deleted"] == {"logs": 0, "workspaces": 0, "diagnostics": 0})
+
+        later = now + 60 * day
+        set_hold(cfg["state"], "done-6d", True)
+        set_hold(cfg["state"], "new", True)
+        sweep(cfg, later)
+        check("a held workspace and a held log are kept", (dirs["workspaces"] / "done-6d").exists() and new_log.exists())
+        check("an unmarked workspace is never deleted", (dirs["workspaces"] / "unmarked").exists())
+        check("a hold is one name, not a path", refused(lambda: set_hold(cfg["state"], "../x", True)))
+        check("the hold file is owner-only", ((cfg["state"] / "holds.json").stat().st_mode & 0o777) == 0o600)
+        set_hold(cfg["state"], "done-6d", False)
+        sweep(cfg, later)
+        check("a released hold expires normally", not (dirs["workspaces"] / "done-6d").exists())
+
+        # After a restore: what was held and what was active come back intact, and nothing is deleted until reconciled.
+        file("logs", "restored-old", 40 * day)
+        (dirs["workspaces"] / "restored-done").mkdir()
+        run.retain_workspace(dirs["workspaces"] / "restored-done", "pr-opened", now - 30 * day, 7)
+        copy = root / "restore"
+        shutil.copytree(root / "factory", copy / "factory", copy_function=shutil.copy2)
+        shutil.copytree(cfg["state"], copy / "state")
+        (copy / RESTORED_MARKER).write_text("reconcile first")
+        cfg2 = settings({"FACTORY_RETENTION_STATE": str(copy / "state"), **{f"FACTORY_RETENTION_{k.upper()}": str(copy / "factory" / k) for k in KINDS}})
+        check("holds survive a restore", holds(cfg2["state"]) == holds(cfg["state"]) == {"new"})
+        paused = sweep(cfg2, later)
+        check("nothing is deleted from an unreconciled restore", bool(paused["paused"]) and (copy / "factory/logs/restored-old").exists() and (copy / "factory/workspaces/restored-done").exists())
+        (copy / RESTORED_MARKER).unlink()
+        sweep(cfg2, later)
+        check("after reconciling, the restored workspace follows its own terminal date", not (copy / "factory/workspaces/restored-done").exists() and (copy / "factory/logs/new").exists())
+
+        # A failed deletion is visible by count and kind, never by name or content.
+        victim = file("logs", "secret-name", 99 * day)
+
+        def boom(path: Path) -> None:
+            raise PermissionError(f"cannot remove {path}: private detail")
+
+        bad_out = sweep(cfg, now, boom)
+        shown = summary(bad_out) + json.dumps(bad_out)
+        check("a failed cleanup is flagged", failed(bad_out) and victim.exists())
+        check("a failure shows its kind and count only", "PermissionError" in shown and "secret-name" not in shown and "private detail" not in shown)
+
+        check("a store that never expires is refused as a target", refused(lambda: sweep({**cfg, "dirs": {**cfg["dirs"], "logs": root / "audit" / "logs"}}, now)))
+        check("the home directory is refused as a target", refused(lambda: check_target(HOME)))
+
+    print("FAIL: " + ", ".join(bad) if bad else "all fixtures pass")
+    return 1 if bad else 0
+
+
+def main(argv: list[str]) -> int:
+    """Runs the command in argv and returns the exit status."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    try:
+        cfg = settings(os.environ)
+        if argv[:1] == ["sweep"]:
+            outcome = sweep(cfg, dt.datetime.now(dt.UTC))
+            write_private(cfg["state"] / "last-sweep.json", outcome)
+            print(summary(outcome))
+            return 1 if failed(outcome) else 0
+        if argv[:1] == ["status"]:
+            print(summary(json.loads((cfg["state"] / "last-sweep.json").read_text())))
+            return 0
+        if len(argv) == 2 and argv[0] in {"hold", "release"}:
+            set_hold(cfg["state"], argv[1], argv[0] == "hold")
+            print(f"{argv[0]}: ok")
+            return 0
+    except (RetentionError, OSError, ValueError) as e:
+        print(f"factory-retention: {type(e).__name__}" + (f": {e}" if isinstance(e, RetentionError) else ""), file=sys.stderr)
+        return 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

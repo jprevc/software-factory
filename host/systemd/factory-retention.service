@@ -1,0 +1,7 @@
+[Unit]
+OnFailure=factory-failed@%n.service
+Description=Factory retention: expire logs, workspaces and temporary diagnostics
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-retention sweep

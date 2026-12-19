@@ -76,11 +76,11 @@ def ingest(ledger: dict[str, Any], events: Iterable[Mapping[str, Any]], *, owner
         if key in done:
             dropped.append((key, "duplicate"))
             continue
-        done.add(key)
-        ledger["seen"].append(key)
-        if str(e["author"]).lower() != owner.lower():
+        if str(e["author"]).lower() != owner.lower():  # before `seen`, so a stranger's event cannot use up the Owner's key
             dropped.append((key, "not the Owner"))
             continue
+        done.add(key)
+        ledger["seen"].append(key)
         body = str(e.get("body") or "")
         if e["kind"] == "close":
             if e.get("merged"):
