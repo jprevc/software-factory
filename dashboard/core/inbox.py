@@ -20,18 +20,27 @@ from django.utils import timezone
 
 from . import scheduler
 from .collect import bump_stamp
-from .models import AuditEntry, InboxEntry, Incident, Investigation, Task, WorkItem
+from .models import (
+    AuditEntry,
+    InboxEntry,
+    Incident,
+    Investigation,
+    Task,
+    Verification,
+    WorkItem,
+)
 from .pipeline import Row
 
 KEEP_CLEARED = timedelta(hours=24)
+OUTCOME_SHOWN = timedelta(days=14)  # a verified outcome stays on the list this long
 INCIDENT_GRACE = timedelta(hours=1)  # an incident that stays open this long is "unresolved"
 SERIOUS = frozenset({"critical", "severity:critical", "severity:high", "serious", "security:serious"})
 KIND_LABEL = {
     "question": "Question", "pr": "PR", "failure": "Failure", "incident": "Incident", "security": "Security concern",
-    "proposal": "Proposal", "experiment": "Experiment decision",
+    "proposal": "Proposal", "experiment": "Experiment decision", "outcome": "Outcome check",
 }
 # Lowest first: urgent security, then what is broken, then what waits for a decision.
-_RANK = {"security": 0, "incident": 1, "failure": 2, "question": 3, "experiment": 4, "proposal": 5, "pr": 6}
+_RANK = {"security": 0, "incident": 1, "failure": 2, "question": 3, "experiment": 4, "outcome": 4, "proposal": 5, "pr": 6}
 _SECRET = re.compile(r"(?i)(gh[pousr]_\w+|github_pat_\w+|sk-[\w-]+|bearer\s+\S+|https?://\S+|[\w.+-]+@[\w-]+\.[\w.-]+|\b[0-9a-f]{32,}\b)")
 
 
@@ -106,12 +115,20 @@ def _investigation_seen(inv: Investigation) -> Seen:
     return Seen(f"investigation:{inv.pk}", "proposal", repo=inv.repo, title="Discovery needs your decision", summary=f"{inv.question} ({inv.reason})"[:300], material=inv.question)
 
 
+def _verification_seen(v: Verification) -> Seen:
+    """A deployed change that regressed or could not be judged: the Owner decides, and the entry carries no measurement."""
+    word = "regressed" if v.status == "regression" else "could not be judged"
+    return Seen(f"verification:{v.pk}", "outcome", repo=v.task.repo, number=v.task.number or None, task_id=v.task_id, urgent=v.status == "regression",
+                title="Deployed change needs a look", summary=f"A deployed change {word} against its expected outcome.", material=v.status)
+
+
 def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
     seen += [s for i in Incident.objects.filter(resolved_at=None) if (s := _incident_seen(i))]
     seen += [_investigation_seen(i) for i in Investigation.objects.filter(outcome="asked", answered_at=None)]
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
+    seen += [_verification_seen(v) for v in Verification.objects.filter(followup="owner", concluded_at__gt=now - OUTCOME_SHOWN).select_related("task")]
     return seen
 
 
