@@ -1,0 +1,42 @@
+{% extends "core/base.html" %}
+{% load shell %}
+{% block content %}
+<p>Whole-task outcomes, one assignment counted once with its support, retries and corrections. Quality comes first. Kept private. Nothing here ranks profiles or routes work.</p>
+<p>Group by:{% for key, label in groupings.items %} {% if key == by %}<strong>{{ label }}</strong>{% else %}<a href="?by={{ key }}">{{ label }}</a>{% endif %}{% endfor %}</p>
+<p class="banner">{% if comparison.causal %}Randomized comparison of the original groups: a causal reading is possible where the interval is clear.{% else %}Descriptive only: this is not a randomized comparison, so it supports no causal claim.{% endif %}</p>
+{% if comparison.period %}<p>Shared period: {{ comparison.period.0|date:"j M Y" }} to {{ comparison.period.1|date:"j M Y" }}.</p>{% endif %}
+{% for caveat in comparison.caveats %}<p class="banner">{{ caveat|capfirst }}.</p>{% endfor %}
+{% if not comparison.groups %}<p class="empty">No experiment assignments yet.</p>{% else %}
+<table>
+  <thead><tr><th scope="col">Group</th><th scope="col">Tasks</th><th scope="col">Accepted</th><th scope="col">Before acceptance</th><th scope="col">Adverse within 30 days</th><th scope="col">Later</th><th scope="col">Owner effort (counts)</th><th scope="col">Reviews</th><th scope="col">Elapsed</th><th scope="col">Consumption</th></tr></thead>
+  <tbody>{% for group in comparison.groups %}{% with quality=group.quality %}<tr>
+    <th scope="row">{{ group.name }}{% if group.thin %}<br><em>fewer than {{ thin }} tasks</em>{% endif %}</th>
+    <td>{{ group.tasks }}</td>
+    <td>{{ quality.accepted.successes }} of {{ quality.accepted.total }} ({{ quality.accepted.rate|share }}; {{ quality.accepted.low|share }} to {{ quality.accepted.high|share }})</td>
+    <td>{{ quality.defects_before_acceptance }} defects, {{ quality.checks_failed }} failed checks</td>
+    <td>{{ quality.adverse_within_30_days.successes }} of {{ quality.adverse_within_30_days.total }} ({{ quality.adverse_within_30_days.rate|share }})
+      {% if quality.follow_up_incomplete %}<br>{{ quality.follow_up_incomplete }} still inside 30 days, not counted{% endif %}
+      {% if quality.ambiguous_only_within_30_days %}<br>{{ quality.ambiguous_only_within_30_days }} more if ambiguous events are theirs{% endif %}</td>
+    <td>{{ quality.adverse_later }} tasks{% if quality.ambiguous_events %}<br>{{ quality.ambiguous_events }} ambiguous events, not attributed{% endif %}{% if quality.excluded_new_requirements %}<br>{{ quality.excluded_new_requirements }} new requirements left out{% endif %}</td>
+    <td>{% for kind, count in group.effort.counts.items %}{{ kind }} {{ count }}{% if not forloop.last %}, {% endif %}{% endfor %}
+      <br>minutes (optional): {% for kind, minutes in group.effort.minutes.items %}{{ kind }} {{ minutes|unknown }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+    <td>{% for state, count in group.review.states.items %}{{ state }} {{ count }}{% if not forloop.last %}, {% endif %}{% endfor %}
+      <br>escalated {{ group.review.escalated }}, mixed {{ group.review.mixed }}, overridden {{ group.review.overridden }}
+      <br>disposition: {% for name, count in group.review.dispositions.items %}{{ name }} {{ count }}{% empty %}none{% endfor %}
+      <br>validation: {% for name, count in group.review.validations.items %}{{ name }} {{ count }}{% empty %}none{% endfor %}
+      <br>Owner judgment: {% for name, count in group.review.judgments.items %}{{ name }} {{ count }}{% empty %}none{% endfor %}</td>
+    <td>{{ group.elapsed.hours|unknown }} h in all (overlaps once); per task {{ group.elapsed.shortest|unknown }} to {{ group.elapsed.longest|unknown }}, median {{ group.elapsed.typical|unknown }}{% if group.elapsed.tasks_without_spans %}<br>{{ group.elapsed.tasks_without_spans }} tasks without a record{% endif %}</td>
+    <td>reported tokens {{ group.consumption.reported_tokens|unknown }} ({{ group.consumption.tasks_without_tokens }} tasks unreported)
+      <br>estimated quota impact {{ group.consumption.estimated_quota|unknown }}{% if group.consumption.account_wide_entries %}<br>{{ group.consumption.account_wide_entries }} account-wide entries, not attributed{% endif %}</td>
+  </tr>{% endwith %}{% endfor %}</tbody>
+</table>
+{% if comparison.contrasts %}
+<h2>Differences</h2>
+<p>A difference counts as practical from {{ practical }} points; a smaller one is too small to matter however certain.</p>
+<table>
+  <thead><tr><th scope="col">Measure</th><th scope="col">Groups</th><th scope="col">Difference</th><th scope="col">95 % interval</th><th scope="col">Reading</th></tr></thead>
+  <tbody>{% for item in comparison.contrasts %}<tr><th scope="row">{{ item.metric }}</th><td>{{ item.left }} − {{ item.right }}</td><td>{% if item.difference is None %}–{% else %}{{ item.difference|floatformat:2 }}{% endif %}</td><td>{% if item.low is None %}–{% else %}{{ item.low|floatformat:2 }} to {{ item.high|floatformat:2 }}{% endif %}</td><td>{{ item.verdict }}</td></tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endif %}
+{% endblock %}

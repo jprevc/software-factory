@@ -179,6 +179,9 @@ _Avoid_: webhook (that is one way a Ping arrives), notification
 A randomized comparison the Owner runs between groups of profiles. A Task in Experiment mode is drawn into one group once, after its role, repository and anticipated difficulty are recorded, and waits for that group's profile without being redrawn. The original group, the profile that actually ran and any Owner override are all kept. It never declares a winner or routes by past results.
 _Avoid_: A/B test, trial
 
+**Evaluation**:
+The dashboard's private comparison of whole-task outcomes by original group, profile that ran or mode. One assignment is counted once with its support, retries and corrections. Quality comes first, then Owner effort (intended, corrective, operational; waits excluded), review evidence, elapsed time and consumption. Only the original groups of one Experiment configuration support a causal reading; everything else is descriptive. It never ranks profiles or routes work.
+
 **Task**:
 One request the Owner made on an issue (the issue itself, or a later `factory:` comment), queued in the dashboard with the reason it waits: eligible, blocked by open dependencies, or parked. The scheduler claims one at a time and runs it in a disposable worker, unless the Owner has paused it. An agent reads only the Owner's words in it.
 _Avoid_: job (that is a workflow's), ticket

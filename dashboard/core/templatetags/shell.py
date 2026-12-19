@@ -89,3 +89,15 @@ def age(since: datetime | None) -> str:
 def ref(item: "WorkItem") -> str:
     """repo#n with the owner left off."""
     return f"{item.repo.rsplit('/', 1)[-1]}#{item.number}"
+
+
+@register.filter
+def share(value: float | None) -> str:
+    """Returns the share as a whole-number percentage such as "62 %", or a dash when it is unknown."""
+    return "–" if value is None else f"{value * 100:.0f} %"
+
+
+@register.filter
+def unknown(value: object) -> str:
+    """Returns the value as text, or "unknown" when it was never recorded: an unknown is not a zero."""
+    return "unknown" if value is None else f"{value:g}" if isinstance(value, float) else str(value)

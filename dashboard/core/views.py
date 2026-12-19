@@ -25,7 +25,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, inbox, model_setting, numbers, policy, triage
+from . import capacity_store, evaluation, inbox, model_setting, numbers, policy, triage
 from . import report as rep
 from .charts import (
     Lane,
@@ -79,6 +79,7 @@ TABS = [
     Tab("metrics", "Metrics", "/metrics"),
     Tab("report", "Report", "/report"),
     Tab("tasks", "Tasks", "/tasks"),
+    Tab("evaluation", "Evaluation", "/evaluation"),
     Tab("config", "Config", "/config"),
 ]
 
@@ -494,6 +495,16 @@ def tasks(request: HttpRequest) -> HttpResponse:
     context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "question": held.get((t.repo, t.number), ("", ""))[0], "token": held.get((t.repo, t.number), ("", ""))[1], "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
     return render(request, "core/tasks.html", context)
+
+
+def evaluation_page(request: HttpRequest) -> HttpResponse:
+    """The Evaluation tab: whole-task outcomes by original group, profile that ran or mode, described and never ranked."""
+    context = _context("evaluation")
+    by = request.GET.get("by", "group")
+    if by not in evaluation.GROUPINGS:
+        by = "group"
+    context.update(comparison=evaluation.compare(evaluation.load_records(), by=by, now=timezone.now()), by=by, groupings=evaluation.GROUPINGS, thin=evaluation.THIN_SAMPLE, practical=int(evaluation.PRACTICAL_DIFFERENCE * 100))
+    return render(request, "core/evaluation.html", context)
 
 
 @require_POST
