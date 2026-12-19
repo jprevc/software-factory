@@ -232,7 +232,7 @@ def test_chips_carry_the_filters_and_clear_filters_drops_them() -> None:
 
 def test_paging_returns_the_next_fifteen() -> None:
     for n in range(1, 38):
-        issue(n, at(minutes=n))
+        issue(n, at(seconds=n))  # seconds, so the test does not straddle midnight
     first = page()
     assert len(refs(first)) == 15
     assert "Show 15 more Work items · 22 older" in first
