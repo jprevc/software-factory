@@ -80,3 +80,17 @@ def test_the_unattended_report_reader_is_loopback_only() -> None:
 def test_the_dashboard_has_no_notification_receiver() -> None:
     # The signed Ping receiver is host/factory-ping, a separate service: no dashboard route takes webhooks, so the Owner gate never covers it.
     assert get("/github", OWNER).status_code == 404
+
+
+def test_only_the_owner_can_reconcile_a_claim() -> None:
+    from django.utils import timezone
+
+    from core.models import InboxEntry, WorkClaim
+
+    row = WorkClaim.objects.create(repo="r/a", subject="implementation:#1", kind="implementation", holder="s", status="reconciling",
+                                   claimed_at=timezone.now(), expires_at=timezone.now())
+    entry = InboxEntry.objects.create(key=f"claim:{row.pk}", kind="claim", repo="r/a", number=1, first_seen_at=timezone.now())
+    denied = Client().post(f"/needs/{entry.pk}/reconcile", {"outcome": "x"}, headers={"Tailscale-User-Login": "someone@example.com", "Origin": ORIGIN},
+                           HTTP_HOST=HOST, REMOTE_ADDR=PEER)
+    assert denied.status_code == 403
+    assert WorkClaim.objects.get(pk=row.pk).status == "reconciling"

@@ -18,7 +18,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from . import scheduler
+from . import scheduler, sessions
 from .collect import bump_stamp
 from .models import (
     AuditEntry,
@@ -27,6 +27,7 @@ from .models import (
     Investigation,
     Task,
     Verification,
+    WorkClaim,
     WorkItem,
 )
 from .pipeline import Row
@@ -37,10 +38,10 @@ INCIDENT_GRACE = timedelta(hours=1)  # an incident that stays open this long is 
 SERIOUS = frozenset({"critical", "severity:critical", "severity:high", "serious", "security:serious"})
 KIND_LABEL = {
     "question": "Question", "pr": "PR", "failure": "Failure", "incident": "Incident", "security": "Security concern",
-    "proposal": "Proposal", "experiment": "Experiment decision", "outcome": "Outcome check",
+    "proposal": "Proposal", "experiment": "Experiment decision", "outcome": "Outcome check", "claim": "Lapsed claim",
 }
 # Lowest first: urgent security, then what is broken, then what waits for a decision.
-_RANK = {"security": 0, "incident": 1, "failure": 2, "question": 3, "experiment": 4, "outcome": 4, "proposal": 5, "pr": 6}
+_RANK = {"security": 0, "incident": 1, "failure": 2, "question": 3, "experiment": 4, "outcome": 4, "claim": 4, "proposal": 5, "pr": 6}
 _SECRET = re.compile(r"(?i)(gh[pousr]_\w+|github_pat_\w+|sk-[\w-]+|bearer\s+\S+|https?://\S+|[\w.+-]+@[\w-]+\.[\w.-]+|\b[0-9a-f]{32,}\b)")
 
 
@@ -122,12 +123,33 @@ def _verification_seen(v: Verification) -> Seen:
                 title="Deployed change needs a look", summary=f"A deployed change {word} against its expected outcome.", material=v.status)
 
 
+def left_behind(row: WorkClaim) -> str:
+    """What the lapsed holder left that GitHub can see, from the last collection: its open PR, and a comment or edit on the issue since the claim."""
+    match = re.fullmatch(r"\w+:#(\d+)", row.subject.split("@")[0])
+    if not match:
+        return "nothing GitHub can show for this subject"
+    number = int(match[1])
+    found = [f"open PR #{pr.number} on {pr.branch or 'its branch'}" for pr in
+             WorkItem.objects.filter(repo=row.repo, state="open", kind=WorkItem.Kind.AGENT_PR, origin_repo=row.repo, origin_number=number)]
+    if WorkItem.objects.filter(repo=row.repo, number=number, updated_at__gt=row.claimed_at).exists():
+        found.append("activity on the issue since the claim")
+    return "; ".join(found) or "no PR or issue activity since the claim"
+
+
+def _claim_seen(row: WorkClaim) -> Seen:
+    """A claim whose holder lapsed: the Owner checks what the holder left and records the outcome."""
+    match = re.fullmatch(r"\w+:#(\d+)", row.subject.split("@")[0])
+    return Seen(f"claim:{row.pk}", "claim", repo=row.repo, number=int(match[1]) if match else None, title=f"{row.subject.split('@')[0]} held by {row.holder}",
+                summary=f"The holder stopped; it left {left_behind(row)}.", material="reconciling")
+
+
 def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
     seen += [s for i in Incident.objects.filter(resolved_at=None) if (s := _incident_seen(i))]
     seen += [_investigation_seen(i) for i in Investigation.objects.filter(outcome="asked", answered_at=None)]
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
+    seen += [_claim_seen(c) for c in WorkClaim.objects.filter(status=WorkClaim.Status.RECONCILING)]
     seen += [_verification_seen(v) for v in Verification.objects.filter(followup="owner", concluded_at__gt=now - OUTCOME_SHOWN).select_related("task")]
     return seen
 
@@ -169,10 +191,13 @@ class Control:
     action: str
     label: str
     consequence: str
+    takes_outcome: bool = False  # the Owner writes one line with it
 
 
 def controls(entry: InboxEntry) -> list[Control]:
     """The actions that are valid for this entry right now; none when its Task is no longer in the state they apply to."""
+    if entry.kind == "claim" and entry.resolved_at is None:
+        return [Control("reconcile", "Reconcile", "Records your outcome and frees the subject for reassignment.", takes_outcome=True)]
     task = Task.objects.filter(pk=entry.task_id).first() if entry.task_id else None
     if task is None or entry.resolved_at is not None:
         return []
@@ -186,16 +211,19 @@ def controls(entry: InboxEntry) -> list[Control]:
     return out
 
 
-def apply(entry: InboxEntry, action: str) -> tuple[bool, str]:
+def apply(entry: InboxEntry, action: str, *, outcome: str = "") -> tuple[bool, str]:
     """Runs a confirmed action if it is still valid, and audits it either way. Returns whether it ran and what to tell the Owner."""
     valid = {c.action for c in controls(entry)}
     ok = action in valid
     reason = ""
-    if ok and action == "resume":
+    if ok and action == "reconcile":
+        ok = bool(outcome.strip()) and sessions.reconcile(int(entry.key.removeprefix("claim:")), " ".join(outcome.split()))
+        reason = "" if ok else "Write one line saying what the holder left, and check the claim is still waiting."
+    elif ok and action == "resume":
         ok = scheduler.owner_resume(entry.task_id or 0)
     elif ok and action == "cancel":
         ok = scheduler.cancel(entry.task_id or 0)
-    if not ok:
+    if not ok and not reason:
         reason = "That action no longer applies: the Task has changed since you opened it."
     AuditEntry.objects.create(actor="owner", role="", action=f"inbox_{action}"[:40], scope="task" if entry.task_id else "", scope_key=str(entry.task_id or ""),
                               granted=ok, reason=reason or "Confirmed by the Owner.", task_id=entry.task_id, detail={"entry": entry.key})
@@ -242,7 +270,7 @@ def needs_groups(rows: list[Row], now: datetime) -> list[Need]:
     for e in InboxEntry.objects.filter(resolved_at=None).order_by("first_seen_at"):
         ref = _ref(e.repo, e.number) if e.number is not None else (e.key, None)
         need = group(ref, f"{e.repo}#{e.number}" if e.number is not None else e.title or e.repo)
-        covered = bool(need.rows) and e.task_id is None
+        covered = bool(need.rows) and e.task_id is None and e.kind != "claim"
         need.urgent = need.urgent or e.urgent
         need.rank = min(need.rank, _RANK[e.kind])
         need.since = min(filter(None, [need.since, e.first_seen_at]))
@@ -257,7 +285,7 @@ def wants_notice(entry: InboxEntry, now: datetime) -> bool:
     """Whether this entry needs intervention rather than a look: a failure, a serious security concern, or an incident open too long."""
     if entry.resolved_at is not None:
         return False
-    if entry.kind == "failure":
+    if entry.kind in ("failure", "claim"):
         return True
     if entry.kind == "security":
         return entry.urgent

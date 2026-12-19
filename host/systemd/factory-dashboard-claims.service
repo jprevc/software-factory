@@ -1,0 +1,10 @@
+[Unit]
+Description=Factory dashboard: lapse overdue work claims, retry Wayfinder mirrors, tell the Owner
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec %h/.local/bin/uv run --no-sync python manage.py session expire'
+# Then refresh Needs you and notify, so a claim that just lapsed reaches the Owner in the same pass.
+ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec %h/.local/bin/uv run --no-sync python manage.py inbox'
+TimeoutStartSec=2min

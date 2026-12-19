@@ -237,3 +237,46 @@ def test_now_shows_the_needs_you_list_with_controls_and_the_count(web: WebClient
     assert 'hx-swap-oob="outerHTML:.tabs .n">1</span>' in partial
     assert "(1)</title>" in partial
     assert web.get("/inbox").status_code == 404
+
+
+def lapsed_claim(subject: str = "implementation:#12") -> Any:
+    from core import sessions
+    from core.models import WorkClaim
+
+    row = sessions.claim("sess-1", REPO, *subject.split(":"))
+    assert row
+    WorkClaim.objects.filter(pk=row.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+    sessions.expire_due()
+    return WorkClaim.objects.get(pk=row.pk)
+
+
+def test_a_reconciling_claim_needs_the_owner_with_what_the_holder_left_and_is_notified_once(channel: Channel) -> None:
+    item(30, "agent_pr", ci_state="pending", branch="agent/12", origin_repo=REPO, origin_number=12)
+    row = lapsed_claim()
+    found = groups()
+    entry = next(e for n in found for e, _, _ in n.entries if e.key == f"claim:{row.pk}")
+    assert "implementation:#12" in entry.title and "sess-1" in entry.title
+    assert "open PR #30 on agent/12" in entry.summary
+    assert inbox.notify(send=channel) == 1
+    inbox.refresh()
+    assert inbox.notify(send=channel) == 0
+    assert "Private" not in channel.sent[0][1] and "sess-1" not in channel.sent[0][1]
+
+
+def test_the_owner_reconciles_a_claim_from_needs_you_and_frees_the_subject(web: WebClient) -> None:
+    from core import sessions
+    from core.models import WorkClaim
+
+    row = lapsed_claim()
+    assert not sessions.claim("other", REPO, "implementation", "#12")
+    inbox.refresh()
+    entry = InboxEntry.objects.get(key=f"claim:{row.pk}")
+    assert b'name="outcome"' in web.get(f"/needs/{entry.id}/reconcile").content
+    assert web.post(f"/needs/{entry.id}/reconcile", {"outcome": " "}).status_code == 409
+    assert WorkClaim.objects.get(pk=row.pk).status == WorkClaim.Status.RECONCILING
+    assert web.post(f"/needs/{entry.id}/reconcile", {"outcome": "Branch had nothing; start over."}).status_code == 302
+    done = WorkClaim.objects.get(pk=row.pk)
+    assert done.status == WorkClaim.Status.RELEASED and done.outcome == "Branch had nothing; start over."
+    assert sessions.claim("other", REPO, "implementation", "#12")
+    assert [a.granted for a in AuditEntry.objects.filter(action="inbox_reconcile").order_by("id")] == [False, True]
+    assert InboxEntry.objects.get(pk=entry.pk).resolved_at is not None
