@@ -14,6 +14,13 @@ HOST = "bosgame:8600"
 REPO = "o/web"
 BOARD = "o/board"
 APPS = {REPO: "web"}
+NOON = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def noon(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the clock to midday, so Work items placed hours back stay on today's date whenever CI runs."""
+    monkeypatch.setattr(timezone, "now", lambda: NOON)
 
 
 def at(**ago: float) -> datetime:
@@ -183,10 +190,9 @@ def refs(body: str) -> list[str]:
 
 def test_the_page_shows_day_headings_threads_and_a_count() -> None:
     journey()
-    issue(2, at(seconds=1))  # fresh, so "Today" exists even just after midnight
+    issue(2, at(seconds=1))
     body = page()
-    # journey() reaches 10 hours back, which is yesterday's date shortly after midnight.
-    assert ("Today" in body or "Yesterday" in body) and ">2 Work items · " in body
+    assert "Today" in body and "Yesterday" not in body and ">2 Work items · " in body
     assert 'class="jl"' in body and "Rounds ×2" in body
     assert 'class="plat' in body
 
@@ -214,7 +220,7 @@ def test_repo_filter_matches_the_origin_or_the_pr_repo() -> None:
 
 def test_window_keeps_threads_by_latest_event_and_shows_them_whole() -> None:
     old = issue(1, at(days=20))
-    run(old, "triage", at(days=1))
+    run(old, "triage", at(days=1, minutes=1))  # just outside the 1d window
     issue(2, at(days=10))
     assert refs(page()) == ["web#1"]
     assert "Filed" in page()  # the whole thread, including its old Filed stop
