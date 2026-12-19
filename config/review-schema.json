@@ -1,18 +1,41 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["findings"],
+  "required": [
+    "reviewed",
+    "findings"
+  ],
   "properties": {
+    "reviewed": {
+      "type": "boolean"
+    },
     "findings": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "location", "rationale"],
+        "required": [
+          "severity",
+          "location",
+          "rationale"
+        ],
         "properties": {
-          "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "nit"]},
-          "location": {"type": "string"},
-          "rationale": {"type": "string"}
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "nit"
+            ]
+          },
+          "location": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          }
         }
       }
     }

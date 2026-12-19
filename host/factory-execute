@@ -71,8 +71,9 @@ CHECK_FAILED = ("The factory ran this repo's full check on the agent's last comm
 NO_RESULT = "The local factory run ended without a result. Its record stays private on the executor host."
 REVIEW_PROMPT = ("You are reviewing a pull request. The checkout is its head commit; origin/{default} is its base. "
                  "Run `git diff origin/{default}...HEAD` and review only that change: correctness bugs, security holes, "
-                 "missing tests for changed behaviour. Don't modify anything. Reply with the JSON the schema asks for; "
-                 "an empty findings list means the change is clean.")
+                 "missing tests for changed behaviour. Don't modify anything. Reply with the JSON the schema asks for: "
+                 "reviewed is true only if you read the whole diff, and false if anything kept you from it (then say what "
+                 "in one finding). With reviewed true, an empty findings list means the change is clean.")
 
 
 class Stop(Exception):
@@ -97,7 +98,7 @@ class Box(Protocol):
         """Runs the full check with no network: (passed, the output's tail)."""
 
     def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
-        """Runs Codex read-only on work; returns its last message."""
+        """Runs Codex on a read-only mount of work; returns its last message."""
 
 
 class Ports:
@@ -156,8 +157,11 @@ def pr_body(body: str, issue: int) -> str:
 
 
 def parse_findings(text: str) -> list[dict[str, str]]:
-    """The reviewer's findings, each with the location folded into the rationale. Raises ValueError on anything else."""
+    """The reviewer's findings, each with the location folded into the rationale. Raises ValueError on anything else,
+    and when the reviewer says it could not read the change: a blocked review is no review."""
     data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    if data.get("reviewed") is not True:
+        raise ValueError("the reviewer could not read the change")
     out = []
     for f in data["findings"]:
         where = str(f.get("location") or "").strip()
@@ -531,12 +535,16 @@ class RealBox(Box):  # pragma: no cover - the live pilot is an Owner step
         return cp.returncode == 0, (cp.stdout + cp.stderr)[-4000:]
 
     def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
-        """codex exec read-only, with the login mounted and the answer held to the schema."""
+        """codex exec with the login mounted and the answer held to the schema.
+
+        Codex's own sandbox can't start in a container without privileges, so it is off: the container is the sandbox.
+        The checkout is mounted read-only, the root is read-only, and the network reaches only the allow-list.
+        """
         home = codex_home()
         self.own(home, agent=True)
         cp = self.bounded("review", NET, ["-v", f"{work}:/workspace:ro",
                           "-v", f"{home}:/home/agent/.codex", "-v", f"{out}:/out", "-w", "/workspace", image,
-                          "codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
+                          "codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--ephemeral", "--skip-git-repo-check",
                           "--output-schema", "/opt/factory/config/review-schema.json", "-o", "/out/review.txt", prompt],
                           env=PROXY_ENV)
         if cp.returncode:
@@ -661,7 +669,9 @@ def selftest() -> int:
                 raise RuntimeError("codex unavailable")
             self.w.review_saw = sorted(p.name for p in work.iterdir() if p.name != ".git")
             self.w.review_base = g(work, "rev-parse", "--verify", "-q", "origin/main").strip()
-            return 'thinking... {"findings": [{"severity": "low", "location": "a.txt:1", "rationale": "typo"}]}'
+            if self.w.codex_blocked:
+                return '{"reviewed": false, "findings": [{"severity": "high", "location": "", "rationale": "sandbox failed"}]}'
+            return 'thinking... {"reviewed": true, "findings": [{"severity": "low", "location": "a.txt:1", "rationale": "typo"}]}'
 
     def commit_work(ws: Path, ctx: Path, files: Mapping[str, str], result: str) -> str:
         for name, text in files.items():
@@ -679,7 +689,7 @@ def selftest() -> int:
     class World:
         """A local bare repo plus a recording GitHub stub."""
         def __init__(self, tmp: Path, hosted: bool = False, codex_fails: bool = False) -> None:
-            self.hosted, self.codex_fails, self.check_passes = hosted, codex_fails, True
+            self.hosted, self.codex_fails, self.check_passes, self.codex_blocked = hosted, codex_fails, True, False
             self.bare = tmp / "remote.git"
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
             seed = tmp / "seed"
@@ -877,13 +887,21 @@ def selftest() -> int:
         rv = json.loads((state_path(tmp / "sk", repo, 7) / "review.json").read_text())
         check("an unrunnable review stops with an Owner action and is recorded absent", rv_stop and rv["status"] == "absent" and len(w.prs) == 1)
 
+        # The reviewer ran but could not read the change: recorded absent, never as a finding.
+        w = World(tmp / "l")
+        w.codex_blocked = True
+        blocked_stop = stops(lambda: go(w, tmp / "sl"), "interactively")
+        rv = json.loads((state_path(tmp / "sl", repo, 7) / "review.json").read_text())
+        check("a reviewer that could not read the change is recorded absent and posts nothing on the PR",
+              blocked_stop and rv["status"] == "absent" and not any(k.startswith("pr ") for k, _ in w.comments))
+
         check("hosted check fails closed on unreadable runs", hosted_implement_active(lambda *a: "not json", repo, 7))
         check("a Part of body keeps its own reference", pr_body("Part of #7", 7) == "Part of #7" and pr_body("Fixes #7", 7) == "Fixes #7"
               and pr_body("Part of #70", 7).endswith("Closes #7\n"))
         check("the result is the last FACTORY_RESULT line", parse_output("FACTORY_RESULT: stuck\nFACTORY_RESULT: pr\n")[0] == "pr"
               and parse_output("nothing")[0] == "none")
         try:
-            parse_findings('{"findings": [{"severity": "major"}]}')
+            parse_findings('{"reviewed": true, "findings": [{"severity": "major"}]}')
             bad = False
         except (KeyError, ValueError):
             bad = True
