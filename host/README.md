@@ -153,6 +153,10 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 `scripts/check` runs `factory-publish selftest` against a local bare repo. The first live publication to a disposable repository is an Owner step.
 
 
+## factory-recover
+
+`host/factory-recover` decides what an interrupted implementation does next, from what survived: it checks each recorded write against the remote (reuse what landed, redo what never left, escalate anything ambiguous), renews an expired token in a fresh attempt, switches provider only for Automatic work, and keeps one finite whole-task budget (agent attempts, switches, resets). Infrastructure faults pause the run without charging an attempt; an ambiguous write or a spent budget stops it for the Owner, with the reason in the record's `stop`. `host/factory-recover selftest` runs the fixtures against a local bare repo; `scripts/check` runs it.
+
 ## factory-review: one independent advisory review (Stage 2)
 
 `host/factory-review` prepares and records the single review an implementation gets before the Owner sees its PR.
@@ -164,3 +168,14 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 - **Owner view.** `render` shows authors, reviewer, counts, and per finding severity, rationale, response and correction, with rejections marked. Effort and tokens stay in the private record.
 
 `scripts/check` runs `factory-review selftest` (fixtures and a local repo, no network).
+
+## factory-steward: one local stewardship round (Stage 4)
+
+`host/factory-steward` decides what a steward round does with a PR's feedback, CI and conflicts, and keeps it to one writer.
+
+- **What counts.** `classify` keeps Owner comments as feedback. Third-party text, the factory's own replies, duplicate events, checks on a commit that is no longer the head and a repeated conflict are dropped with a reason. On a draft only Owner feedback acts: CI and conflicts wait. Owner notes starting `factory:` are kept apart as retrospective notes and never answered.
+- **Replies and validation.** `reply_targets` gives one reply per thread. `validate` refuses a fix unless the check passed on the head being handed back. `check_action` refuses approve, merge, close and request changes: only the Owner merges.
+- **Budget and escalation.** One task budget is shared by every round. After two unattended rounds in a row (no Owner feedback between them) the PR is escalated and waits for the Owner. Owner feedback resets the count; a spent budget stops everything.
+- **One writer.** `claim` takes a per-PR lease shared with hosted stewardship; the second writer is refused until it is released or expires.
+
+`scripts/check` runs `factory-steward selftest` (fixtures, no network). Moving live PRs from hosted stewardship is an Owner step that follows the Stage 4 acceptance and rollback conditions.
