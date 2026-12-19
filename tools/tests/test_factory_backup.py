@@ -4,6 +4,7 @@ import os
 import sqlite3
 import stat
 import subprocess
+from collections.abc import Iterator
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -23,6 +24,14 @@ case "$1" in
   lsf) ls "$2" ;;
 esac
 """
+
+
+@pytest.fixture(autouse=True)
+def stop_gpg_agents(tmp_path: Path) -> Iterator[None]:
+    # gpg starts an agent per keyring and leaves it running; one left behind holds the test run's output pipe open.
+    yield
+    for home in tmp_path.glob("*gnupg"):
+        subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"], check=False, capture_output=True)
 
 
 @pytest.fixture
@@ -75,7 +84,54 @@ def test_restore_without_the_original_host_keeps_dispatch_paused(env: dict[str, 
 
 def test_verify_passes_on_a_fresh_backup(env: dict[str, str]) -> None:
     fb.make_backup(env)
-    assert "restored and verified" in fb.verify(env, 36)
+    assert "encrypted to the recipient" in fb.verify(env, 36)
+
+
+def test_verify_needs_only_the_public_key(env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fb.make_backup(env)
+    # The host's keyring: the recipient's public key and nothing else.
+    public = subprocess.run(["gpg", "--batch", "--export", "backup@test.invalid"], check=True, capture_output=True).stdout
+    host = tmp_path / "host-gnupg"
+    host.mkdir(mode=0o700)
+    monkeypatch.setenv("GNUPGHOME", str(host))
+    subprocess.run(["gpg", "--batch", "--import"], input=public, check=True, capture_output=True)
+    assert "encrypted to the recipient" in fb.verify(env, 36)
+
+
+def test_verify_fails_on_a_backup_for_another_key(env: dict[str, str]) -> None:
+    subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "other@test.invalid", "default", "default", "never"], check=True, capture_output=True)
+    fb.make_backup({**env, "FACTORY_BACKUP_RECIPIENT": "other@test.invalid"})
+    with pytest.raises(fb.BackupError, match="not encrypted to the recipient"):
+        fb.verify(env, 36)
+
+
+def test_drill_restores_the_newest_backup(env: dict[str, str]) -> None:
+    fb.make_backup(env)
+    assert "restored and verified" in fb.drill(env, 36)
+
+
+def test_pause_fills_a_column_a_later_migration_added(tmp_path: Path) -> None:
+    # No row yet, and a NOT NULL column without a database default, as Django migrations make them.
+    db = tmp_path / "db.sqlite3"
+    sqlite3.connect(db).executescript(
+        """CREATE TABLE core_schedulercontrol (id integer primary key, paused bool NOT NULL, reason varchar(300) NOT NULL,
+           paused_at datetime NULL, discovery_paused bool NOT NULL, note text NOT NULL, retries integer NOT NULL);"""
+    )
+    fb.pause_restored(db)
+    row = sqlite3.connect(db).execute("SELECT paused, discovery_paused, note, retries FROM core_schedulercontrol WHERE id = 1").fetchone()
+    assert row == (1, 1, "", 0)
+
+
+def test_pause_keeps_the_rest_of_an_existing_row(tmp_path: Path) -> None:
+    db = tmp_path / "db.sqlite3"
+    sqlite3.connect(db).executescript(
+        """CREATE TABLE core_schedulercontrol (id integer primary key, paused bool NOT NULL, reason varchar(300) NOT NULL,
+           paused_at datetime NULL, discovery_paused bool NOT NULL, note text NOT NULL);
+           INSERT INTO core_schedulercontrol VALUES (1, 0, '', NULL, 0, 'kept');"""
+    )
+    fb.pause_restored(db)
+    row = sqlite3.connect(db).execute("SELECT paused, discovery_paused, note FROM core_schedulercontrol WHERE id = 1").fetchone()
+    assert row == (1, 1, "kept")
 
 
 def test_verify_fails_with_no_backup_or_a_stale_one(env: dict[str, str]) -> None:
@@ -85,6 +141,8 @@ def test_verify_fails_with_no_backup_or_a_stale_one(env: dict[str, str]) -> None
     fb.make_backup(env, dt.datetime.now(dt.UTC) - dt.timedelta(days=3))
     with pytest.raises(fb.BackupError, match="old"):
         fb.verify(env, 36)
+    with pytest.raises(fb.BackupError, match="old"):
+        fb.drill(env, 36)
 
 
 def test_a_corrupt_backup_is_detected(env: dict[str, str], tmp_path: Path) -> None:

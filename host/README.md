@@ -93,16 +93,24 @@ The deploy command gets `FACTORY_DEPLOY_SHAS="<owner/repo>=<sha> ..."` and shoul
 
 `factory-backup run` (nightly, `factory-backup.timer`) takes SQLite's online backup of the dashboard database, copies the config directories (`factory-relay`, `factory-dashboard`, `factory-ping`, `factory-backup` under `~/.config`), adds a manifest of row counts and sha256s, encrypts it to a gpg **public** key and copies it off-host with `rclone`. The private key never lives on bosgame, so a restore needs the Owner's key, `gpg` and this script, nothing from the lost host.
 
-`factory-backup verify` (weekly, `factory-backup-verify.timer`) fetches the newest off-host backup, restores it into a throwaway directory and checks it against its manifest. It fails when there is no backup, the newest is older than 36 h, or the backup can't be decrypted, is corrupt (a hash or row count differs, or SQLite's integrity check fails) or is incomplete (no manifest, a missing file or table). Both services name `factory-failed@` in `OnFailure=`, so a failure files an incident and sends the alert. Output carries counts and error kinds, never the remote, a key or a record.
+`factory-backup verify` (weekly, `factory-backup-verify.timer`) checks the newest off-host backup with bosgame's public key only: it exists, is at most 36 h old, isn't empty and is encrypted to the recipient. It can't decrypt, since the private key never lives here. Both services name `factory-failed@` in `OnFailure=`, so a failure files an incident and sends the alert. Output carries counts and error kinds, never the remote, a key or a record.
 
-`factory-backup restore FILE DEST` unpacks into an empty directory, verifies, then **pauses the restored scheduler** and writes `RESTORED-UNRECONCILED` in `DEST`. Dispatch stays off until the Owner has reconciled surviving processes, workspaces, GitHub and consequential actions and runs `manage.py scheduler resume`. Uncertain operations are never replayed.
+`factory-backup drill` is the full check, run by the Owner on a machine that holds the private key: it fetches the newest backup, restores it into a throwaway directory and checks it against its manifest. It fails when the backup can't be decrypted, is corrupt (a hash or row count differs, or SQLite's integrity check fails) or is incomplete (no manifest, a missing file or table). Run it monthly, from a set calendar reminder.
+
+`factory-backup restore FILE DEST` unpacks into an empty directory, verifies, then **pauses the restored scheduler and discovery** and writes `RESTORED-UNRECONCILED` in `DEST`. Dispatch stays off until the Owner has reconciled surviving processes, workspaces, GitHub and consequential actions and runs `manage.py scheduler resume`. Uncertain operations are never replayed.
 
 Setup, by the Owner. The settings file, the key and the remote stay private: this repo records none of them.
 
 1. `mkdir -p ~/.config/factory-backup && umask 077`, then write `~/.config/factory-backup/env` (mode 600) with `FACTORY_BACKUP_RECIPIENT=<gpg key id>` and `FACTORY_BACKUP_REMOTE=<rclone destination>`. Import the recipient's public key on bosgame, and configure the rclone remote there.
 2. Keep the private key and its passphrase off bosgame, with the recovery notes, in the Owner's private notes.
 3. `ln -sf` `host/factory-backup` into `~/.local/bin/`, and `host/systemd/factory-backup{,-verify}.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now factory-backup.timer factory-backup-verify.timer`.
-4. Run `factory-backup run` then `factory-backup verify` once by hand, and once on another machine with only the key: `rclone copyto <remote>/<file> .` then `factory-backup restore <file> <empty dir>`.
+4. Run `systemctl --user start factory-backup.service factory-backup-verify.service` once and read `journalctl --user -u 'factory-backup*'`.
+5. On the machine with the private key, set up the rclone remote with a read-only key and write the same `~/.config/factory-backup/env`, then:
+   ```
+   export GPG_TTY=$(tty)    # gpg runs in batch mode; without this it can't ask for the passphrase and fails
+   factory-backup drill
+   ```
+   For a real restore: `rclone copyto <remote>/<file> .` then `factory-backup restore <file> <empty dir>`, with the same `GPG_TTY`.
 
 Settings and their defaults are listed at the top of `host/factory-backup`.
 
