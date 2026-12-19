@@ -10,8 +10,9 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
-from core import delegation, handoffs, sessions
-from core.github import Client, urllib_transport
+from core import delegation, handoffs, model_setting, sessions
+from core.github import Client, TokenError, urllib_transport
+from core.models import WorkClaim
 
 
 class Command(BaseCommand):
@@ -86,7 +87,7 @@ class Command(BaseCommand):
         settle.add_argument("--outcome", default="")
         settle.add_argument("--directory", default=".")
         settle.add_argument("--offline", action="store_true")
-        sub.add_parser("expire", help="Owner: lapse overdue claims into reconciliation", description="Move claims past their expiry to reconciling.")
+        sub.add_parser("expire", help="Owner: lapse overdue claims into reconciliation", description="Move claims past their expiry to reconciling, then retry Wayfinder claims whose GitHub mirror failed. A timer runs it.")
         rec = sub.add_parser("reconcile", help="Owner: record what an expired holder left and free the subject", description="Free a reconciling claim.")
         rec.add_argument("claim", type=int, help="id of the claim")
         rec.add_argument("outcome", help="what the holder left behind")
@@ -110,6 +111,11 @@ class Command(BaseCommand):
             raise CommandError("session integration is disabled (FACTORY_SESSIONS=off); handoffs still work")
         if action == "expire":
             self.stdout.write(f"{sessions.expire_due()} claim(s) now reconciling")
+            if WorkClaim.objects.filter(wayfinder=True, mirrored=False).exists():
+                try:
+                    self.stdout.write(f"{sessions.mirror_pending(model_setting.make_client())} wayfinder claim(s) mirrored")
+                except TokenError as e:
+                    self.stderr.write(f"mirror retry skipped: {e}")
             return
         if action == "reconcile":
             self.stdout.write("freed" if sessions.reconcile(options["claim"], options["outcome"]) else "nothing to reconcile")

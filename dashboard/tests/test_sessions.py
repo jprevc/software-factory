@@ -191,3 +191,19 @@ def test_cli_registers_claims_and_refuses_a_session_without_its_credential() -> 
     with pytest.raises(CommandError, match=r"another holder has this work: s9 \(active\)"):
         run("claim", "s10", "implementation", "#5", token=other)
     assert "0 claim" in run("expire")
+
+
+def test_the_timers_command_lapses_overdue_claims_and_retries_unmirrored_wayfinder_claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import model_setting
+
+    overdue = sessions.claim("a", "r", "implementation", "#1")
+    wayfinder = sessions.claim("a", "r", "decision", "storage", wayfinder=True)
+    assert overdue and wayfinder
+    lapse(overdue)
+    gh = FakeClient()
+    monkeypatch.setattr(model_setting, "make_client", lambda: gh)
+    out = StringIO()
+    call_command("session", "expire", stdout=out)
+    assert WorkClaim.objects.get(pk=overdue.pk).status == WorkClaim.Status.RECONCILING
+    assert WorkClaim.objects.get(pk=wayfinder.pk).mirrored and len(gh.vars) == 1
+    assert "1 claim(s) now reconciling" in out.getvalue()
