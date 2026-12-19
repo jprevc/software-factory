@@ -8,6 +8,6 @@ Why:
 - **Owner effort.** An interactive queue would put every public review on the Owner's own session time, which the plan's goal of minimizing Owner effort argues against (`orchestration-review.md`, "Interactive review queue").
 - **One path.** Public and private PRs go through the same review step, so there is one thing to test and to trust.
 
-What does not change: review still comes from a different vendor than every author, it is recorded against the revision before a PR proceeds, it never times out into approval, and paid API usage is never a substitute. Access rules still have one seam (`capacity.access_denial`) should a new one be needed.
+What does not change: review still comes from a different vendor than every author, it is recorded against the revision before a PR proceeds, it never times out into approval, and paid API usage is never a substitute. The access seam is gone: a future access rule adds one back where it is needed.
 
 Supersedes the public-Codex clauses of `docs/orchestration-plan.md` (Dispatch; Stage 4 gate; acceptance examples) and the interactive-review-queue fix in `docs/orchestration-review.md`. #393 (the queue) was closed as not planned.
