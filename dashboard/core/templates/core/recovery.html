@@ -1,0 +1,18 @@
+{% extends "core/base.html" %}
+{% block content %}
+<p>Preauthorized recovery only: each run was a procedure its project declared, started by trusted automation under its declared condition and checked against fresh evidence afterwards. A restart restores service; a code fix still waits for the Owner's merge. Switch recovery off with <code>FACTORY_RECOVERY=off</code>: refused runs are recorded and manual response stays open.</p>
+{% if not actions %}<p class="empty">No recovery has been requested.</p>{% else %}
+<table>
+  <thead><tr><th scope="col">When</th><th scope="col">Project</th><th scope="col">Procedure</th><th scope="col">Target</th><th scope="col">Result</th><th scope="col">Why</th><th scope="col">Evidence</th></tr></thead>
+  <tbody>{% for a in actions %}<tr>
+    <td>{{ a.started_at|date:"j M H:i" }}</td>
+    <td>{{ a.project }}</td>
+    <td>{{ a.procedure|default:"–" }}</td>
+    <td>{{ a.target|default:"–" }}</td>
+    <td>{{ a.get_state_display }}{% if a.escalated %} <strong>· Owner needed (run {{ a.id }})</strong>{% endif %}</td>
+    <td>{{ a.reason }}</td>
+    <td>{% for k, v in a.seen.items %}{{ k }} {{ v }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if a.verified %} → {% for k, v in a.verified.items %}{{ k }} {{ v }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endblock %}

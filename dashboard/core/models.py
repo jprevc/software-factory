@@ -138,6 +138,36 @@ class DiagnosticEvidence(models.Model):
         return f"{self.project} {self.operation} {self.collected_at:%Y-%m-%d %H:%M}"
 
 
+class RecoveryAction(models.Model):
+    """One request to run a preauthorized recovery procedure: what was decided, what happened and whether the Owner is needed. Numbers and fixed sentences only."""
+
+    class State(models.TextChoices):
+        REFUSED = "refused"  # nothing ran: not declared, not authorized, switched off or blocked
+        STARTED = "started"  # written before the action runs; one still open means the run was interrupted
+        RESTORED = "restored"  # the action ran and fresh evidence shows health
+        FAILED = "failed"
+        AMBIGUOUS = "ambiguous"  # unknown whether it ran or worked: never replayed
+        ACKNOWLEDGED = "acknowledged"  # the Owner has looked at an escalated run
+
+    project = models.CharField(max_length=100, db_index=True)
+    procedure = models.CharField(max_length=40, blank=True)
+    target = models.CharField(max_length=60, blank=True)
+    state = models.CharField(max_length=12, choices=State.choices)
+    reason = models.CharField(max_length=80)
+    revision = models.CharField(max_length=12, blank=True)
+    started_at = models.DateTimeField(db_index=True)
+    finished_at = models.DateTimeField(null=True)
+    escalated = models.BooleanField(default=False)
+    seen = models.JSONField(default=dict)  # the evidence that authorized the action
+    verified = models.JSONField(default=dict)  # the evidence that proved recovery
+
+    class Meta:
+        ordering = ["-started_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"{self.project} {self.procedure} {self.state}"
+
+
 class Run(models.Model):
     """One workflow Run, with its job, result, cost and turns."""
 

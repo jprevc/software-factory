@@ -25,7 +25,16 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, evaluation, inbox, model_setting, numbers, policy, triage
+from . import (
+    capacity_store,
+    evaluation,
+    inbox,
+    model_setting,
+    numbers,
+    policy,
+    recovery,
+    triage,
+)
 from . import report as rep
 from .charts import (
     Lane,
@@ -80,6 +89,7 @@ TABS = [
     Tab("report", "Report", "/report"),
     Tab("tasks", "Tasks", "/tasks"),
     Tab("evaluation", "Evaluation", "/evaluation"),
+    Tab("recovery", "Recovery", "/recovery"),
     Tab("config", "Config", "/config"),
 ]
 
@@ -505,6 +515,13 @@ def evaluation_page(request: HttpRequest) -> HttpResponse:
         by = "group"
     context.update(comparison=evaluation.compare(evaluation.load_records(), by=by, now=timezone.now()), by=by, groupings=evaluation.GROUPINGS, thin=evaluation.THIN_SAMPLE, practical=int(evaluation.PRACTICAL_DIFFERENCE * 100))
     return render(request, "core/evaluation.html", context)
+
+
+def recovery_page(request: HttpRequest) -> HttpResponse:
+    """The Recovery tab: every preauthorized recovery request and what became of it, escalations first."""
+    context = _context("recovery")
+    context.update(actions=recovery.history())
+    return render(request, "core/recovery.html", context)
 
 
 @require_POST
