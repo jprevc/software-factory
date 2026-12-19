@@ -849,3 +849,24 @@ class Verification(models.Model):
     def __str__(self) -> str:
         """Returns the metric and status."""
         return f"{self.metric}: {self.status}"
+
+
+class TaskOutcome(models.Model):
+    """What was captured about one Task's result, for comparing assignments: kept private, never copied to the public tracker.
+
+    Each list holds plain records that `core.evaluation` reads; a record that is missing stays missing and is never counted as zero.
+    """
+
+    task = models.OneToOneField(Task, on_delete=models.CASCADE, related_name="outcome")
+    accepted_at = models.DateTimeField(null=True, blank=True)  # when the Owner accepted the work; null while it is not accepted
+    escalated = models.BooleanField(default=False)  # the work went to a more capable profile or to the Owner
+    review_state = models.CharField(max_length=10, default="missing")  # clean, findings, shared or missing
+    efforts = models.JSONField(default=list)  # [{"kind": "intended", "count": 1, "minutes": 5}], minutes optional
+    events = models.JSONField(default=list)  # [{"kind": "defect", "at": iso, "attribution": "clear"}]
+    findings = models.JSONField(default=list)  # [{"review": "own", "disposition": "accepted", "validation": "confirmed", "judgment": ""}]
+    spans = models.JSONField(default=list)  # [{"start": iso, "end": iso}] of work, never of waits
+    consumption = models.JSONField(default=list)  # [{"tokens": 1200, "quota": null, "account_wide": false}], each part optional
+
+    def __str__(self) -> str:
+        """Returns the Task the outcome belongs to."""
+        return f"outcome of {self.task}"

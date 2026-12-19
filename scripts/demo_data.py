@@ -14,10 +14,13 @@ from core.models import (
     Deploy,
     DispatchDecision,
     Event,
+    Experiment,
+    ExperimentAssignment,
     HostState,
     Report,
     Run,
     Task,
+    TaskOutcome,
     UsageReading,
     WorkItem,
 )
@@ -159,3 +162,21 @@ DispatchDecision.objects.create(
     next_check_at=now + timedelta(minutes=1),
 )
 Task.objects.filter(pk=demo_task.pk).update(created_at=now - timedelta(minutes=45))
+
+# Invented experiment outcomes for the Evaluation page: two groups, accepted work, one still inside its 30 days, one with an ambiguous defect.
+demo_experiment = Experiment.objects.create(name="demo-compare", groups=[{"name": "a", "profile": "claude-expert", "weight": 1}, {"name": "b", "profile": "codex-expert", "weight": 1}])
+for index in range(12):
+    group_name = "a" if index % 2 == 0 else "b"
+    outcome_task = Task.objects.create(repo="demo/blog", number=100 + index, request_id="issue", title=f"Demo outcome {index}", status="done")
+    made = ExperimentAssignment.objects.create(task=outcome_task, experiment=demo_experiment, role="implementation", repo="demo/blog", difficulty="easy", group=group_name,
+                                               profile="claude-expert" if group_name == "a" else "codex-expert", actual_profile="claude-expert" if group_name == "a" else "codex-expert")
+    ExperimentAssignment.objects.filter(pk=made.pk).update(drawn_at=now - timedelta(days=50 - index))
+    accepted = now - timedelta(days=5 if index == 0 else 40 - index)
+    TaskOutcome.objects.create(
+        task=outcome_task, accepted_at=None if index == 3 else accepted, review_state="clean" if index % 3 else "findings",
+        efforts=[{"kind": "intended", "count": 1, "minutes": 6}, {"kind": "corrective", "count": index % 2}, {"kind": "operational", "count": 1}],
+        events=([{"kind": "defect", "at": (accepted + timedelta(days=3)).isoformat(), "attribution": "ambiguous" if index == 5 else "clear"}] if index in (5, 6) else []),
+        findings=[{"review": "own", "disposition": "accepted", "validation": "confirmed", "judgment": "agree"}] if index % 3 == 0 else [],
+        spans=[{"start": (accepted - timedelta(days=2)).isoformat(), "end": (accepted - timedelta(days=2) + timedelta(hours=2 + index % 3)).isoformat()}],
+        consumption=[{"tokens": 40000 + index * 1000}] if index % 4 else [],
+    )

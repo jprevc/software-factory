@@ -27,7 +27,7 @@ def get(path: str, login: str | None, peer: str = "127.0.0.1") -> Any:
     return Client().get(path, headers=headers, HTTP_HOST=HOST, REMOTE_ADDR=peer)
 
 
-@pytest.mark.parametrize("path", ["/", "/activity", "/metrics", "/report", "/config"])
+@pytest.mark.parametrize("path", ["/", "/activity", "/metrics", "/report", "/config", "/evaluation"])
 def test_the_owner_through_the_proxy_is_let_in(path: str) -> None:
     assert get(path, OWNER).status_code == 200
 
