@@ -887,6 +887,7 @@ def selftest() -> int:
         check("continuing a branch with a workflow commit already on the remote, the agent's new commit is published",
               len(w.prs) == 1 and "review" in out and g(w.bare, "rev-parse", "agent/7^").strip() == prior)
         w = World(tmp / "n", prior_workflow=True)
+        prior = g(w.bare, "rev-parse", "agent/7").strip()
         w.agent = lambda ws, ctx: commit_work(ws, ctx, {".github/workflows/new.yml": "on: push"}, "FACTORY_RESULT: pr")
         go(w, tmp / "sn")
         check("continuing that branch, a new workflow change by the agent is still never published",
