@@ -141,6 +141,35 @@ Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table in
 
 Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.
 
+## Stage 2 pilot: one claimed implementation end to end
+
+`host/factory-execute run REPO ISSUE` (as `factory-exec`) runs one Owner issue from claim to a reviewed PR. `scripts/check` runs `factory-execute selftest` (CLI, GitHub and docker stubbed, a local bare repo as the remote). The live pilot is the Owner's step (#299).
+
+What it does, in order: refuses while a hosted `implement (<n>)` job is queued or running (an unreadable run list counts as running), then takes the local claim; starts the common image on the agent network; mints a token through `factory-run` (the app key stays in the minter, outside the container) and runs Claude; publishes `agent/<n>` with `factory-run publish`; opens the PR once; runs Codex in a clean container through `factory-review`; writes the private record and checkpoints under `~/.local/state/factory-execute/`. After the review the PR goes to hosted stewardship. If the unattended review can't run, the review is recorded `absent` and the run stops with "Owner action required: review this PR interactively"; record those Owner minutes privately.
+
+After a restart, rerun the same command: `factory-recover` checks the remote, reuses the push already made (no second push or branch), and the PR step looks before it creates.
+
+### Owner prerequisites (#361)
+
+1. The Stage 1 trial printed `PILOT UNBLOCKED` (see above) and its PASS/FAIL lines are on the Stage 1 issue.
+2. `jprevc/lead-finder` is listed in `~/.config/factory-relay/run-targets`.
+3. A minter command that reads the token request (JSON) on stdin and prints the GitHub installation-token grant, running outside any container with the app key; set `FACTORY_EXECUTE_MINTER` to it.
+4. Claude and Codex are logged in for `factory-exec` (Codex login per step 6 of the trial setup), and the image is built.
+
+### Starting the pilot
+
+1. Pick a small issue in `jprevc/lead-finder`. Do not give it `ready-for-agent`, and don't comment on it while the local claim is held.
+2. As `factory-exec`: `host/factory-execute run jprevc/lead-finder <n>`.
+3. Read the PR and the review; merge or close it yourself. Nothing here merges.
+
+### Rollback
+
+Roll back on any of: a second push or PR for one issue, a hosted run and the local claim active together, a token wider than the `implementation` role, or any Stage 1 check turning FAIL. Then stop the command, remove the claim file in `~/.local/state/factory-execute/claims/`, `docker system prune -af` as `factory-exec`, and carry on with the hosted workflow, which was never disabled.
+
+### Where measurements stay
+
+Records, checkpoints, review records and Owner minutes stay under `~/.local/state/factory-execute/` (mode 0600/0700), and are never put on a tracker. On the tracker, post only gate names with PASS/FAIL.
+
 ## factory-retention: expiring temporary artifacts (Stage 7)
 
 `factory-retention sweep` (nightly, `factory-retention.timer`) deletes detailed logs after 30 days, workspaces 7 days after their run turned terminal and temporary diagnostic files after 14 days. Change a period with `FACTORY_RETENTION_LOG_DAYS`, `_WORKSPACE_DAYS` or `_DIAGNOSTIC_DAYS`; the directories are `FACTORY_RETENTION_LOGS`, `_WORKSPACES` and `_DIAGNOSTICS` (default `~/.local/state/factory/{logs,workspaces,diagnostics}`). Full transcripts are off (`FACTORY_RETENTION_TRANSCRIPTS=on` to keep them).

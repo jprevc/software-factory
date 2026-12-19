@@ -100,6 +100,9 @@ host/factory-retention selftest
 echo "== factory-publish: approval binding, single use, audit and denial fixtures"
 host/factory-publish selftest
 
+echo "== factory-execute: claim, hosted-run refusal, publish-once restart, review and absent-review fixtures"
+host/factory-execute selftest
+
 echo "== factory-recover: reconciliation, token renewal, provider switching, budget and infrastructure-pause fixtures"
 host/factory-recover selftest
 
