@@ -553,7 +553,7 @@ def needs_action(request: HttpRequest, entry_id: int, action: str) -> HttpRespon
     if request.method == "POST":
         if not _same_origin(request):
             return HttpResponse("Cross-site request refused", status=403)
-        ok, said = inbox.apply(entry, action)
+        ok, said = inbox.apply(entry, action, outcome=request.POST.get("outcome", ""))
         inbox.refresh()
         return redirect("now") if ok else render(request, "core/needs_action.html", _context("now") | {"entry": entry, "control": None, "said": said}, status=409)
     if control is None:

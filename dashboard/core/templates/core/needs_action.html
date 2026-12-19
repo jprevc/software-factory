@@ -3,7 +3,7 @@
 {% if control %}
 <h3>{{ control.label }}: {{ entry.title }}</h3>
 <p>{{ control.consequence }}</p>
-<form method="post"><button type="submit">Confirm: {{ control.label }}</button> <a href="{% url 'now' %}">Back without doing it</a></form>
+<form method="post">{% if control.takes_outcome %}<p><label>What the holder left <input name="outcome" maxlength="300" size="60" required></label></p>{% endif %}<button type="submit">Confirm: {{ control.label }}</button> <a href="{% url 'now' %}">Back without doing it</a></form>
 {% else %}
 <p class="banner">{{ said }}</p><p><a href="{% url 'now' %}">Back to Needs you</a></p>
 {% endif %}

@@ -64,6 +64,10 @@ systemctl --user enable --now factory-dashboard-usage.timer
 
 The service reads the file as `CLAUDE_CODE_OAUTH_TOKEN`. Never set `ANTHROPIC_API_KEY` (ADR 0007). Test it once with `systemctl --user start factory-dashboard-usage`.
 
+## factory-dashboard-claims: lapsing work claims
+
+`deploy-factory-host` installs `factory-dashboard-claims.{service,timer}` like every unit, but a new unit is not enabled: run `systemctl --user enable --now factory-dashboard-claims.timer` once. Every 5 minutes it runs `manage.py session expire` (an overdue active claim becomes `reconciling`, and a Wayfinder claim whose GitHub mirror failed is retried) and then `manage.py inbox`, so a reconciling claim shows on Now → Needs you with what its holder left and is notified once. The Owner's **Reconcile** action there records one line and frees the subject. Journal: `journalctl --user -u factory-dashboard-claims`.
+
 ## factory-dashboard-token: the Dashboard app's token
 
 `factory-dashboard-token` mints an installation token for the Dashboard app, which the Config tab's Runs form uses to read and write the `FACTORY_MODEL` repository variable on every installed repo. It asks only for `{"actions_variables":"write","metadata":"read"}` and caches the token in its own file (`~/.local/state/factory-relay/dashboard-app-token.json`) until 10 min before it expires. The Factory app's token (`factory-github-token`) and its permissions are unchanged.
