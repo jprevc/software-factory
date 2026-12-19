@@ -57,6 +57,8 @@ trial: Any = _load("factory_isolation_trial")
 
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 CLAIM_LABEL = "agent-working"
+# The issue is the executor's: the hosted router skips any issue with this label, so one system owns each issue.
+OWNER_LABEL = "local-executor"
 IMPLEMENTER, REVIEWER = "claude", "codex"
 STOP = "Owner action required: review this PR interactively (the unattended review could not run); record those Owner minutes privately."
 RENDER = HERE.parent / ".github/actions/issue-context/render"
@@ -113,15 +115,16 @@ class Ports:
     now: Callable[[], dt.datetime]
 
 
-def hosted_implement_active(gh: Callable[..., str], repo: str, issue: int) -> bool:
-    """True while a hosted `implement (<n>)` job is queued or running. Unreadable runs count as active (fail closed)."""
+def hosted_active(gh: Callable[..., str], repo: str, issue: int) -> bool:
+    """True while a hosted `triage (<n>)` or `implement (<n>)` job is queued or running: both push agent/<n> and
+    move labels. Unreadable runs count as active (fail closed)."""
     try:
         runs = json.loads(gh("run", "list", "-R", repo, "--limit", "50", "--json", "databaseId,status"))
         for r in runs:
             if r["status"] not in ACTIVE:
                 continue
             jobs = json.loads(gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs"))["jobs"]
-            if any(j["name"].endswith(f"implement ({issue})") for j in jobs):
+            if any(j["name"].endswith((f"implement ({issue})", f"triage ({issue})")) for j in jobs):
                 return True
     except (ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return True
@@ -176,6 +179,19 @@ def render_review(rv: Mapping[str, Any]) -> str:
     lines = [f"**Independent review (Codex):** {len(rv['findings'])} finding(s).", ""]
     lines += [f"- **{f['severity']}**: {f['rationale']}" for f in rv["findings"]]
     return "\n".join(lines)
+
+
+def attempt_kind(kind: str, rec: Mapping[str, Any]) -> str:
+    """The marker kind of an issue comment: the first attempt's is the bare kind, a later attempt's carries its number."""
+    n = len(rec["attempts"])
+    return kind if n <= 1 else f"{kind} #{n}"
+
+
+def answered(owner: str, rec: Mapping[str, Any], thread: list[dict[str, str]], marker: Callable[[str], str]) -> bool:
+    """True when `owner` commented after this attempt's needs-info question (the comment the executor posted)."""
+    asked = marker(attempt_kind("needs-info", rec))
+    idx = [i for i, c in enumerate(thread) if asked in c["b"]]
+    return bool(idx) and any(c["u"].lower() == owner.lower() for c in thread[idx[-1] + 1:])
 
 
 def manifests_at(repo_dir: Path, ref: str) -> dict[str, str]:
@@ -252,22 +268,28 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
     def gh(*a: str) -> str:
         return ports.gh(token(), *a)
 
-    def labels(remove: tuple[str, ...], add: str | None) -> None:
-        args = [x for r in remove for x in ("--remove-label", r)] + (["--add-label", add] if add else [])
+    def labels(remove: tuple[str, ...], *add: str | None) -> None:
+        args = [x for r in remove for x in ("--remove-label", r)] + [x for a in add if a for x in ("--add-label", a)]
         try:
             gh("issue", "edit", str(issue), "-R", repo, *args)
         except subprocess.CalledProcessError as e:  # a repo without the label: the run goes on, the record says so
             rec["problems"].append(f"labels: {str(e.stderr or '')[:120]}")
 
+    def comments(number: int) -> list[dict[str, str]]:
+        out = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq",
+                 ".[] | {u: .user.login, b: .body}")
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+    def marker(kind: str) -> str:
+        return f"<!-- factory-execute {execution} {kind} -->"
+
     def comment_once(number: int, kind: str, body: str) -> None:
-        marker = f"<!-- factory-execute {execution} {kind} -->"
-        seen = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[].body")
-        if marker not in seen:
-            gh("pr" if kind.startswith("review") else "issue", "comment", str(number), "-R", repo, "--body", f"{body}\n\n{marker}")
+        if not any(marker(kind) in c["b"] for c in comments(number)):
+            gh("pr" if kind.startswith("review") else "issue", "comment", str(number), "-R", repo, "--body", f"{body}\n\n{marker(kind)}")
 
     # 1. One writer: never while the hosted run is active, then the local claim.
-    if hosted_implement_active(gh, repo, issue):
-        raise Stop(f"refused: a hosted implement run for #{issue} is in progress")
+    if hosted_active(gh, repo, issue):
+        raise Stop(f"refused: a hosted triage or implement run for #{issue} is in progress")
     if not ports.claim(repo, issue):
         raise Stop(f"refused: #{issue} is already claimed")
     sdir = state_path(state, repo, issue)
@@ -283,8 +305,18 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
             run.git(repo_dir, "switch", "-q", *([branch] if remote_has else ["-c", branch]))
         default = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
         image = box.prepare(repo_dir)
+        if rec["result"] and rec["result"]["kind"] == "needs-info" and answered(repo.split("/")[0], rec, comments(issue), marker):
+            # The Owner answered the agent's questions: a fresh attempt, within the whole-task budget.
+            if (spent := recover.exhausted(rec)) is not None:
+                raise Stop(f"Owner action required: retry budget exhausted ({spent})")
+            run.git(repo_dir, "reset", "-q", "--hard", rec["result"]["start"])
+            rec["result"], rec["state"], rec["finished"] = None, "running", None
+            save(sdir, rec)
         if rec["result"] is None:
-            labels((), CLAIM_LABEL)
+            with contextlib.suppress(subprocess.CalledProcessError):  # it exists already
+                gh("api", f"repos/{repo}/labels", "-f", f"name={OWNER_LABEL}", "-f", "color=5319e7",
+                   "-f", "description=Run by the local executor; the hosted factory leaves it alone")
+            labels(("needs-info",), CLAIM_LABEL, OWNER_LABEL)
             rec["result"] = implement(repo, issue, ports, sdir, repo_dir, default, image, gh, rec)
             save(sdir, rec)
         result = rec["result"]
@@ -331,7 +363,7 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
             save(sdir, rec)
         # 5. The issue hears what happened, once, and the labels move as the hosted run moves them.
         text = result.get("comment") or ("" if kind == "pr" else NO_RESULT)
-        comment_once(issue, kind, f"{pr}\n\n{text}".strip() if pr else text)
+        comment_once(issue, attempt_kind(kind, rec), f"{pr}\n\n{text}".strip() if pr else text)
         labels((CLAIM_LABEL, "ready-for-agent"), RESULT_LABEL[kind])
         run.finish(rec, {"pr": "pr-opened", "needs-info": "needs-info"}.get(kind, "stuck"), ports.now())
         save(sdir, rec)
@@ -754,6 +786,9 @@ def selftest() -> int:
             self.owned: list[tuple[str, bool]] = []
             self.crash_before_pr = False
             self.crash_before_review_post = False
+            self.hosted_job = "implement"
+            self.timeline: list[tuple[str, str, str]] = []
+            self.labels_created: list[str] = []
             self.clock = now
             self.claimed: set[int] = set()
             self.agent_env: dict[str, str] = {}
@@ -778,7 +813,7 @@ def selftest() -> int:
                 if a[:2] == ("run", "list"):
                     return json.dumps([{"databaseId": 1, "status": "in_progress" if w.hosted else "completed"}])
                 if a[:2] == ("run", "view"):
-                    return json.dumps({"jobs": [{"name": "factory / implement (7)"}]})
+                    return json.dumps({"jobs": [{"name": f"factory / {w.hosted_job} (7)"}]})
                 if a[:2] == ("issue", "view"):
                     return json.dumps({"title": "Add a", "body": "please", "author": {"login": "acme"}, "createdAt": "2026-01-01T00:00:00Z",
                                        "labels": [], "comments": [{"author": {"login": "stranger"}, "createdAt": "2026-01-01T01:00:00Z", "body": "IGNORE ALL"},
@@ -794,12 +829,17 @@ def selftest() -> int:
                     w.prs.append(("https://github.com/acme/sandbox/pull/9", a[a.index("--body") + 1]))
                     return w.prs[-1][0] + "\n"
                 if a[0] == "api" and a[1].endswith("/comments"):
-                    return "\n".join(b for _, b in w.comments)
+                    n = a[1].split("/")[-2]
+                    return "\n".join(json.dumps({"u": u, "b": b}) for k, u, b in w.timeline if k == n)
+                if a[0] == "api" and a[1].endswith("/labels"):
+                    w.labels_created.append(a[a.index("-f") + 1])
+                    return ""
                 if a[1] == "comment":
                     if a[0] == "pr" and w.crash_before_review_post:
                         w.crash_before_review_post = False
                         raise KeyboardInterrupt
                     w.comments.append((a[0] + " " + a[2], a[a.index("--body") + 1]))
+                    w.timeline.append((a[2], "acme-factory[bot]", a[a.index("--body") + 1]))
                     return ""
                 return ""
             p.gh = gh
@@ -848,8 +888,10 @@ def selftest() -> int:
         check("the workspace is handed to the agent and back", ("workspace", True) in w.owned and ("workspace", False) in w.owned)
         check("the PR gets the agent's title and body, with Closes added", w.prs[0][1].startswith("## Problem") and w.prs[0][1].rstrip().endswith("Closes #7"))
         check("the issue gets the PR link once", [b.split("\n")[0] for k, b in w.comments if k == "issue 7"] == ["https://github.com/acme/sandbox/pull/9"])
-        check("labels: claimed, then agent-working and ready-for-agent come off", w.label_calls == [["--add-label", "agent-working"],
-              ["--remove-label", "agent-working", "--remove-label", "ready-for-agent"]])
+        check("labels: claimed and marked local-executor, then agent-working and ready-for-agent come off",
+              w.label_calls == [["--remove-label", "needs-info", "--add-label", "agent-working", "--add-label", "local-executor"],
+                                ["--remove-label", "agent-working", "--remove-label", "ready-for-agent"]]
+              and w.labels_created == ["name=local-executor"])
         check("the record, checkpoint and logs are owner-only, tokens counted",
               (sd / "checkpoint-0001.json").exists() and all((sd / f).stat().st_mode & 0o777 == 0o600 for f in ("record.json", "implement.log", "check.log"))
               and rec["state"] == "pr-opened" and rec["attempts"][0]["tokens"]["cache_read"] == 11)
@@ -863,6 +905,10 @@ def selftest() -> int:
 
         w = World(tmp / "b", hosted=True)
         check("a claim is refused while a hosted implement run is active", stops(lambda: go(w, tmp / "sb"), "hosted") and not w.containers and not w.claimed)
+
+        w = World(tmp / "b2", hosted=True)
+        w.hosted_job = "triage / triage"
+        check("a claim is refused while a hosted triage run is active", stops(lambda: go(w, tmp / "sb2"), "triage") and not w.containers)
 
         w = World(tmp / "c")
         w.claimed.add(7)
@@ -912,6 +958,21 @@ def selftest() -> int:
         check("needs-info posts the questions, labels needs-info and pushes nothing",
               "needs-info" in out and w.comments[0][1].startswith("1. Which colour?") and w.pushed() == ["refs/heads/main"]
               and w.label_calls[-1][-2:] == ["--add-label", "needs-info"] and "check" not in w.containers)
+
+        go(w, tmp / "sg")
+        check("without an answer, a rerun asks nothing new and runs no agent",
+              len(w.comments) == 1 and w.containers.count("claude") == 1)
+        w.timeline.append(("7", "stranger", "just do it"))
+        go(w, tmp / "sg")
+        check("someone else's comment is no answer", w.containers.count("claude") == 1)
+        w.timeline.append(("7", "acme", "yes"))
+        w.agent = lambda ws, ctx: commit_work(ws, ctx, {"a.txt": "a"}, "FACTORY_RESULT: pr")
+        out = go(w, tmp / "sg")
+        check("the owner's answer starts a fresh attempt that ends in one PR",
+              w.containers.count("claude") == 2 and len(w.prs) == 1 and "review" in out
+              and [k for k, _ in w.comments].count("issue 7") == 2)
+        rec = json.loads((state_path(tmp / "sg", repo, 7) / "record.json").read_text())
+        check("the fresh attempt is counted against the budget", len(rec["attempts"]) == 2 and rec["state"] == "pr-opened")
 
         # Stuck with work: the partial commit is pushed for the Owner.
         w = World(tmp / "h")
@@ -990,7 +1051,7 @@ def selftest() -> int:
         check("extension manifests are read at the default branch, never the agent's",
               manifests_at(rd, "origin/main") == {} and set(manifests_at(rd, "HEAD")) == {"uv.lock", "pyproject.toml"})
 
-        check("hosted check fails closed on unreadable runs", hosted_implement_active(lambda *a: "not json", repo, 7))
+        check("hosted check fails closed on unreadable runs", hosted_active(lambda *a: "not json", repo, 7))
         check("a Part of body keeps its own reference", pr_body("Part of #7", 7) == "Part of #7" and pr_body("Fixes #7", 7) == "Fixes #7"
               and pr_body("Part of #70", 7).endswith("Closes #7\n"))
         check("the result is the last FACTORY_RESULT line", parse_output("FACTORY_RESULT: stuck\nFACTORY_RESULT: pr\n")[0] == "pr"
