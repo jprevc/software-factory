@@ -230,9 +230,13 @@ jobs:
         env:
           EXEC: ${{ steps.claude.outputs.execution_file }}
         run: |
-          result=""
+          # Only the agent's own words count: its text replies and its final result. The skill's text and tool output
+          # also sit in the execution file, and they quote "FACTORY_RESULT: pr" as an example.
+          said="" result=""
           if [[ -n ${EXEC:-} && -f $EXEC ]]; then
-            result=$(grep -o 'FACTORY_RESULT: [a-z-]*\( https://[^"\\ ]*\)\?' "$EXEC" | tail -1 || true)
+            said=$(jq -r '[.[] | objects | if .type == "assistant" then (.message.content[]? | objects | select(.type == "text") | .text)
+                           elif .type == "result" then (.result // empty | strings) else empty end] | join("\n")' "$EXEC" 2>/dev/null || true)
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*\( https://[^"\\ ]*\)\?' <<<"$said" | tail -1 || true)
           fi
           echo "result: ${result:-none}"
           add=ready-for-human
@@ -249,7 +253,12 @@ jobs:
               fi ;;
             "FACTORY_RESULT: needs-info") add=needs-info ;;
             "FACTORY_RESULT: stuck") ;;
-            *) gh issue comment "$N" --body "🏭 The factory run ended without a result: $RUN_URL" ;;
+            *)
+              # Say why in the log: the agent's last words are the only clue to a run that published nothing.
+              echo "::group::The agent's final message"; jq -r '[.[] | objects | select(.type == "result") | .result // empty | strings] | last // "(none)"' "$EXEC" 2>/dev/null | head -c 6000 || true; echo; echo "::endgroup::"
+              why="ended without a result"
+              [[ $result == "FACTORY_RESULT: pr" ]] && why="reported a PR without its link and opened none"
+              gh issue comment "$N" --body "🏭 The factory run $why: $RUN_URL (the agent's final message is in the log of the \"Labels from the result\" step)" ;;
           esac
           gh issue edit "$N" --remove-label agent-working --remove-label ready-for-agent ${add:+--add-label "$add"}
 
