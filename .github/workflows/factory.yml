@@ -17,10 +17,12 @@ on:
 
 jobs:
   # A comment on an issue goes to both triage and implement: the one whose questions it answers runs.
+  # An issue labelled local-executor belongs to host/factory-execute: neither triage nor implement touches it.
   triage:
     if: >-
-      (github.event_name == 'issues' && github.event.label.name == 'needs-triage')
-      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+      !contains(github.event.issue.labels.*.name, 'local-executor')
+      && ((github.event_name == 'issues' && github.event.label.name == 'needs-triage')
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request))
     uses: jprevc/software-factory/.github/workflows/triage.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -31,8 +33,9 @@ jobs:
 
   implement:
     if: >-
-      (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent')
-      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+      !contains(github.event.issue.labels.*.name, 'local-executor')
+      && ((github.event_name == 'issues' && github.event.label.name == 'ready-for-agent')
+      || (github.event_name == 'issue_comment' && !github.event.issue.pull_request))
     uses: jprevc/software-factory/.github/workflows/implement.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -94,7 +97,7 @@ jobs:
             (( open == 0 )) && found+=("$n")
           done < <(gh issue list --state open --label ready-for-agent --limit 100 --json number,author,labels,comments --jq '.[]
               | select(.author.login == env.OWNER or .author.login == "app/" + env.OWNER + "-factory")
-              | select([.labels[].name] | any(. == "agent-working" or . == "needs-triage" or . == "later" or . == "wontfix" or startswith("wayfinder:")) | not)
+              | select([.labels[].name] | any(. == "agent-working" or . == "local-executor" or . == "needs-triage" or . == "later" or . == "wontfix" or startswith("wayfinder:")) | not)
               | select([.comments[].body | capture("<!-- factory-(?<k>triage|implement|blocked) -->").k] | last == "blocked")
               | .number')
           for n in "${found[@]}"; do

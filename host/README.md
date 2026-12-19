@@ -226,7 +226,7 @@ Rollback: `sudo systemctl disable --now factory-mint.socket`, and remove the two
 
 No container ever holds a GitHub token. Every GitHub read and write is the executor's, with a token from `factory-mint`:
 
-1. Refuses a repo outside run-targets, or one with no check command, then refuses while a hosted `implement (<n>)` job is queued or running (an unreadable run list counts as running), then takes the local claim and labels the issue `agent-working`.
+1. Refuses a repo outside run-targets, or one with no check command, then refuses while a hosted `triage (<n>)` or `implement (<n>)` job is queued or running (an unreadable run list counts as running). Then it takes the local claim and labels the issue `agent-working` and `local-executor`. The second label stays: the hosted router skips the issue from then on, so its comments start no hosted triage or implement, and one system owns it.
 2. Clones the repo into a private, host-owned copy and writes `issue.md` for the agent with only your comments and the factory's.
 3. Runs Claude in the common image on the agent network, behind the egress proxy, with `CLAUDE_CODE_OAUTH_TOKEN` as its only secret. The skill's "Local executor" mode commits and writes the PR title and body, or the issue comment, to files. The commits come out as a git bundle made in a container. Neither the repo's code nor the agent's git ever runs on the host.
 4. Runs the repo's full check (`checks.json`) on the agent's last commit, in a fresh container with no network. If it fails, the run ends stuck: no PR, the branch pushed for you, and the issue told without the output (that stays in `check.log`).
@@ -234,6 +234,8 @@ No container ever holds a GitHub token. Every GitHub read and write is the execu
 6. Runs Codex (`codex exec`) on a read-only mount of a clean checkout of the pushed commit, and posts its findings on the PR. Codex's own sandbox can't start inside the hardened container, so it is off; the read-only mount, read-only root and allow-listed network are the sandbox. A reviewer that says it couldn't read the change counts as no review. After the review the PR goes to hosted stewardship. If the review can't run, it's recorded `absent` and the run stops with "Owner action required: review this PR interactively"; record those Owner minutes privately.
 
 Everything private stays under `~/.local/state/factory-execute/<repo>/issue-<n>/`: the record, checkpoints, `implement.log` (the last 200 lines of the CLI's output), `check.log` and `review.json`.
+
+When the run ends needs-info, answer the questions on the issue, then rerun the same command: once you have commented after the factory's question, it starts a fresh attempt (at most three in all). Without your answer, a rerun changes nothing.
 
 After a restart, rerun the same command. The implementation and the check aren't run again, `factory-recover` checks the remote and reuses a push that landed, and the PR and the comments are looked for before they're made.
 
