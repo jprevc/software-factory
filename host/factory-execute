@@ -255,7 +255,7 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
         marker = f"<!-- factory-execute {execution} {kind} -->"
         seen = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[].body")
         if marker not in seen:
-            gh("issue" if kind != "review" else "pr", "comment", str(number), "-R", repo, "--body", f"{body}\n\n{marker}")
+            gh("pr" if kind.startswith("review") else "issue", "comment", str(number), "-R", repo, "--body", f"{body}\n\n{marker}")
 
     # 1. One writer: never while the hosted run is active, then the local claim.
     if hosted_implement_active(gh, repo, issue):
@@ -412,7 +412,13 @@ def reviewed(repo: str, pr: str, default: str, ports: Ports, sdir: Path, repo_di
     """Codex reviews the pushed commit, read-only, and the findings go on the PR."""
     box = ports.box
     done = sdir / "review.json"
-    if done.exists() and json.loads(done.read_text()).get("status") in ("clean", "findings"):
+    number = int(pr.rstrip("/").rsplit("/", 1)[1])
+
+    def post(rv: Mapping[str, Any]) -> None:
+        # One comment per recorded review: a new review of the run gets its own marker, a restart finds its own.
+        comment_once(number, f"review {rv['revision'][:12]} {rv['reviewed_at']}", render_review(rv))
+    if done.exists() and (old := json.loads(done.read_text())).get("status") in ("clean", "findings"):
+        post(old)  # posted already, or the run died between recording it and posting it
         return f"pr {pr}; review already recorded"
     revision = run.git(repo_dir, "rev-parse", "HEAD").strip()
     choice = review.choose_reviewer([{"vendor": a, "edited": True} for a in rec["authors"]], [REVIEWER])
@@ -435,7 +441,7 @@ def reviewed(repo: str, pr: str, default: str, ports: Ports, sdir: Path, repo_di
         run.write_private(done, {**rv, "status": "absent"})
         raise Stop(STOP) from None
     run.write_private(done, rv)
-    comment_once(int(pr.rstrip("/").rsplit("/", 1)[1]), "review", render_review(rv))
+    post(rv)
     run.add_validation(rec, "review", True, rv["status"])
     save(sdir, rec)
     return f"pr {pr}; review {rv['status']}; handed to hosted stewardship"
@@ -716,6 +722,8 @@ def selftest() -> int:
             self.containers: list[str] = []
             self.owned: list[tuple[str, bool]] = []
             self.crash_before_pr = False
+            self.crash_before_review_post = False
+            self.clock = now
             self.claimed: set[int] = set()
             self.agent_env: dict[str, str] = {}
             self.issue_md = self.checked = self.review_base = ""
@@ -732,7 +740,7 @@ def selftest() -> int:
         def ports(self) -> Ports:
             w = self
             p = Ports()
-            p.now = lambda: now
+            p.now = lambda: w.clock
 
             def gh(token: str, *a: str) -> str:
                 w.tokens_seen.add(token)
@@ -757,6 +765,9 @@ def selftest() -> int:
                 if a[0] == "api" and a[1].endswith("/comments"):
                     return "\n".join(b for _, b in w.comments)
                 if a[1] == "comment":
+                    if a[0] == "pr" and w.crash_before_review_post:
+                        w.crash_before_review_post = False
+                        raise KeyboardInterrupt
                     w.comments.append((a[0] + " " + a[2], a[a.index("--body") + 1]))
                     return ""
                 return ""
@@ -902,6 +913,25 @@ def selftest() -> int:
         go(w, tmp / "sn")
         check("continuing that branch, a new workflow change by the agent is still never published",
               not w.prs and g(w.bare, "rev-parse", "agent/7").strip() == prior and "workflows" in w.comments[0][1])
+
+        # A second review of the same run (its record removed by the Owner) is posted, not taken for the first.
+        w = World(tmp / "o")
+        go(w, tmp / "so")
+        (state_path(tmp / "so", repo, 7) / "review.json").unlink()
+        w.clock = now + dt.timedelta(hours=1)
+        go(w, tmp / "so")
+        check("a new review of the same run gets its own comment", [k for k, _ in w.comments].count("pr 9") == 2)
+
+        # Killed after the review is recorded, before it is posted.
+        w = World(tmp / "p")
+        w.crash_before_review_post = True
+        with contextlib.suppress(KeyboardInterrupt):
+            go(w, tmp / "sp")
+        posted_before = [k for k, _ in w.comments].count("pr 9")
+        out = go(w, tmp / "sp")
+        check("a review recorded but not posted is posted on restart, once",
+              posted_before == 0 and "already recorded" in out and [k for k, _ in w.comments].count("pr 9") == 1
+              and w.containers.count("codex") == 1)
 
         # Review cannot run.
         w = World(tmp / "k", codex_fails=True)
