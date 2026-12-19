@@ -122,7 +122,8 @@ What the image and network look like:
 
 - `host/isolation/pins.env` pins the base image by digest and the Claude Code, Codex and `gh` versions. Skills and rules are built in from this repo and the image is tagged with its commit.
 - Containers sit on an `--internal` Docker network. The only way out is the proxy container (`CONNECT` to the hostnames in `host/isolation/egress-allowlist`, port 443). Telemetry is switched off by env var. Package registries are allowed only while an image builds.
-- A repository extends the image with a manifest from `host/isolation/extension-formats` (`apt.list`, `package-lock.json`). The extension image is built `FROM` the common image with network, tagged by manifest hash, and rebuilt when the manifest changes.
+- A repository extends the image with a manifest from `host/isolation/extension-formats` (`apt.list`, `package-lock.json`, `uv.lock` with its `pyproject.toml` and `.python-version`). The extension image is built `FROM` the common image with network, tagged by manifest hash, and rebuilt when the manifest changes. `factory-execute` reads the manifests at the default branch, never the agent's.
+- With `uv.lock`, the build runs `uv sync --frozen` on the repo's default branch: it installs the locked Python, the dependencies and the project itself, editable at `/workspace`, where a run mounts its checkout. This runs the project's own build step (its `build-system`) with network, at build time only. At run time the environment is read-only and uv is offline and never syncs, so `uv run pytest` works and `uv sync` doesn't. Leave `uv sync` out of the repo's `checks.json` command.
 - Bounds per container: 1 CPU, 1536m, no swap, 256 pids, a 1 GiB workspace, `--rm`, and a 10-minute wall clock the trial enforces itself. Override with `FACTORY_ISOLATION_*` (see the script's header); two containers at once must still fit the account's cap (step 3).
 
 ### Owner setup (once)
@@ -245,7 +246,8 @@ Containers run as uid 10001 with every capability dropped, a read-only root, `no
 3. `factory-mint` is installed and its live mint passed (see above). `factory-execute` uses `host/factory-mint` by default; `FACTORY_EXECUTE_MINTER` overrides it.
 4. As `factory-exec`, `~/.config/factory-relay/checks.json` maps each target to its full check, run with `sh -c` in the repo's root:
    ```json
-   {"jprevc/factory-sandbox": "test -s README.md"}
+   {"jprevc/factory-sandbox": "test -s README.md",
+    "jprevc/lead-finder": "uv run pytest && uv run ruff check . && uv run mypy . && uv run pylint lead_finder tests"}
    ```
 5. As `factory-exec`, `~/.config/factory-relay/claude-token` holds a token from `claude setup-token` (run it anywhere you're logged in to Claude), mode 600.
 6. As `factory-exec`, `host/factory-execute codex-login` logs Codex in for the reviewer through the egress proxy. Its login lives in `~/.codex` (`FACTORY_EXECUTE_CODEX_HOME`), owned by the container's user.

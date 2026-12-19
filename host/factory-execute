@@ -83,7 +83,7 @@ class Stop(Exception):
 class Box(Protocol):
     """The containers. The real one is `RealBox`; the selftest's acts on the same directories without docker."""
     def prepare(self, repo_dir: Path) -> str:
-        """The image tag for this repo, with the egress proxy running."""
+        """The image tag for this repo (its extension when it has manifests), with the egress proxy running."""
 
     def own(self, path: Path, agent: bool) -> None:
         """Hands a directory to the container's agent uid, or back to the account."""
@@ -176,6 +176,14 @@ def render_review(rv: Mapping[str, Any]) -> str:
     lines = [f"**Independent review (Codex):** {len(rv['findings'])} finding(s).", ""]
     lines += [f"- **{f['severity']}**: {f['rationale']}" for f in rv["findings"]]
     return "\n".join(lines)
+
+
+def manifests_at(repo_dir: Path, ref: str) -> dict[str, str]:
+    """The repo's extension manifests at ref (its default branch: what the Owner merged, never the agent's branch)."""
+    def show(name: str) -> str | None:
+        p = subprocess.run(["git", "-C", str(repo_dir), "show", f"{ref}:{name}"], capture_output=True, text=True)
+        return p.stdout if p.returncode == 0 else None
+    return dict(trial.repo_manifests(show))
 
 
 def state_path(state: Path, repo: str, issue: int) -> Path:
@@ -511,7 +519,30 @@ class RealBox(Box):  # pragma: no cover - the live pilot is an Owner step
             for net in (NET, EGRESS):
                 self.docker("network", "rm", net)
             trial.start_proxy(self.docker, trial.bounds(), NET, EGRESS, PROXY)
-        return str(trial.IMAGE)
+        ref = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip()
+        files = manifests_at(repo_dir, ref)
+        if not files:
+            return str(trial.IMAGE)
+        try:
+            trial.validate_manifests(files)
+        except ValueError as e:
+            raise Stop(f"refused: {e}") from None
+        tag = str(trial.extension_tag(self.docker("image", "inspect", "-f", "{{.Id}}", trial.IMAGE).stdout.strip(), files))
+        if self.docker("image", "inspect", tag).returncode == 0:
+            return tag
+        with tempfile.TemporaryDirectory() as d:
+            ctx = Path(d)
+            for name, text in files.items():
+                (ctx / name).write_text(text)
+            (ctx / "Dockerfile").write_text(trial.extension_dockerfile(trial.IMAGE, files))
+            if "uv.lock" in files:  # the project itself is installed too: the default branch, never the agent's
+                (ctx / "source").mkdir()
+                tree = subprocess.run(["git", "-C", str(repo_dir), "archive", ref], capture_output=True, check=True).stdout
+                subprocess.run(["tar", "-x", "-C", str(ctx / "source")], input=tree, check=True)
+            cp = self.docker("build", "-t", tag, str(ctx), timeout=1800)
+        if cp.returncode:
+            raise Stop(f"the extension image did not build: {cp.stderr.strip()[-300:]}")
+        return tag
 
     def own(self, path: Path, agent: bool) -> None:
         """chown -R in a root container that may only chown, with no network."""
@@ -946,6 +977,18 @@ def selftest() -> int:
         rv = json.loads((state_path(tmp / "sl", repo, 7) / "review.json").read_text())
         check("a reviewer that could not read the change is recorded absent and posts nothing on the PR",
               blocked_stop and rv["status"] == "absent" and not any(k.startswith("pr ") for k, _ in w.comments))
+
+        # Extension manifests come from the default branch, not from the agent's branch.
+        w = World(tmp / "q")
+        rd = tmp / "q" / "clone"
+        subprocess.run(["git", "clone", "-q", str(w.bare), str(rd)], check=True, capture_output=True)
+        g(rd, "switch", "-q", "-c", "agent/7")
+        (rd / "uv.lock").write_text("version = 1\n")
+        (rd / "pyproject.toml").write_text("[project]\n")
+        g(rd, "add", ".")
+        g(rd, "-c", "user.name=a", "-c", "user.email=a@a", "commit", "-q", "-m", "agent adds a lockfile")
+        check("extension manifests are read at the default branch, never the agent's",
+              manifests_at(rd, "origin/main") == {} and set(manifests_at(rd, "HEAD")) == {"uv.lock", "pyproject.toml"})
 
         check("hosted check fails closed on unreadable runs", hosted_implement_active(lambda *a: "not json", repo, 7))
         check("a Part of body keeps its own reference", pr_body("Part of #7", 7) == "Part of #7" and pr_body("Fixes #7", 7) == "Fixes #7"

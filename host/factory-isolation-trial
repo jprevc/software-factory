@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -46,6 +47,8 @@ EGRESS_NET = PREFIX + "egress"
 PROXY = PREFIX + "proxy"
 PROXY_PORT = 3128
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+PY_VERSION = re.compile(r"^\d+\.\d+(\.\d+)?$")
+UV_COMPANIONS = ("pyproject.toml", ".python-version")
 APT_LINE = re.compile(r"^[a-z0-9][a-z0-9+.-]*(=[A-Za-z0-9.+~:-]+)?$")
 Docker = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -173,6 +176,30 @@ def validate_manifests(files: dict[str, str]) -> None:
                     raise ValueError("apt.list holds something other than package names")
         if name == "package-lock.json":
             json.loads(text)
+        if name in ("uv.lock", "pyproject.toml"):
+            try:
+                tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                raise ValueError(f"{name} is not TOML") from None
+        if name == ".python-version" and not PY_VERSION.match(text.strip()):
+            raise ValueError(".python-version holds something other than a version")
+    if "uv.lock" in files and "pyproject.toml" not in files:
+        raise ValueError("uv.lock extends the image only with its pyproject.toml")
+    if "uv.lock" not in files and any(n in files for n in UV_COMPANIONS):
+        raise ValueError("pyproject.toml and .python-version extend the image only with a uv.lock")
+
+
+def repo_manifests(read: Callable[[str], str | None]) -> dict[str, str]:
+    """The manifests a repo extends the image with, from `read` (a file's text at the default branch, or None).
+
+    pyproject.toml and .python-version count only beside a uv.lock: alone they are an ordinary project, not an extension.
+    """
+    formats = [ln.strip() for ln in (ISO / "extension-formats").read_text().splitlines()
+               if ln.strip() and not ln.startswith("#")]
+    found = {n: t for n in formats if (t := read(n)) is not None}
+    if "uv.lock" not in found:
+        found = {n: t for n, t in found.items() if n not in UV_COMPANIONS}
+    return found
 
 
 def extension_tag(base_tag: str, files: dict[str, str]) -> str:
@@ -184,7 +211,12 @@ def extension_tag(base_tag: str, files: dict[str, str]) -> str:
 
 
 def extension_dockerfile(base_tag: str, files: dict[str, str]) -> str:
-    """Extension dockerfile."""
+    """Extension dockerfile.
+
+    With uv.lock, the build context also holds `source/`: the repo at its default branch. `uv sync --frozen` installs
+    the locked Python, the dependencies and the project itself, editable at /workspace, where a run mounts its
+    checkout. At run time the environment is read-only and uv is offline and never syncs.
+    """
     out = [f"FROM {base_tag}", "USER root", "WORKDIR /build"]
     for name in sorted(files):
         out.append(f"COPY {name} /build/{name}")
@@ -193,6 +225,12 @@ def extension_dockerfile(base_tag: str, files: dict[str, str]) -> str:
                    " && rm -rf /var/lib/apt/lists/*")
     if "package-lock.json" in files:
         out.append("RUN npm ci --ignore-scripts --prefix /opt/extension")
+    if "uv.lock" in files:
+        out += ["ENV UV_PROJECT_ENVIRONMENT=/opt/extension/venv UV_PYTHON_INSTALL_DIR=/opt/extension/python UV_LINK_MODE=copy",
+                "COPY source/ /workspace/",
+                "RUN cd /workspace && UV_CACHE_DIR=/tmp/uv-build uv sync --frozen && rm -rf /tmp/uv-build"
+                " && find /workspace -mindepth 1 -delete",
+                "ENV UV_NO_SYNC=1 UV_FROZEN=1 UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never UV_CACHE_DIR=/tmp/uv-cache"]
     out += ["WORKDIR /workspace", "USER agent"]
     return "\n".join(out) + "\n"
 
@@ -630,7 +668,25 @@ def selftest() -> int:
     expect("tag follows manifest", extension_tag("b", v1) == extension_tag("b", dict(v1)) != extension_tag("b", v2)
            != extension_tag("c", v2))
     expect("extension build copies only the manifest", "COPY apt.list" in extension_dockerfile("b", v1)
-           and "USER agent" in extension_dockerfile("b", v1))
+           and "USER agent" in extension_dockerfile("b", v1) and "source/" not in extension_dockerfile("b", v1))
+    uv = {"uv.lock": "version = 1\n", "pyproject.toml": "[project]\nname = 'x'\n", ".python-version": "3.12\n"}
+    validate_manifests(uv)
+    for label, files in (("uv.lock without pyproject.toml", {"uv.lock": "version = 1\n"}),
+                         ("pyproject.toml without uv.lock", {"pyproject.toml": "[project]\n"}),
+                         ("a uv.lock that isn't TOML", {**uv, "uv.lock": "= nope"}),
+                         ("a .python-version that isn't a version", {**uv, ".python-version": "3.12; curl x"})):
+        try:
+            validate_manifests(files)
+            expect(f"rejects {label}", False)
+        except ValueError:
+            pass
+    df = extension_dockerfile("b", uv)
+    expect("a uv extension syncs the locked project at build time and stays offline at run time",
+           "COPY source/ /workspace/" in df and "uv sync --frozen" in df and "UV_OFFLINE=1" in df and "UV_NO_SYNC=1" in df
+           and df.index("uv sync") < df.index("UV_OFFLINE=1"))
+    repo = {"pyproject.toml": "[project]\n", "apt.list": "jq\n"}
+    expect("a pyproject.toml without uv.lock is no extension", repo_manifests(repo.get) == {"apt.list": "jq\n"})
+    expect("a uv.lock brings its companions", set(repo_manifests({**uv, "README.md": "x"}.get)) == set(uv))
 
     # Bounds.
     b = {"cpus": "2", "memory": "4g", "pids": "256", "wall": "600", "workspace_mb": "1024"}

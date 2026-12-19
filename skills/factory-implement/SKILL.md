@@ -71,7 +71,7 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
 You run in a container that holds no GitHub token, and the network reaches only the model provider. The executor wrote `$FACTORY_IMPLEMENT/issue.md` for step 1 and does every GitHub write itself once you finish.
 
 - Never push, fetch or call the GitHub API, `gh` included: none of it works from here. The default branch is `origin/HEAD` (`git rev-parse --abbrev-ref origin/HEAD`).
-- Package registries are unreachable. The repo's dependencies are already installed; if the work needs a new one, go to **Stuck** and name it.
+- Package registries are unreachable. The repo's dependencies are already installed, so skip install steps such as `uv sync` or `npm ci` (with uv, `uv run` works as the repo's docs say). If the work needs a new dependency, go to **Stuck** and name it.
 - In step 3, an instrumentation follow-up can't be opened from here: make it an **Owner steps** item that gives the follow-up issue's title and body.
 - In step 6, the red and green test runs are the before and after: screenshots can't be published from here.
 - In step 7, commit on `agent/<n>`, then write the PR title to `$FACTORY_IMPLEMENT/pr/title.txt` and the body from the `pr` skill to `$FACTORY_IMPLEMENT/pr/body.md`, with `Part of #<n>` or `Closes #<n>` as **Owner steps** says. The executor runs the repo's full check again on your last commit, then pushes the branch and opens the PR. A branch that changes `.github/workflows/` is not published.
