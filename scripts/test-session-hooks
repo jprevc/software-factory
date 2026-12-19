@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Tests bin/factory-session with a stubbed `session` command: registration, the credential's whereabouts,
+# claims, and that the hooks fail open (dashboard down, FACTORY_SESSIONS=off) without output or delay.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+bad=0
+expect() { if ! eval "$1"; then echo "session-hooks: $2"; bad=1; fi; }
+fs=$ROOT/bin/factory-session
+export FACTORY_SESSION_DIR=$T/state HOME=$T/home
+mkdir -p "$HOME"
+
+# The stub logs argv and the credential it was given, and refuses a second implementation claim.
+cat >"$T/stub" <<STUB
+#!/usr/bin/env bash
+echo "\$* tok=\${FACTORY_SESSION_TOKEN:-}" >>"$T/calls"
+case "\$1" in
+  register) echo "registered \$2"; echo "FACTORY_SESSION_TOKEN=zq-session-cred-7f3a" ;;
+  claim) if [ -e "$T/held" ]; then echo "CommandError: another holder has this work: s0 (active)" >&2; exit 1; fi; touch "$T/held"; echo "claimed 1" ;;
+  *) echo "zq-session-cred-7f3a leaked in output"; echo "zq-session-cred-7f3a leaked in error" >&2 ;;
+esac
+STUB
+chmod +x "$T/stub"; export FACTORY_SESSION_CMD=$T/stub
+
+git init -q "$T/repo"; git -C "$T/repo" remote add origin https://github.com/jprevc/app.git
+hookin() { printf '{"session_id":"s1","cwd":"%s","model":"claude-x","hook_event_name":"%s"}' "$T/repo" "$1"; }
+
+# Claude: start registers with metadata and keeps the credential in a mode-600 file, printing nothing.
+out=$(hookin SessionStart | "$fs" hook start 2>&1)
+expect '[ -z "$out" ]' "start hook printed: $out"
+expect 'grep -q "^register s1 --provider claude --repo jprevc/app --directory $T/repo --model claude-x" "$T/calls"' "start did not register with its metadata"
+expect '[ "$(stat -c %a "$FACTORY_SESSION_DIR/s1")" = 600 ]' "credential file is not mode 600"
+expect '[ "$(stat -c %a "$FACTORY_SESSION_DIR")" = 700 ]' "state dir is not mode 700"
+expect '[ "$(cat "$FACTORY_SESSION_DIR/s1")" = zq-session-cred-7f3a ]' "credential not stored"
+
+# Activity carries the credential by environment, is throttled, and prints nothing.
+out=$(hookin PostToolUse | "$fs" hook activity 2>&1); hookin PostToolUse | "$fs" hook activity
+expect '[ -z "$out" ]' "activity hook printed: $out"
+expect '[ "$(grep -c "^activity s1 working tok=zq-session-cred-7f3a" "$T/calls")" = 1 ]' "activity was not sent once, with the credential"
+
+# A claim by a second session is refused and names the holder; the first is granted.
+out=$("$fs" claim s1 implementation '#7')
+expect '[[ $out == *claimed* ]]' "first claim not granted: $out"
+"$fs" register s2 --provider codex --repo jprevc/app >/dev/null
+rc=0; err=$("$fs" claim s2 implementation '#7' 2>&1 >/dev/null) || rc=$?
+expect '[ "$rc" = 1 ] && [[ $err == *"another holder has this work: s0"* ]]' "second claim was not refused naming the holder: $rc $err"
+
+# Any answer from the dashboard to a claim stops the session, such as a handoff to settle first.
+printf '#!/bin/sh\necho "CommandError: reconcile handoff 12 first" >&2; exit 1\n' >"$T/settle"; chmod +x "$T/settle"
+rc=0; FACTORY_SESSION_CMD=$T/settle "$fs" claim s2 implementation '#8' >/dev/null 2>&1 || rc=$?
+expect '[ "$rc" = 1 ]' "a claim answered with an error did not stop the session"
+
+# Nothing the tool prints, and nothing in the state directory except the credential files, holds the credential.
+all=$(  "$fs" activity s2 note 2>&1; "$fs" register s3 --provider codex --repo jprevc/app 2>&1; "$fs" end s2 2>&1 )
+expect '[[ $all != *zq-session-cred-7f3a* ]]' "the credential reached the tool's output: $all"
+expect '! grep -rl --exclude-dir=.git --exclude=test-session-hooks zq-session-cred-7f3a "$ROOT" >/dev/null 2>&1' "the credential is in the repo"
+
+# End releases, and forgets the credential.
+out=$(hookin SessionEnd | "$fs" hook end 2>&1)
+expect '[ -z "$out" ] && grep -q "^end s1 tok=zq-session-cred-7f3a" "$T/calls" && [ ! -e "$FACTORY_SESSION_DIR/s1" ]' "end hook did not end the session and forget the credential"
+
+# Fail open: off switch, dashboard down, command hanging, junk on stdin, no repo.
+: >"$T/calls"
+out=$(hookin SessionStart | FACTORY_SESSIONS=off "$fs" hook start 2>&1); rc=$?
+expect '[ $rc = 0 ] && [ -z "$out" ] && [ ! -s "$T/calls" ]' "FACTORY_SESSIONS=off did something"
+expect '[ "$(FACTORY_SESSIONS=off "$fs" claim s2 implementation "#9"; echo $?)" = 0 ]' "claim blocked under FACTORY_SESSIONS=off"
+for broken in /nonexistent/session "false"; do
+  out=$(hookin SessionStart | FACTORY_SESSION_CMD=$broken "$fs" hook start 2>&1); rc=$?
+  expect '[ $rc = 0 ] && [ -z "$out" ]' "hook with command '$broken' was not silent and zero: $rc $out"
+  expect '[ "$(FACTORY_SESSION_CMD=$broken "$fs" activity s2 x >/dev/null; echo $?)" = 0 ]' "activity with '$broken' failed the session"
+done
+printf '#!/bin/sh\nsleep 30\n' >"$T/slow"; chmod +x "$T/slow"
+start=$SECONDS; hookin SessionStart | FACTORY_SESSION_CMD=$T/slow "$fs" hook start; took=$((SECONDS - start))
+expect '[ "$took" -lt 10 ]' "a hanging dashboard held the hook for ${took}s"
+out=$(echo 'not json' | "$fs" hook start 2>&1); rc=$?
+expect '[ $rc = 0 ] && [ -z "$out" ]' "junk on stdin broke the hook"
+
+exit $bad

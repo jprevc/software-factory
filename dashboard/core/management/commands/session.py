@@ -127,7 +127,8 @@ class Command(BaseCommand):
                 raise CommandError(f"reconcile handoff {blocked[0]} first (session settle)")
             row = sessions.claim(session.session_id, session.repo, options["kind"], options["subject"], wayfinder=options["wayfinder"])
             if row is None:
-                raise CommandError("another holder has this work")
+                held = sessions.holder_of(session.repo, options["kind"], options["subject"])
+                raise CommandError(f"another holder has this work: {held}" if held else "another holder has this work")
             self.stdout.write(f"claimed {row.pk} until {row.expires_at.isoformat()}")
         elif action == "delegate":
             try:

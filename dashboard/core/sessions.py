@@ -104,6 +104,12 @@ def claim(holder: str, repo: str, kind: str, subject: str, *, wayfinder: bool = 
     return WorkClaim.objects.get(repo=repo, subject=key, holder=holder, status=WorkClaim.Status.ACTIVE) if renewed else None
 
 
+def holder_of(repo: str, kind: str, subject: str) -> str:
+    """Who holds the open claim on the subject, for a refusal to name: the holder's id and the claim's status, or "" when none."""
+    row = WorkClaim.objects.filter(repo=repo, subject=f"{kind}:{subject}", status__in=OPEN).first()
+    return f"{row.holder} ({row.status})" if row else ""
+
+
 def renew(claim_id: int, holder: str, *, seconds: int = CLAIM_SECONDS) -> bool:
     """Extends an active claim the holder still owns. A claim that already expired cannot be renewed: it must be reconciled."""
     now = timezone.now()

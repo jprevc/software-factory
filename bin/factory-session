@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""How an interactive Claude or Codex session reaches the dashboard's `session` command.
+
+  factory-session hook start|activity|end        a Claude hook: the hook's JSON is on stdin; never fails, prints nothing
+  factory-session register SESSION --provider codex --repo OWNER/NAME [--directory D --model M --reasoning R]
+  factory-session activity SESSION NOTE | claim SESSION KIND SUBJECT | release SESSION ID | end SESSION | ...
+                                                 the same actions for a Codex session, which has no hooks
+
+Every action after `register` is the `session` command's, with the session's credential added. `register` stores
+the credential in a mode-600 file under $FACTORY_SESSION_DIR (default ~/.local/state/factory-sessions), outside
+the repo, and prints nothing of it: no hook output, log or transcript ever holds it.
+
+Fail open: with FACTORY_SESSIONS=off, or when the dashboard can't be reached or answers badly, the hooks do
+nothing and `factory-session` exits 0. The one answer that stops a session is a refused `claim`: it exits 1 and
+says who holds the work. FACTORY_SESSION_CMD replaces the `session` command (tests stub it).
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TIMEOUT = 5
+THROTTLE = 60  # seconds between activity reports from the hook: each renews the claims, which last far longer
+TOKEN_LINE = re.compile(r"^FACTORY_SESSION_TOKEN=(\S+)\s*$", re.M)
+REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+
+
+def off() -> bool:
+    """Whether the integration is switched off."""
+    return os.environ.get("FACTORY_SESSIONS", "").lower() in {"off", "0", "false"}
+
+
+def state_dir() -> Path:
+    """The private directory holding each session's credential."""
+    base = os.environ.get("FACTORY_SESSION_DIR") or str(Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "factory-sessions")
+    path = Path(base)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.chmod(0o700)
+    return path
+
+
+def key(session: str) -> str:
+    """A file-safe name for a session id."""
+    return re.sub(r"[^\w.-]", "_", session)[:100]
+
+
+def command() -> list[str]:
+    """The `session` command's argv."""
+    if stub := os.environ.get("FACTORY_SESSION_CMD"):
+        return shlex.split(stub)
+    checkout = os.environ.get("FACTORY_CHECKOUT") or str(Path.home() / "Documents/git/software-factory")
+    return ["uv", "run", "--no-sync", "--project", f"{checkout}/dashboard", "python", f"{checkout}/dashboard/manage.py", "session"]
+
+
+def run(args: list[str], token: str = "") -> tuple[int, str, str] | None:
+    """Runs the `session` command; None when it can't be run or takes too long. The credential goes by environment, never argv."""
+    env = {k: v for k, v in os.environ.items() if k != "FACTORY_SESSION_TOKEN"}
+    if token:
+        env["FACTORY_SESSION_TOKEN"] = token
+    try:
+        r = subprocess.run([*command(), *args], capture_output=True, text=True, timeout=TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.returncode, r.stdout, r.stderr
+
+
+def scrub(text: str, token: str) -> str:
+    """Text with the credential and its line removed."""
+    text = TOKEN_LINE.sub("", text)
+    return text.replace(token, "<credential>") if token else text
+
+
+def read_token(session: str) -> str:
+    """The stored credential, or "" when this session never registered."""
+    try:
+        return (state_dir() / key(session)).read_text().strip()
+    except OSError:
+        return ""
+
+
+def store_token(session: str, token: str) -> None:
+    """Writes the credential where only this user can read it."""
+    path = state_dir() / key(session)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+
+
+def forget(session: str) -> None:
+    """Deletes what the session left in the state directory."""
+    for suffix in ("", ".last"):
+        (state_dir() / (key(session) + suffix)).unlink(missing_ok=True)
+
+
+def repo_of(directory: str) -> str:
+    """owner/name from the directory's origin remote, or ""."""
+    try:
+        url = subprocess.run(["git", "-C", directory, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=TIMEOUT).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = REMOTE.search(url)
+    return m.group(1) if m else ""
+
+
+def register(session: str, args: list[str]) -> tuple[int, str]:
+    """Registers and stores the credential. Returns (exit code, what to print): never the credential."""
+    got = run(["register", session, *args])
+    if got is None:
+        return 0, "factory sessions: dashboard not reachable; carrying on without registering"
+    code, out, err = got
+    m = TOKEN_LINE.search(out)
+    if code != 0 or not m:
+        why = scrub(err, "").strip().splitlines()
+        return 0, f"factory sessions: not registered ({why[-1][:200]})" if why else "factory sessions: not registered"
+    store_token(session, m.group(1))
+    return 0, f"registered {session}"
+
+
+def hook(event: str) -> None:
+    """A Claude hook. Reads its JSON, acts, prints nothing, always returns."""
+    try:
+        data = json.loads(sys.stdin.read() or "{}")
+        session = str(data.get("session_id") or "")
+        if off() or not session:
+            return
+        if event == "start":
+            directory = str(data.get("cwd") or os.getcwd())
+            repo = repo_of(directory)
+            if not repo:
+                return
+            args = ["--provider", "claude", "--repo", repo, "--directory", directory]
+            for flag, name in (("--model", "model"), ("--reasoning", "reasoning")):
+                value = data.get(name) or os.environ.get(f"FACTORY_{name.upper()}", "")
+                if isinstance(value, str) and value:
+                    args += [flag, value]
+            (state_dir() / (key(session) + ".last")).unlink(missing_ok=True)
+            register(session, args)
+            return
+        token = read_token(session)
+        if not token:
+            return
+        if event == "activity":
+            stamp = state_dir() / (key(session) + ".last")
+            if stamp.exists() and time.time() - stamp.stat().st_mtime < THROTTLE:
+                return
+            got = run(["activity", session, "working"], token)
+            if got is not None and got[0] == 0:
+                stamp.touch()
+        elif event == "end":
+            run(["end", session], token)
+            forget(session)
+    except Exception:  # noqa: BLE001 - a hook never blocks or breaks the session
+        return
+
+
+def main(argv: list[str]) -> int:
+    """Dispatches; see the module docstring."""
+    if len(argv) >= 2 and argv[0] == "hook" and argv[1] in {"start", "activity", "end"}:
+        hook(argv[1])
+        return 0
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if off():
+        return 0
+    action, session, rest = argv[0], argv[1], argv[2:]
+    if action == "register":
+        code, text = register(session, rest)
+        print(text)
+        return code
+    token = read_token(session)
+    if not token:
+        print("factory sessions: this session never registered; carrying on")
+        return 0
+    got = run([action, session, *rest], token)
+    if got is None:
+        print("factory sessions: dashboard not reachable; carrying on")
+        return 0
+    code, out, err = got
+    if code != 0 and action == "claim" and "CommandError" in err:  # the dashboard answered: refused, or a handoff to settle first
+        print(scrub(err, token).strip().splitlines()[-1], file=sys.stderr)
+        return 1
+    if code != 0:
+        print("factory sessions: " + (scrub(err, token).strip().splitlines() or ["failed"])[-1][:200] + "; carrying on")
+        return 0
+    if action == "end":
+        forget(session)
+    print(scrub(out, token).strip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
