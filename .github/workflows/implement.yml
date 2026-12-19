@@ -242,8 +242,9 @@ jobs:
               # The PR closes its issue on merge: the factory makes sure of the link instead of trusting the agent's body.
               pr=${result#FACTORY_RESULT: pr }
               echo "pr=$pr" >> "$GITHUB_OUTPUT"
-              if ! gh pr view "$pr" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' | grep -qx "$N"; then
-                body=$(gh pr view "$pr" --json body --jq .body)
+              # A PR that leaves the Owner a step says "Part of #N" and must not close the issue on merge.
+              body=$(gh pr view "$pr" --json body --jq .body)
+              if ! grep -qE "Part of #$N\b" <<<"$body" && ! gh pr view "$pr" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' | grep -qx "$N"; then
                 gh pr edit "$pr" --body "$(printf '%s\n\nCloses #%s\n' "$body" "$N")"
               fi ;;
             "FACTORY_RESULT: needs-info") add=needs-info ;;
