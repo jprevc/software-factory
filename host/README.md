@@ -152,3 +152,14 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 
 `scripts/check` runs `factory-publish selftest` against a local bare repo. The first live publication to a disposable repository is an Owner step.
 
+## factory-review: one independent advisory review (Stage 2)
+
+`host/factory-review` prepares and records the single review an implementation gets before the Owner sees its PR.
+
+- **Reviewer.** `choose_reviewer` takes every vendor that directly edited the artifact across all attempts (feedback alone is not authorship) and picks one outside them. Only when both wrote it may either review, and the record is marked shared. With no eligible reviewer the review waits. Supporting review always uses Automatic, so no Fixed preference is an input.
+- **Clean workspace.** `clean_workspace` fetches exactly the recorded revision into an empty directory: no untracked files, session state or other branches.
+- **Record.** `new_review` keeps the reviewer profile and the implementation effort for evaluation. A review that has not run is `absent`; a run with zero findings is `clean`. Each finding has a severity, rationale, disposition, response and correction.
+- **Handoff.** `finish` refuses until every finding has a disposition, every accepted correction is on the branch, and the full check passed on the final revision. There is no repeat pass and nothing merges: only the Owner merges.
+- **Owner view.** `render` shows authors, reviewer, counts, and per finding severity, rationale, response and correction, with rejections marked. Effort and tokens stay in the private record.
+
+`scripts/check` runs `factory-review selftest` (fixtures and a local repo, no network).
