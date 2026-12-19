@@ -140,3 +140,15 @@ Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table in
 - **Checkpoint.** `write_checkpoint` saves objectives, constraints, decisions, completed and remaining work, files, commits, checks and problems as numbered owner-only JSON, independent of vendor sessions. `retain_workspace` keeps the workspace until the retention date after a terminal state; `sweep` deletes only those.
 
 Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.
+
+## factory-review: one independent advisory review (Stage 2)
+
+`host/factory-review` prepares and records the single review an implementation gets before the Owner sees its PR.
+
+- **Reviewer.** `choose_reviewer` takes every vendor that directly edited the artifact across all attempts (feedback alone is not authorship) and picks one outside them. Only when both wrote it may either review, and the record is marked shared. With no eligible reviewer the review waits. Supporting review always uses Automatic, so no Fixed preference is an input.
+- **Clean workspace.** `clean_workspace` fetches exactly the recorded revision into an empty directory: no untracked files, session state or other branches.
+- **Record.** `new_review` keeps the reviewer profile and the implementation effort for evaluation. A review that has not run is `absent`; a run with zero findings is `clean`. Each finding has a severity, rationale, disposition, response and correction.
+- **Handoff.** `finish` refuses until every finding has a disposition, every accepted correction is on the branch, and the full check passed on the final revision. There is no repeat pass and nothing merges: only the Owner merges.
+- **Owner view.** `render` shows authors, reviewer, counts, and per finding severity, rationale, response and correction, with rejections marked. Effort and tokens stay in the private record.
+
+`scripts/check` runs `factory-review selftest` (fixtures and a local repo, no network).
