@@ -93,7 +93,7 @@ def accept_grant(request: Mapping[str, Any], grant: Mapping[str, Any], now: dt.d
     if not isinstance(token, str) or not token:
         raise Denied("the minter returned no token")
     repos = grant.get("repositories")
-    if repos is not None and sorted(r.get("full_name", "").lower() for r in repos) != [request["repository"].lower()]:
+    if not isinstance(repos, list) or sorted(str(r.get("full_name", "")).lower() for r in repos) != [request["repository"].lower()]:
         raise Denied("the token covers other repositories than requested")
     for name, level in (grant.get("permissions") or {}).items():
         if name == "metadata":
@@ -154,7 +154,8 @@ def publish(workdir: Path, remote: str, branch: str, default_branch: str, token:
     after it are new to GitHub, so only they must leave workflows alone. Without it, everything since the default branch.
     """
     base = since or f"origin/{default_branch}"
-    changed = git(workdir, "diff", "--name-only", f"{base}...HEAD").split()
+    # -z: git otherwise quotes unusual names ("\303\251.yml"), hiding the prefix. --no-renames: a move out of workflows lists both paths.
+    changed = [f for f in git(workdir, "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD").split("\0") if f]
     check_push(branch, default_branch, changed)
     git(workdir, "push", remote, f"HEAD:refs/heads/{branch}", env=auth_env(token))
     return git(workdir, "rev-parse", "HEAD").strip()
@@ -317,6 +318,7 @@ def selftest() -> int:
     check("a grant with workflows is rejected", denied(lambda: mint(req, lambda r: {**good, "permissions": {"workflows": "write"}}, now)))
     check("a grant that outlives the request is rejected", denied(lambda: mint(req, lambda r: {**good, "expires_at": "2026-01-01T14:00:00Z"}, now)))
     check("an expired grant is rejected", denied(lambda: mint(req, lambda r: {**good, "expires_at": "2026-01-01T11:00:00Z"}, now)))
+    check("a grant that names no repositories is rejected", denied(lambda: mint(req, lambda r: {k: v for k, v in good.items() if k != "repositories"}, now)))
     check("a grant with no token is rejected", denied(lambda: mint(req, lambda r: {**good, "token": ""}, now)))
 
     check("a plain agent branch passes", not denied(lambda: check_push("agent/295", "main", ["a.py"])))
@@ -389,6 +391,19 @@ def selftest() -> int:
         start = git(work, "rev-parse", "HEAD").strip()
         (work / "c.txt").write_text("3")
         git(work, "add", "."), git(work, "commit", "-qm", "more")
+        git(work, "checkout", "-q", "-b", "agent/8", "origin/main")
+        (work / ".github" / "workflows").mkdir(parents=True)
+        (work / ".github" / "workflows" / "\u00e9.yml").write_text("on: push")
+        git(work, "add", "."), git(work, "commit", "-qm", "wf non-ascii")
+        check("a workflow file with a non-ASCII name is refused", denied(lambda: publish(work, str(remote), "agent/8", "main")))
+        git(work, "checkout", "-q", "-b", "agent/9", "origin/main")
+        (work / ".github" / "workflows").mkdir(parents=True)
+        (work / ".github" / "workflows" / "z.yml").write_text("on: push")
+        git(work, "add", "."), git(work, "commit", "-qm", "wf base")
+        base9 = git(work, "rev-parse", "HEAD").strip()
+        git(work, "mv", ".github/workflows/z.yml", "z.yml"), git(work, "commit", "-qm", "move out")
+        check("moving a workflow file out is refused", denied(lambda: publish(work, str(remote), "agent/9", "main", since=base9)))
+        git(work, "checkout", "-q", "agent/7")
         check("continuing a branch, a workflow commit already on the remote doesn't block new commits",
               publish(work, str(remote), "agent/7", "main", since=start) == git(remote, "rev-parse", "agent/7").strip())
         (work / ".github" / "workflows" / "y.yml").write_text("on: push")
