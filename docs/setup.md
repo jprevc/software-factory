@@ -216,6 +216,10 @@ Run `manage.py inbox` (it refreshes Now → Needs you, then sends) from a one-mi
 
 Edit the file, then `systemctl --user restart factory-dashboard`. The desktop's `factory-sessions.service` reads its own `~/.config/factory-relay/host.env` for `FACTORY_SSH_HOST` and `FACTORY_CHECKOUT` (default `~/git/software-factory`); create it by hand there.
 
+### Interactive sessions register and claim work
+
+On the machine where the dashboard's checkout lives (`FACTORY_CHECKOUT`), the plugin's hooks run `bin/factory-session` at session start, on activity (at most once a minute; it renews the session's claims) and at session end. They register the provider, repo, directory and model, never transcript content, and keep the session's credential in a mode-600 file under `~/.local/state/factory-sessions` (`FACTORY_SESSION_DIR`), outside every repo. Codex has no hooks: the `factory-session` skill tells it to run the same `factory-session register|activity|end` commands. Before implementing an issue the skill runs `factory-session claim <id> implementation '#<n>'`; a refused claim exits 1 and names the holder, and the session stops. On a machine without the dashboard, or with `FACTORY_SESSIONS=off`, every hook does nothing, prints nothing and exits 0. `scripts/test-session-hooks` (part of `scripts/check`) covers this with a stubbed `session` command.
+
 ## Stage 4: sweeps
 
 The daily sweep runs from your fork's own Actions (`.github/workflows/sweep.yml`, every day at 03:00 UTC). It needs:

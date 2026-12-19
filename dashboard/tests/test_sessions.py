@@ -188,6 +188,6 @@ def test_cli_registers_claims_and_refuses_a_session_without_its_credential() -> 
     with pytest.raises(CommandError):
         run("claim", "s9", "implementation", "#6", token="wrong")
     other = run("register", "s10", "--provider", "claude", "--repo", "jprevc/app").split("=")[-1].strip()
-    with pytest.raises(CommandError, match="another holder"):
+    with pytest.raises(CommandError, match=r"another holder has this work: s9 \(active\)"):
         run("claim", "s10", "implementation", "#5", token=other)
     assert "0 claim" in run("expire")

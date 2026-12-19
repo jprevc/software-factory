@@ -88,6 +88,9 @@ JSON
 echo "== pr-closing-check: a PR body with Owner steps never closes its issue"
 scripts/pr-closing-check selftest
 
+echo "== factory-session: hooks and Codex commands against a stubbed session command"
+scripts/test-session-hooks
+
 echo "== factory-autodeploy: owner-merged check and sha pin, with stubbed GitHub and ntfy"
 scripts/test-autodeploy
 
