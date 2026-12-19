@@ -245,6 +245,18 @@ After a restart, rerun the same command. To prove it live, run once with `FACTOR
 
 Containers run as uid 10001 with every capability dropped, a read-only root, `no-new-privileges` and these bounds: `FACTORY_EXECUTE_CPUS`, `_MEMORY`, `_PIDS`, `_WALL` (2, 3g, 512, 3600 s). They run one at a time, so the account's 4G cap holds. The workspace is a bind mount, so its size is bounded by the disk, not by a tmpfs as in the trial.
 
+### Triage: `host/factory-execute triage REPO ISSUE`
+
+Runs `factory-triage-issue` on bosgame the way `run` runs implementation: the same minter, claim lease, pristine clone, `RealBox` and egress proxy, and no GitHub token in the container. Run it as `factory-exec`. Private state is `~/.local/state/factory-execute/<repo>/triage-<n>/`.
+
+1. Refuses a repo outside run-targets, an issue neither you nor the factory's app opened (its body would reach the agent), a claimed issue, and any issue with a hosted `triage (<n>)` or `implement (<n>)` job active.
+2. Writes `$FACTORY_TRIAGE` for the agent: `issue.md` (the issue and only your comments and the factory's; every other comment is one line with no text) and `history/` (your issues, and PRs by you or the factory's app). It is rebuilt on every attempt, so a rerun never carries anything over. The agent ends with `FACTORY_RESULT: ready|large|needs-info|grill|close` and writes `comment.md` (and `blocked-by`) next to them.
+3. Posts `comment.md` once, with a hidden marker, and sets the labels the hosted triage sets: claiming adds `agent-working` and clears the earlier verdict's labels; the end removes `agent-working` and `needs-triage` and adds `ready-for-agent` (`ready`), `ready-for-human` (`large`, `close`, or no result), `needs-info` or `needs-grilling` (`grill`, created if missing). A verdict with no comment counts as no result.
+4. With `ready` or `large` it pushes the red test on `agent/<n>` once (the agent's commits come out as a bundle, as in `run`) and links `blocked-by` issues, the open ones only, as GitHub's "blocked by" before the label. Other results publish nothing.
+5. `ready` in a repo listed in `~/.config/factory-relay/local-implement` (`FACTORY_EXECUTE_LOCAL_IMPLEMENT`, one `owner/name` per line) also adds `local-executor`, so the hosted router leaves the issue alone. You then run `factory-execute run`. Elsewhere the hosted router picks up `ready-for-agent`.
+
+Rerun the same command after a crash: it finds the posted comment, the pushed branch, the links and the labels and does nothing twice, without running the agent again. A finished triage does nothing on a rerun until you comment after its verdict: then it starts a fresh attempt, with its own comment. A reply to a `needs-info` or `grill` verdict also reaches the hosted router, since only `ready` in a local repo carries `local-executor`; run the command rather than wait for it.
+
 ### Owner prerequisites (#361)
 
 1. The Stage 1 trial printed `PILOT UNBLOCKED` on the current image. Rerun `host/factory-isolation-trial run` after pulling a change to `host/isolation/` or to the skills: the executor uses the last image the trial built.
