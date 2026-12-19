@@ -141,6 +141,10 @@ Rollback: `docker system prune -af` as `factory-exec`, `sudo nft delete table in
 
 Records and checkpoints are private state on the host and never go to a public tracker. `scripts/check` runs `factory-run selftest` (fixtures and a local bare repo, no network). The disposable-repository trial with a live minted token is an Owner step.
 
+## factory-recover
+
+`host/factory-recover` decides what an interrupted implementation does next, from what survived: it checks each recorded write against the remote (reuse what landed, redo what never left, escalate anything ambiguous), renews an expired token in a fresh attempt, switches provider only for Automatic work, and keeps one finite whole-task budget (agent attempts, switches, resets). Infrastructure faults pause the run without charging an attempt; an ambiguous write or a spent budget stops it for the Owner, with the reason in the record's `stop`. `host/factory-recover selftest` runs the fixtures against a local bare repo; `scripts/check` runs it.
+
 ## factory-review: one independent advisory review (Stage 2)
 
 `host/factory-review` prepares and records the single review an implementation gets before the Owner sees its PR.
