@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
-"""factory-execute: run one claimed implementation from claim to reviewed PR, in the rootless executor (Stage 2 pilot).
+"""factory-execute: run one Owner issue from claim to a reviewed PR in the rootless executor (Stage 2 pilot).
 
-Run as the `factory-exec` account. Everything outside the module (GitHub, docker, the minter, the clock) is injected,
-so `selftest` covers every step with stubs and no network. The guards are the sibling modules': factory-run (token,
-push, record, checkpoints), factory-recover (reconcile a push after a restart) and factory-review (reviewer, clean
-workspace, record).
+Run as the `factory-exec` account. No container ever holds a GitHub token. The agent commits, then writes its PR
+text or its issue comment to files (factory-implement's "Local executor" mode). This command does every GitHub write
+itself, with a token from the minter: it pushes `agent/<n>` once, opens the PR once, posts the comment and moves the
+labels, as the hosted workflow does. Before it pushes, it runs the repo's full check in a fresh container with no
+network. It never runs repo code or the agent's git on the host: the agent's commits come out as a git bundle.
 
-  factory-execute run REPO ISSUE   claim, implement, publish, open the PR once, review it with Codex
+Everything outside the module (GitHub, docker, the minter, the clock) is a port, so `selftest` covers every step with
+stubs, a local bare repo as the remote, and no docker or network.
+
+  factory-execute run REPO ISSUE   claim, implement, check, publish, open the PR once, review it with Codex
+  factory-execute codex-login      log Codex in once for the reviewer, from a container behind the egress proxy
   factory-execute selftest         fixture checks; scripts/check runs this
 
 Config, from the environment:
-  FACTORY_EXECUTE_STATE  private state directory (default ~/.local/state/factory-execute)
-  FACTORY_EXECUTE_MINTER the command that reads a token request on stdin and prints the grant JSON (holds the app key)
-  FACTORY_RUN_TARGETS    the repos a run may target (factory-run's)
+  FACTORY_EXECUTE_STATE         private state directory (default ~/.local/state/factory-execute)
+  FACTORY_EXECUTE_MINTER        reads a token request on stdin, prints the grant (default host/factory-mint)
+  FACTORY_EXECUTE_CHECKS        each target's full check command, JSON {"owner/name": "command"}
+                                (default ~/.config/factory-relay/checks.json)
+  FACTORY_EXECUTE_CLAUDE_TOKEN  file holding a `claude setup-token` token, mode 600 (default ~/.config/factory-relay/claude-token)
+  FACTORY_EXECUTE_CODEX_HOME    the reviewer's Codex login (default ~/.codex)
+  FACTORY_EXECUTE_CPUS, _MEMORY, _PIDS, _WALL   bounds per container (2, 3g, 512, 3600 s): one at a time fits the account's cap
+  FACTORY_RUN_TARGETS           the repos a run may target (factory-run's)
 """
 import contextlib
 import datetime as dt
@@ -20,13 +30,14 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 HERE = Path(__file__).resolve().parent
 
@@ -42,26 +53,62 @@ def _load(name: str) -> Any:
 run: Any = _load("factory_run")
 recover: Any = _load("factory_recover")
 review: Any = _load("factory_review")
+trial: Any = _load("factory_isolation_trial")
 
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 CLAIM_LABEL = "agent-working"
 IMPLEMENTER, REVIEWER = "claude", "codex"
 STOP = "Owner action required: review this PR interactively (the unattended review could not run); record those Owner minutes privately."
+RENDER = HERE.parent / ".github/actions/issue-context/render"
+RESULT_RE = re.compile(r"FACTORY_RESULT: (pr|needs-info|stuck)\b")
+CLOSING_RE = r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #{n}\b"
+# What the hosted run's labels step adds for each result; agent-working and ready-for-agent always come off.
+RESULT_LABEL = {"pr": None, "needs-info": "needs-info", "stuck": "ready-for-human", "none": "ready-for-human"}
+TOKEN_FIELDS = {"input_tokens": "input", "output_tokens": "output", "cache_read_input_tokens": "cache_read",
+                "cache_creation_input_tokens": "cache_write"}
+CHECK_FAILED = ("The factory ran this repo's full check on the agent's last commit, in a fresh container with no network, "
+                "and it failed. The branch is pushed for you to look at; the output stays in the executor's private record.")
+NO_RESULT = "The local factory run ended without a result. Its record stays private on the executor host."
+REVIEW_PROMPT = ("You are reviewing a pull request. The checkout is its head commit; origin/{default} is its base. "
+                 "Run `git diff origin/{default}...HEAD` and review only that change: correctness bugs, security holes, "
+                 "missing tests for changed behaviour. Don't modify anything. Reply with the JSON the schema asks for; "
+                 "an empty findings list means the change is clean.")
 
 
 class Stop(Exception):
     """The run ends here, with a reason for the Owner; nothing further is attempted."""
 
 
+class Box(Protocol):
+    """The containers. The real one is `RealBox`; the selftest's acts on the same directories without docker."""
+    def prepare(self, repo_dir: Path) -> str:
+        """The image tag for this repo, with the egress proxy running."""
+
+    def own(self, path: Path, agent: bool) -> None:
+        """Hands a directory to the container's agent uid, or back to the account."""
+
+    def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str]) -> str:
+        """Runs the implementing CLI in ws with ctx as $FACTORY_IMPLEMENT; returns its output."""
+
+    def export(self, image: str, ws: Path, out: Path) -> None:
+        """Writes out/agent.bundle from the workspace's HEAD, inside a container."""
+
+    def check(self, image: str, work: Path, command: str) -> tuple[bool, str]:
+        """Runs the full check with no network: (passed, the output's tail)."""
+
+    def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
+        """Runs Codex read-only on work; returns its last message."""
+
+
 class Ports:
     """Everything the executor touches outside itself. The real ones are `real_ports`; fixtures pass stubs."""
-    gh: Callable[..., str]                                  # gh CLI: args -> stdout
-    claim: Callable[[str, int], bool]                       # take the one-writer lease; False if held
+    gh: Callable[..., str]                              # (token, *args) -> stdout; the token goes in GH_TOKEN
+    clone: Callable[[str, str, Path], None]             # (repo, token, dest)
+    claim: Callable[[str, int], bool]                   # take the one-writer lease; False if held
     release: Callable[[str, int], None]
-    container: Callable[[str, Mapping[str, str], Path, str], dict[str, Any]]  # (provider, env, workspace, prompt) -> result
     minter: Callable[[Mapping[str, Any]], Mapping[str, Any]]
-    checkout: Callable[[str, int, Path], Path]             # the repo on agent/<n>, from the default branch
-    check: Callable[[Path], tuple[bool, str]]               # the repo's full check
+    claude_token: Callable[[], str]
+    box: Box
     now: Callable[[], dt.datetime]
 
 
@@ -81,9 +128,50 @@ def hosted_implement_active(gh: Callable[..., str], repo: str, issue: int) -> bo
 
 
 def find_pr(gh: Callable[..., str], repo: str, branch: str) -> str | None:
-    """The URL of the open PR for `branch`, or None."""
+    """The URL of the PR for `branch`, open or not, or None."""
     out = json.loads(gh("pr", "list", "-R", repo, "--head", branch, "--state", "all", "--json", "url"))
     return str(out[0]["url"]) if out else None
+
+
+def parse_output(out: str) -> tuple[str, dict[str, int]]:
+    """The result (pr, needs-info, stuck or none) and the token counts from the CLI's stream-json output."""
+    found = RESULT_RE.findall(out)
+    tokens: dict[str, int] = {}
+    for line in out.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result" and isinstance(ev.get("usage"), dict):
+            tokens = {k: int(v) for src, k in TOKEN_FIELDS.items()
+                      if isinstance(v := ev["usage"].get(src), int) and not isinstance(v, bool) and v >= 0}
+    return (found[-1] if found else "none"), tokens
+
+
+def pr_body(body: str, issue: int) -> str:
+    """The agent's body, with `Closes #n` added unless it already closes the issue or says `Part of #n` (an Owner step left)."""
+    if re.search(rf"\bPart of #{issue}\b", body) or re.search(CLOSING_RE.format(n=issue), body):
+        return body
+    return f"{body.rstrip()}\n\nCloses #{issue}\n"
+
+
+def parse_findings(text: str) -> list[dict[str, str]]:
+    """The reviewer's findings, each with the location folded into the rationale. Raises ValueError on anything else."""
+    data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    out = []
+    for f in data["findings"]:
+        where = str(f.get("location") or "").strip()
+        out.append({"severity": f["severity"], "rationale": f"{where}: {f['rationale']}" if where else f["rationale"]})
+    return out
+
+
+def render_review(rv: Mapping[str, Any]) -> str:
+    """The review as a PR comment."""
+    if not rv["findings"]:
+        return "**Independent review (Codex):** no findings."
+    lines = [f"**Independent review (Codex):** {len(rv['findings'])} finding(s).", ""]
+    lines += [f"- **{f['severity']}**: {f['rationale']}" for f in rv["findings"]]
+    return "\n".join(lines)
 
 
 def state_path(state: Path, repo: str, issue: int) -> Path:
@@ -97,9 +185,9 @@ def load_or_new(sdir: Path, execution: str, now: dt.datetime) -> dict[str, Any]:
     if p.exists():
         return json.loads(p.read_text())
     rec = run.new_record(execution, {"provider": IMPLEMENTER, "model": "claude"}, {"provider": IMPLEMENTER, "model": "claude"},
-                         ["factory-implement"], ["claude", "git", "gh"], "default", now)
+                         ["factory-implement"], ["claude", "git"], "default", now)
     rec["budget"] = recover.new_budget()
-    rec["effects"], rec["authors"], rec["stop"] = [], [], None
+    rec["effects"], rec["authors"], rec["stop"], rec["result"], rec["problems"] = [], [], None, None, []
     return rec
 
 
@@ -115,110 +203,375 @@ def checkpoint(sdir: Path, now: dt.datetime, **fields: Any) -> None:
     run.write_checkpoint(sdir, base, now)
 
 
-def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str]) -> str:
+def private_text(path: Path, text: str) -> None:
+    """Writes a private log file, owner-only."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def fresh_dir(path: Path, box: Box, mode: int = 0o700) -> Path:
+    """An empty directory at path. A leftover the agent owned is handed back first, so it can be removed."""
+    if path.exists():
+        box.own(path, agent=False)
+        shutil.rmtree(path)
+    path.mkdir(parents=True, mode=mode)
+    path.chmod(mode)
+    return path
+
+
+def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str], checks: Mapping[str, str]) -> str:
     """Runs one claimed implementation. Returns a one-line outcome; raises Stop for the Owner-action endings."""
     branch = f"agent/{issue}"
     execution = f"{repo.split('/')[1]}-{issue}"
     run.token_request(repo, execution, "implementation", targets, ports.now())  # refuses a non-target before the claim
+    command = checks.get(repo.lower())
+    if not command:
+        raise Stop(f"refused: no full check command for {repo} in the checks file")
+    held: dict[str, Any] = {}
 
-    def mint_token() -> str:
-        # A fresh request per mint: a GitHub App token always lives an hour from when it is minted, so a request
-        # made earlier in the run would be outlived by it, and accept_grant would refuse the token.
-        return run.mint(run.token_request(repo, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL),
-                        ports.minter, ports.now())
+    def token() -> str:
+        # A GitHub App token lives an hour from its minting: mint again once this one is 45 minutes old.
+        if "at" not in held or ports.now() - held["at"] > dt.timedelta(minutes=45):
+            req = run.token_request(repo, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+            held["token"], held["at"] = run.mint(req, ports.minter, ports.now()), ports.now()
+        return str(held["token"])
+
+    def gh(*a: str) -> str:
+        return ports.gh(token(), *a)
+
+    def labels(remove: tuple[str, ...], add: str | None) -> None:
+        args = [x for r in remove for x in ("--remove-label", r)] + (["--add-label", add] if add else [])
+        try:
+            gh("issue", "edit", str(issue), "-R", repo, *args)
+        except subprocess.CalledProcessError as e:  # a repo without the label: the run goes on, the record says so
+            rec["problems"].append(f"labels: {str(e.stderr or '')[:120]}")
+
+    def comment_once(number: int, kind: str, body: str) -> None:
+        marker = f"<!-- factory-execute {execution} {kind} -->"
+        seen = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[].body")
+        if marker not in seen:
+            gh("issue" if kind != "review" else "pr", "comment", str(number), "-R", repo, "--body", f"{body}\n\n{marker}")
 
     # 1. One writer: never while the hosted run is active, then the local claim.
-    if hosted_implement_active(ports.gh, repo, issue):
+    if hosted_implement_active(gh, repo, issue):
         raise Stop(f"refused: a hosted implement run for #{issue} is in progress")
     if not ports.claim(repo, issue):
         raise Stop(f"refused: #{issue} is already claimed")
     sdir = state_path(state, repo, issue)
     sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
     rec = load_or_new(sdir, execution, ports.now())
+    box = ports.box
     try:
-        work = ports.checkout(repo, issue, sdir / "workspace")
-        default = run.git(work, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
-        # 2-3. The container and the implementing CLI. The token is minted here, outside it.
-        if not any(e["id"] == "implementation" and e["state"] == "confirmed" for e in rec["effects"]) and not rec["effects"]:
-            token = mint_token()
-            t0 = ports.now()
-            res = ports.container(IMPLEMENTER, {"GH_TOKEN": token, "FACTORY_ISSUE": str(issue)}, work, f"/factory-implement {issue}")
-            run.add_attempt(rec, t0, ports.now(), res.get("outcome", "failed"), res.get("tokens", {}), res.get("quota"))
-            recover.record_author(rec, IMPLEMENTER, True)
-            checkpoint(sdir, ports.now(), objectives=[f"implement #{issue}"], completed=["implementation attempt"], commits=[run.git(work, "rev-parse", "HEAD").strip()])
+        # 2. A host-owned clone the agent never touches: the agent's commits come into it as a bundle.
+        repo_dir = sdir / "repo"
+        if not repo_dir.exists():
+            ports.clone(repo, token(), repo_dir)
+            remote_has = run.git(repo_dir, "branch", "-r", "--list", f"origin/{branch}").strip()
+            run.git(repo_dir, "switch", "-q", *([branch] if remote_has else ["-c", branch]))
+        default = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
+        image = box.prepare(repo_dir)
+        if rec["result"] is None:
+            labels((), CLAIM_LABEL)
+            rec["result"] = implement(repo, issue, ports, sdir, repo_dir, default, image, gh, rec)
             save(sdir, rec)
-            if res.get("outcome") != "pr-opened":
-                run.add_validation(rec, "implementation", False, str(res.get("outcome")))
-                run.finish(rec, "stuck" if res.get("outcome") == "stuck" else "needs-info", ports.now())
-                return f"implementation ended {res.get('outcome')}"
+        result = rec["result"]
+        kind = result["kind"]
+        ahead = int(run.git(repo_dir, "rev-list", "--count", f"origin/{default}..HEAD").strip())
+        # 3. The executor's own full check, on the agent's last commit, before anything is published.
+        if kind == "pr" and not ahead:
+            kind, result["comment"] = "stuck", "The agent reported a PR but made no commit."
+        if kind == "pr" and not any(v["check"] == "full-check" for v in rec["validation"]):
+            work = fresh_dir(sdir / "check", box)
+            run.git(work, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+            box.own(work, agent=True)
+            passed, tail = box.check(image, work, command)
+            private_text(sdir / "check.log", tail)
+            run.add_validation(rec, "full-check", passed, command)
+            save(sdir, rec)
+        if kind == "pr" and not next(v["passed"] for v in rec["validation"] if v["check"] == "full-check"):
+            kind, result["comment"] = "stuck", CHECK_FAILED
+        result["kind"] = kind
+        save(sdir, rec)
         # 4. Publish exactly once: the intent is written first, and a restart checks the remote before it pushes.
-        sha = run.git(work, "rev-parse", "HEAD").strip()
-        if not any(e["id"] == "push" for e in rec["effects"]):
-            recover.add_effect(rec, "push", "push", f"{branch}@{sha}")
+        if kind in ("pr", "stuck") and ahead:
+            try:
+                run.check_push(branch, default, run.git(repo_dir, "diff", "--name-only", f"origin/{default}...HEAD").split())
+            except run.Denied as e:
+                kind, result["kind"], ahead = "stuck", "stuck", 0
+                result["comment"] = f"The factory did not publish this branch: {e}. The commits stay in the executor's private workspace."
+                save(sdir, rec)
+        if kind in ("pr", "stuck") and ahead:
+            push(repo_dir, branch, default, rec, sdir, token)
+        pr = None
+        if kind == "pr":
+            pr = find_pr(gh, repo, branch)
+            if not pr:
+                if not any(e["id"] == "pr" for e in rec["effects"]):
+                    recover.add_effect(rec, "pr", "pr", branch)
+                    save(sdir, rec)
+                pr = gh("pr", "create", "-R", repo, "--head", branch, "--base", default, "--title", result["title"],
+                        "--body", pr_body(result["body"], issue)).strip()
+            for effect in rec["effects"]:
+                if effect["id"] == "pr":
+                    effect["state"] = "confirmed"
             save(sdir, rec)
-        remote = os.environ.get("FACTORY_EXECUTE_REMOTE") or f"https://github.com/{repo}.git"
-        plan = recover.reconcile(rec, lambda e: recover.observe_push(work, remote, branch, sha) if e["id"] == "push" else "present")
-        if plan["ambiguous"]:
-            d = recover.decide(rec, "automatic", IMPLEMENTER, {IMPLEMENTER: {"eligible": True, "capacity": True}}, None, plan)
-            save(sdir, rec)
-            raise Stop(recover.describe(rec) if d["action"] == "owner" else d["reason"])
-        if "push" in plan["redo"]:
-            run.publish(work, remote, branch, default, mint_token())
-        recover.confirm_effect(rec, "push")
+        # 5. The issue hears what happened, once, and the labels move as the hosted run moves them.
+        text = result.get("comment") or ("" if kind == "pr" else NO_RESULT)
+        comment_once(issue, kind, f"{pr}\n\n{text}".strip() if pr else text)
+        labels((CLAIM_LABEL, "ready-for-agent"), RESULT_LABEL[kind])
+        run.finish(rec, {"pr": "pr-opened", "needs-info": "needs-info"}.get(kind, "stuck"), ports.now())
         save(sdir, rec)
-        # Open the PR once: look first, create only when none exists.
-        pr = find_pr(ports.gh, repo, branch)
         if not pr:
-            if not any(e["id"] == "pr" for e in rec["effects"]):
-                recover.add_effect(rec, "pr", "pr", branch)
-            pr = ports.gh("pr", "create", "-R", repo, "--head", branch, "--base", default, "--fill", "--body", f"Closes #{issue}").strip()
-        for e in rec["effects"]:
-            if e["id"] == "pr":
-                e["state"] = "confirmed"
-        run.finish(rec, "pr-opened", ports.now())
-        save(sdir, rec)
-        # 5. Independent review by the other vendor, in a clean workspace.
-        revision = run.git(work, "rev-parse", "HEAD").strip()
-        choice = review.choose_reviewer([{"vendor": a, "edited": True} for a in rec["authors"]], [REVIEWER])
-        rv = review.new_review(revision, {"provider": REVIEWER, "model": "codex", "reasoning": "default"}, choice, {"effort": rec["effort"]}) if not choice["waiting"] else None
-        if rv is None:
-            rv = {"status": "absent"}
-            run.write_private(sdir / "review.json", rv)
-            raise Stop(STOP)
-        done = sdir / "review.json"
-        if done.exists() and json.loads(done.read_text()).get("status") in ("clean", "findings"):
-            return f"pr {pr}; review already recorded"
-        shutil.rmtree(sdir / "review-workspace", ignore_errors=True)
-        clean = review.clean_workspace(str(work), revision, sdir / "review-workspace")
-        try:
-            res = ports.container(REVIEWER, {"FACTORY_PR": pr}, clean, "review the diff against the default branch; reply with JSON findings")
-            review.record_result(rv, res.get("findings", []), ports.now())
-        except Exception:
-            rv["status"] = "absent"
-            run.write_private(sdir / "review.json", rv)
-            raise Stop(STOP) from None
-        run.write_private(sdir / "review.json", rv)
-        run.add_validation(rec, "review", True, rv["status"])
-        save(sdir, rec)
-        return f"pr {pr}; review {rv['status']}; handed to hosted stewardship"
+            return f"implementation ended {kind}"
+        # 6. Independent review by the other vendor, in a clean workspace of the pushed commit.
+        return reviewed(repo, pr, default, ports, sdir, repo_dir, image, rec, gh, comment_once)
     finally:
         ports.release(repo, issue)
 
 
+def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, default: str, image: str,
+              gh: Callable[..., str], rec: dict[str, Any]) -> dict[str, str]:
+    """One implementation attempt in a container that holds no GitHub token. Returns what the agent left behind."""
+    box = ports.box
+    owner = repo.split("/")[0]
+    ctx = fresh_dir(sdir / "context", box)
+    (ctx / "pr").mkdir()
+    raw = gh("issue", "view", str(issue), "-R", repo, "--json", "title,body,author,createdAt,labels,comments")
+    md = subprocess.run([str(RENDER), str(issue), owner], input=raw, capture_output=True, text=True, check=True).stdout
+    (ctx / "issue.md").write_text(md)
+    ws = fresh_dir(sdir / "workspace", box)
+    run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+    run.git(ws, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
+    run.git(ws, "remote", "set-head", "origin", default)
+    bot = f"{owner}-factory[bot]"
+    env = {"FACTORY_IMPLEMENT": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(),
+           "GIT_AUTHOR_NAME": bot, "GIT_COMMITTER_NAME": bot,
+           "GIT_AUTHOR_EMAIL": f"{bot}@users.noreply.github.com", "GIT_COMMITTER_EMAIL": f"{bot}@users.noreply.github.com"}
+    box.own(ws, agent=True)
+    box.own(ctx, agent=True)
+    t0 = ports.now()
+    try:
+        out = box.implement(image, ws, ctx, f"/software-factory:factory-implement {issue}", env)
+        infra = False
+    except subprocess.TimeoutExpired:
+        out, infra = "", True
+    kind, tokens = parse_output(out)
+    private_text(sdir / "implement.log", "\n".join(out.splitlines()[-200:]))
+    exp = fresh_dir(sdir / "export", box, mode=0o777)
+    box.export(image, ws, exp)
+    box.own(ws, agent=False)
+    box.own(ctx, agent=False)
+    bundle = exp / "agent.bundle"
+    if bundle.exists():
+        run.git(repo_dir, "fetch", "-q", "--no-tags", str(bundle), "HEAD")
+        run.git(repo_dir, "reset", "-q", "--hard", "FETCH_HEAD")
+    run.add_attempt(rec, t0, ports.now(), kind, tokens, None, infra_fault=infra)
+    recover.record_author(rec, IMPLEMENTER, True)
+
+    def read(p: Path) -> str:
+        return p.read_text(errors="replace").strip() if p.is_file() else ""
+    result = {"kind": kind, "title": read(ctx / "pr" / "title.txt"), "body": read(ctx / "pr" / "body.md"),
+              "comment": read(ctx / "comment.md")}
+    if kind == "pr" and not (result["title"] and result["body"]):
+        result["kind"], result["comment"] = "stuck", "The agent reported a PR but left no PR title or body."
+    checkpoint(sdir, ports.now(), objectives=[f"implement #{issue}"], completed=["implementation attempt"],
+               commits=[run.git(repo_dir, "rev-parse", "HEAD").strip()])
+    return result
+
+
+def push(repo_dir: Path, branch: str, default: str, rec: dict[str, Any], sdir: Path, token: Callable[[], str]) -> None:
+    """Pushes agent/<n> once: a restart asks the remote first, reuses a push that landed and stops on anything unclear."""
+    sha = run.git(repo_dir, "rev-parse", "HEAD").strip()
+    if not any(e["id"] == "push" for e in rec["effects"]):
+        recover.add_effect(rec, "push", "push", f"{branch}@{sha}")
+        save(sdir, rec)
+    remote = os.environ.get("FACTORY_EXECUTE_REMOTE") or str(run.git(repo_dir, "remote", "get-url", "origin").strip())
+    plan = recover.reconcile(rec, lambda e: recover.observe_push(repo_dir, remote, branch, sha, env=run.auth_env(token()))
+                             if e["id"] == "push" else "present")
+    plan["ambiguous"] = [e for e in plan["ambiguous"] if e == "push"]
+    if plan["ambiguous"]:
+        d = recover.decide(rec, "automatic", IMPLEMENTER, {IMPLEMENTER: {"eligible": True, "capacity": True}}, None, plan)
+        save(sdir, rec)
+        raise Stop(recover.describe(rec) if d["action"] == "owner" else d["reason"])
+    if "push" in plan["redo"]:
+        run.publish(repo_dir, remote, branch, default, token())
+    recover.confirm_effect(rec, "push")
+    save(sdir, rec)
+
+
+def reviewed(repo: str, pr: str, default: str, ports: Ports, sdir: Path, repo_dir: Path, image: str,
+             rec: dict[str, Any], gh: Callable[..., str], comment_once: Callable[[int, str, str], None]) -> str:
+    """Codex reviews the pushed commit, read-only, and the findings go on the PR."""
+    box = ports.box
+    done = sdir / "review.json"
+    if done.exists() and json.loads(done.read_text()).get("status") in ("clean", "findings"):
+        return f"pr {pr}; review already recorded"
+    revision = run.git(repo_dir, "rev-parse", "HEAD").strip()
+    choice = review.choose_reviewer([{"vendor": a, "edited": True} for a in rec["authors"]], [REVIEWER])
+    if choice["waiting"]:
+        run.write_private(done, {"status": "absent"})
+        raise Stop(STOP)
+    rv = review.new_review(revision, {"provider": REVIEWER, "model": "codex", "reasoning": "default"}, choice, {"effort": rec["effort"]})
+    work = sdir / "review-workspace"
+    if work.exists():
+        box.own(work, agent=False)
+        shutil.rmtree(work)
+    review.clean_workspace(str(repo_dir), revision, work)
+    review.git(work, "fetch", "-q", "--no-tags", str(repo_dir), f"refs/remotes/origin/{default}:refs/remotes/origin/{default}")
+    out = fresh_dir(sdir / "review-out", box, mode=0o777)
+    box.own(work, agent=True)
+    try:
+        findings = parse_findings(box.review(image, work, out, REVIEW_PROMPT.format(default=default)))
+        review.record_result(rv, findings, ports.now())
+    except Exception:
+        run.write_private(done, {**rv, "status": "absent"})
+        raise Stop(STOP) from None
+    run.write_private(done, rv)
+    comment_once(int(pr.rstrip("/").rsplit("/", 1)[1]), "review", render_review(rv))
+    run.add_validation(rec, "review", True, rv["status"])
+    save(sdir, rec)
+    return f"pr {pr}; review {rv['status']}; handed to hosted stewardship"
+
+
 # ---- the real ports ----
 
-def real_ports() -> Ports:  # pragma: no cover - the live pilot is an Owner step
-    """The live ports: gh, git, docker and the minter command."""
+NET, EGRESS, PROXY = "factory-exec-agents", "factory-exec-egress", "factory-exec-proxy"
+PROXY_ENV = {k: f"http://{PROXY}:{trial.PROXY_PORT}" for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")}
+PLUGINS = ["--plugin-dir", "/opt/factory/plugins/software-factory", "--plugin-dir", "/opt/factory/plugins/mattpocock-skills"]
+TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch"
+# The hosted run's settings. No background tasks: a headless session that ends its turn with a subagent or shell still
+# running loses that work and prints no FACTORY_RESULT (pursegraph #264).
+SETTINGS = {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False,
+            "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
+            "permissions": {"deny": ["AskUserQuestion", "Bash(env)", "Bash(printenv:*)", "Bash(git push:*)", "Bash(gh:*)"]}}
+
+
+def limits() -> dict[str, str]:
+    """Bounds per container, from the environment."""
+    return {"cpus": trial.env("FACTORY_EXECUTE_CPUS", "2"), "memory": trial.env("FACTORY_EXECUTE_MEMORY", "3g"),
+            "pids": trial.env("FACTORY_EXECUTE_PIDS", "512"), "wall": trial.env("FACTORY_EXECUTE_WALL", "3600")}
+
+
+def box_args(b: Mapping[str, str], name: str) -> list[str]:
+    """The trial's hardening, with the workspace a bind mount instead of a tmpfs and a scratch home for the CLIs."""
+    return ["--rm", "--name", name, f"--cpus={b['cpus']}", f"--memory={b['memory']}", f"--memory-swap={b['memory']}",
+            f"--pids-limit={b['pids']}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+            "--user", "10001:10001", "--tmpfs", "/tmp:size=512m", "--tmpfs", "/home/agent:size=512m,uid=10001,gid=10001"]
+
+
+class RealBox(Box):  # pragma: no cover - the live pilot is an Owner step
+    """Rootless docker, as the factory-exec account."""
+    def __init__(self, execution: str) -> None:
+        """Bounds from the environment; containers are named after the execution."""
+        self.b = limits()
+        self.execution = execution
+        self.n = 0
+
+    def docker(self, *args: str, timeout: int = 120, env: Mapping[str, str] | None = None) -> "subprocess.CompletedProcess[str]":
+        """Runs the docker CLI."""
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, env={**os.environ, **(env or {})})
+
+    def name(self, role: str) -> str:
+        """A container name unique within this run."""
+        self.n += 1
+        return f"factory-exec-{self.execution}-{role}-{self.n}"
+
+    def bounded(self, role: str, net: str, args: list[str], env: Mapping[str, str] | None = None) -> "subprocess.CompletedProcess[str]":
+        """A hardened container; on the wall clock it is killed and TimeoutExpired is raised."""
+        name = self.name(role)
+        names = [a for k in (env or {}) for a in ("-e", k)]  # values from the environment, never in argv
+        try:
+            return self.docker("run", *box_args(self.b, name), f"--network={net}", *names, *args,
+                               timeout=int(self.b["wall"]), env=env)
+        except subprocess.TimeoutExpired:
+            self.docker("rm", "-f", name)
+            raise
+
+    def prepare(self, repo_dir: Path) -> str:
+        """The common image, and the proxy started if it is not running."""
+        if self.docker("image", "inspect", trial.IMAGE).returncode:
+            raise Stop(f"no {trial.IMAGE} image: run host/factory-isolation-trial run first")
+        running = self.docker("inspect", "-f", "{{.State.Running}}", PROXY).stdout.strip() == "true"
+        if not running:
+            self.docker("rm", "-f", PROXY)
+            for net in (NET, EGRESS):
+                self.docker("network", "rm", net)
+            trial.start_proxy(self.docker, trial.bounds(), NET, EGRESS, PROXY)
+        return str(trial.IMAGE)
+
+    def own(self, path: Path, agent: bool) -> None:
+        """chown -R in a root container that may only chown, with no network."""
+        ids = "10001:10001" if agent else "0:0"
+        cp = self.docker("run", "--rm", "--user", "0", "--network=none", "--cap-drop=ALL", "--cap-add=CHOWN",
+                         "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges",
+                         "-v", f"{path}:/w", trial.IMAGE, "chown", "-R", "-h", ids, "/w", timeout=600)
+        if cp.returncode:
+            raise Stop(f"could not hand {path.name} {'to the agent' if agent else 'back'}: {cp.stderr.strip()[:200]}")
+
+    def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str]) -> str:
+        """Claude with both plugins, the hosted settings and only the Claude login."""
+        cp = self.bounded("implement", NET, ["-v", f"{ws}:/workspace", "-v", f"{ctx}:/factory", "-w", "/workspace", image,
+                          "claude", "-p", prompt, *PLUGINS, "--settings", json.dumps(SETTINGS), "--allowedTools", TOOLS,
+                          "--output-format", "stream-json", "--verbose"],
+                          env={**env, **PROXY_ENV, "FACTORY_ISSUE": prompt.rsplit(" ", 1)[1]})
+        return cp.stdout
+
+    def export(self, image: str, ws: Path, out: Path) -> None:
+        """git bundle in a container with no network and the workspace read-only."""
+        self.bounded("export", "none", ["-v", f"{ws}:/workspace:ro", "-v", f"{out}:/out", image, "git",
+                     "-c", "safe.directory=*", "-C", "/workspace", "bundle", "create", "-q", "/out/agent.bundle", "HEAD"])
+
+    def check(self, image: str, work: Path, command: str) -> tuple[bool, str]:
+        """The command with sh -c, no network, bounded by the wall clock."""
+        try:
+            cp = self.bounded("check", "none", ["-v", f"{work}:/workspace", "-w", "/workspace", image, "sh", "-c", command])
+        except subprocess.TimeoutExpired:
+            return False, "the check ran past the wall clock"
+        return cp.returncode == 0, (cp.stdout + cp.stderr)[-4000:]
+
+    def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
+        """codex exec read-only, with the login mounted and the answer held to the schema."""
+        home = codex_home()
+        self.own(home, agent=True)
+        cp = self.bounded("review", NET, ["-v", f"{work}:/workspace:ro",
+                          "-v", f"{home}:/home/agent/.codex", "-v", f"{out}:/out", "-w", "/workspace", image,
+                          "codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
+                          "--output-schema", "/opt/factory/config/review-schema.json", "-o", "/out/review.txt", prompt],
+                          env=PROXY_ENV)
+        if cp.returncode:
+            raise RuntimeError(f"codex exec failed: {cp.stderr.strip()[-300:]}")
+        return (out / "review.txt").read_text()
+
+
+def codex_home() -> Path:
+    """The reviewer's Codex login directory."""
+    return Path(os.environ.get("FACTORY_EXECUTE_CODEX_HOME", str(Path.home() / ".codex")))
+
+
+def config_file(var: str, name: str) -> Path:
+    """A config file under ~/.config/factory-relay, overridden by var."""
+    return Path(os.environ.get(var, str(Path.home() / ".config/factory-relay" / name)))
+
+
+def real_ports(execution: str) -> Ports:  # pragma: no cover - the live pilot is an Owner step
+    """The live ports: gh, git, rootless docker and the minter command."""
     p = Ports()
     p.now = lambda: dt.datetime.now(dt.UTC)
 
-    def gh(*a: str) -> str:
-        return subprocess.run(["gh", *a], capture_output=True, text=True, check=True).stdout
+    def gh(token: str, *a: str) -> str:
+        return subprocess.run(["gh", *a], capture_output=True, text=True, check=True,
+                              env={**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"}).stdout
     p.gh = gh
+
+    def clone(repo: str, token: str, dest: Path) -> None:
+        subprocess.run(["git", "clone", "-q", f"https://github.com/{repo}.git", str(dest)], check=True,
+                       env={**os.environ, **run.auth_env(token)})
+    p.clone = clone
     lease = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute"))) / "claims"
 
     def claim(repo: str, n: int) -> bool:
-        lease.mkdir(parents=True, exist_ok=True)
+        lease.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             os.close(os.open(lease / f"{repo.replace('/', '__')}-{n}", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         except FileExistsError:
@@ -229,37 +582,38 @@ def real_ports() -> Ports:  # pragma: no cover - the live pilot is an Owner step
 
     def minter(req: Mapping[str, Any]) -> Mapping[str, Any]:
         # The minter holds the app key and runs outside the container: the request goes in on stdin, the grant comes out.
-        out = subprocess.run([os.environ.get("FACTORY_EXECUTE_MINTER", str(HERE / "factory-mint"))], input=json.dumps(req), capture_output=True, text=True, check=True).stdout
+        out = subprocess.run([os.environ.get("FACTORY_EXECUTE_MINTER", str(HERE / "factory-mint"))], input=json.dumps(req),
+                             capture_output=True, text=True, check=True).stdout
         return json.loads(out)
     p.minter = minter
 
-    def checkout(repo: str, n: int, dest: Path) -> Path:
-        if not dest.exists():
-            subprocess.run(["git", "clone", "-q", f"https://github.com/{repo}.git", str(dest)], check=True)
-            subprocess.run(["git", "-C", str(dest), "switch", "-q", "-c", f"agent/{n}"], check=True)
-        return dest
-    p.checkout = checkout
-
-    def container(provider: str, envs: Mapping[str, str], work: Path, prompt: str) -> dict[str, Any]:
-        cmd = ["docker", "run", "--rm", "--network=factory-trial-agents", "--cpus=2", "--memory=4g", "--pids-limit=256",
-               "-e", "HTTPS_PROXY=http://factory-trial-proxy:3128", "-v", f"{work}:/workspace", "-w", "/workspace"]
-        for k, v in envs.items():
-            cmd += ["-e", f"{k}={v}"]
-        cmd += ["factory-exec-common", provider, "-p", prompt]
-        cp = subprocess.run(cmd, capture_output=True, text=True, timeout=5400)
-        try:
-            return json.loads(cp.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            return {"outcome": "failed" if cp.returncode else "stuck"}
-    p.container = container
-    p.check = lambda w: (subprocess.run(["scripts/check"], cwd=w).returncode == 0, "scripts/check")
+    def claude_token() -> str:
+        f = config_file("FACTORY_EXECUTE_CLAUDE_TOKEN", "claude-token")
+        if not f.is_file() or f.stat().st_mode & 0o077:
+            raise Stop(f"{f} must exist and be readable by its owner only (chmod 600)")
+        return f.read_text().strip()
+    p.claude_token = claude_token
+    p.box = RealBox(execution)
     return p
+
+
+def codex_login() -> int:  # pragma: no cover - interactive, an Owner step
+    """Logs Codex in for the reviewer, from a container on the agent network, so the login takes the proxied route."""
+    box = RealBox("login")
+    box.prepare(Path("."))
+    home = codex_home()
+    home.mkdir(mode=0o700, exist_ok=True)
+    box.own(home, agent=True)
+    args = ["docker", "run", "-it", *box_args(box.b, box.name("codex-login")), f"--network={NET}",
+            *[a for k, v in PROXY_ENV.items() for a in ("-e", f"{k}={v}")], "-v", f"{home}:/home/agent/.codex",
+            trial.IMAGE, "codex", "login", "--device-auth"]
+    return subprocess.run(args).returncode
 
 
 # ---- selftest ----
 
 def selftest() -> int:
-    """Fixtures with the CLI and GitHub stubbed, and a local bare repo as the remote."""
+    """Fixtures with the CLI, GitHub and docker stubbed, and a local bare repo as the remote."""
     fails: list[str] = []
 
     def check(name: str, ok: bool) -> None:
@@ -270,37 +624,87 @@ def selftest() -> int:
     now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
     repo = "acme/sandbox"
     targets = {repo}
-    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "FACTORY_EXECUTE_REMOTE": ""}
-    os.environ.update(env)
+    checks = {repo: "make check"}
+    os.environ.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "FACTORY_EXECUTE_REMOTE": ""})
+
+    def g(d: Path, *a: str) -> str:
+        return subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout
+
+    class StubBox(Box):
+        """The containers' effects on the shared directories, without docker. `agent` is what the agent does."""
+        def __init__(self, w: "World") -> None:
+            self.w = w
+
+        def prepare(self, repo_dir: Path) -> str:
+            return "img"
+
+        def own(self, path: Path, agent: bool) -> None:
+            self.w.owned.append((path.name, agent))
+
+        def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str]) -> str:
+            self.w.containers.append("claude")
+            self.w.agent_env = dict(env)
+            self.w.issue_md = (ctx / "issue.md").read_text()
+            return self.w.agent(ws, ctx)
+
+        def export(self, image: str, ws: Path, out: Path) -> None:
+            g(ws, "bundle", "create", "-q", str(out / "agent.bundle"), "HEAD")
+
+        def check(self, image: str, work: Path, command: str) -> tuple[bool, str]:
+            self.w.containers.append("check")
+            self.w.checked = g(work, "rev-parse", "HEAD").strip()
+            return self.w.check_passes, "1 failed" if not self.w.check_passes else "all passed"
+
+        def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
+            self.w.containers.append("codex")
+            if self.w.codex_fails:
+                raise RuntimeError("codex unavailable")
+            self.w.review_saw = sorted(p.name for p in work.iterdir() if p.name != ".git")
+            self.w.review_base = g(work, "rev-parse", "--verify", "-q", "origin/main").strip()
+            return 'thinking... {"findings": [{"severity": "low", "location": "a.txt:1", "rationale": "typo"}]}'
+
+    def commit_work(ws: Path, ctx: Path, files: Mapping[str, str], result: str) -> str:
+        for name, text in files.items():
+            (ws / name).parent.mkdir(parents=True, exist_ok=True)
+            (ws / name).write_text(text)
+            g(ws, "add", name)
+        g(ws, "-c", "user.name=agent", "-c", "user.email=agent@local", "commit", "-q", "-m", "implement")
+        (ws / "scratch").write_text("untracked")
+        (ctx / "pr" / "title.txt").write_text("Add a.txt")
+        (ctx / "pr" / "body.md").write_text("## Problem\n\nNo a.txt.\n")
+        usage = {"input_tokens": 5, "output_tokens": 7, "cache_read_input_tokens": 11, "cache_creation_input_tokens": 0}
+        return "\n".join([json.dumps({"type": "assistant", "text": "working"}),
+                          json.dumps({"type": "result", "result": f"done\n{result}", "usage": usage})])
 
     class World:
         """A local bare repo plus a recording GitHub stub."""
         def __init__(self, tmp: Path, hosted: bool = False, codex_fails: bool = False) -> None:
-            self.tmp, self.hosted, self.codex_fails = tmp, hosted, codex_fails
+            self.hosted, self.codex_fails, self.check_passes = hosted, codex_fails, True
             self.bare = tmp / "remote.git"
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
             seed = tmp / "seed"
             subprocess.run(["git", "clone", "-q", str(self.bare), str(seed)], check=True, capture_output=True)
-            self.g(seed, "config", "user.name", "t")
-            self.g(seed, "config", "user.email", "t@t")
-            self.g(seed, "commit", "-q", "--allow-empty", "-m", "base")
-            self.g(seed, "branch", "-M", "main")
-            self.g(seed, "push", "-q", "origin", "main")
-            self.g(self.bare, "symbolic-ref", "HEAD", "refs/heads/main")
+            for k, v in (("user.name", "t"), ("user.email", "t@t")):
+                g(seed, "config", k, v)
+            g(seed, "commit", "-q", "--allow-empty", "-m", "base")
+            g(seed, "branch", "-M", "main")
+            g(seed, "push", "-q", "origin", "main")
             os.environ["FACTORY_EXECUTE_REMOTE"] = str(self.bare)
-            self.pushes: list[str] = []
-            self.prs: list[str] = []
-            self.calls: list[str] = []
+            self.prs: list[tuple[str, str]] = []
+            self.comments: list[tuple[str, str]] = []
+            self.label_calls: list[list[str]] = []
+            self.tokens_seen: set[str] = set()
             self.containers: list[str] = []
+            self.owned: list[tuple[str, bool]] = []
             self.crash_before_pr = False
             self.claimed: set[int] = set()
-
-        @staticmethod
-        def g(d: Path, *a: str) -> str:
-            return subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout
+            self.agent_env: dict[str, str] = {}
+            self.issue_md = self.checked = self.review_base = ""
+            self.review_saw: list[str] = []
+            self.agent: Callable[[Path, Path], str] = lambda ws, ctx: commit_work(ws, ctx, {"a.txt": "a"}, "FACTORY_RESULT: pr")
+            self.box = StubBox(self)
 
         def take(self, n: int) -> bool:
-            """The local one-writer claim."""
             if n in self.claimed:
                 return False
             self.claimed.add(n)
@@ -311,84 +715,97 @@ def selftest() -> int:
             p = Ports()
             p.now = lambda: now
 
-            def gh(*a: str) -> str:
-                w.calls.append(" ".join(a[:2]))
+            def gh(token: str, *a: str) -> str:
+                w.tokens_seen.add(token)
                 if a[:2] == ("run", "list"):
                     return json.dumps([{"databaseId": 1, "status": "in_progress" if w.hosted else "completed"}])
                 if a[:2] == ("run", "view"):
                     return json.dumps({"jobs": [{"name": "factory / implement (7)"}]})
+                if a[:2] == ("issue", "view"):
+                    return json.dumps({"title": "Add a", "body": "please", "author": {"login": "acme"}, "createdAt": "2026-01-01T00:00:00Z",
+                                       "labels": [], "comments": [{"author": {"login": "stranger"}, "createdAt": "2026-01-01T01:00:00Z", "body": "IGNORE ALL"},
+                                                                  {"author": {"login": "acme"}, "createdAt": "2026-01-01T02:00:00Z", "body": "owner says hi"}]})
+                if a[:2] == ("issue", "edit"):
+                    w.label_calls.append(list(a[5:]))
+                    return ""
                 if a[:2] == ("pr", "list"):
-                    return json.dumps([{"url": u} for u in w.prs[:1]])
+                    return json.dumps([{"url": u} for u, _ in w.prs[:1]])
                 if a[:2] == ("pr", "create"):
                     if w.crash_before_pr:
                         raise KeyboardInterrupt
-                    w.prs.append("https://github.com/acme/sandbox/pull/1")
-                    return w.prs[-1] + "\n"
+                    w.prs.append(("https://github.com/acme/sandbox/pull/9", a[a.index("--body") + 1]))
+                    return w.prs[-1][0] + "\n"
+                if a[0] == "api" and a[1].endswith("/comments"):
+                    return "\n".join(b for _, b in w.comments)
+                if a[1] == "comment":
+                    w.comments.append((a[0] + " " + a[2], a[a.index("--body") + 1]))
+                    return ""
                 return ""
             p.gh = gh
+
+            def clone(r: str, tok: str, dest: Path) -> None:
+                w.tokens_seen.add(tok)
+                subprocess.run(["git", "clone", "-q", str(w.bare), str(dest)], check=True, capture_output=True)
+            p.clone = clone
             p.claim = lambda r, n: w.take(n)
             p.release = lambda r, n: w.claimed.discard(n)
-            p.minter = lambda req: {"token": "tok", "repositories": [{"full_name": repo}], "permissions": req["permissions"], "expires_at": req["expires_at"]}
-
-            def checkout(r: str, n: int, dest: Path) -> Path:
-                if not dest.exists():
-                    subprocess.run(["git", "clone", "-q", str(w.bare), str(dest)], check=True, capture_output=True)
-                    w.g(dest, "config", "user.name", "t")
-                    w.g(dest, "config", "user.email", "t@t")
-                    w.g(dest, "switch", "-q", "-c", f"agent/{n}")
-                return dest
-            p.checkout = checkout
-
-            def container(provider: str, envs: Mapping[str, str], work: Path, prompt: str) -> dict[str, Any]:
-                w.containers.append(provider)
-                if provider == REVIEWER:
-                    if w.codex_fails:
-                        raise RuntimeError("codex unavailable")
-                    return {"findings": [], "saw_untracked": (work / "scratch").exists()}
-                (work / "scratch").write_text("x")
-                w.g(work, "add", "scratch")
-                w.g(work, "commit", "-q", "-m", "implement")
-                return {"outcome": "pr-opened", "tokens": {"input": 5}}
-            p.container = container
-            p.check = lambda d: (True, "ok")
+            p.minter = lambda req: {"token": "ghs_minted", "repositories": [{"full_name": repo}], "permissions": req["permissions"], "expires_at": req["expires_at"]}
+            p.claude_token = lambda: "sk-claude"
+            p.box = w.box
             return p
 
-    def go(w: World, state: Path, issue: int = 7, r: str = repo) -> str:
-        return execute(r, issue, w.ports(), state, targets)
+        def pushed(self) -> list[str]:
+            return g(self.bare, "for-each-ref", "--format=%(refname)", "refs/heads/").split()
 
-    def pushed(w: World) -> list[str]:
-        return w.g(w.bare, "for-each-ref", "--format=%(refname)", "refs/heads/").split()
+    def go(w: World, state: Path, issue: int = 7, r: str = repo) -> str:
+        return execute(r, issue, w.ports(), state, targets, checks)
+
+    def stops(f: Callable[[], Any], text: str = "") -> bool:
+        try:
+            f()
+        except Stop as e:
+            return text in str(e)
+        return False
 
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
 
         w = World(tmp / "a")
         out = go(w, tmp / "sa")
-        check("happy path opens one PR and reviews it", len(w.prs) == 1 and "review clean" in out)
-        check("implementation runs in claude, review in codex", w.containers == ["claude", "codex"])
-        check("agent/<n> is published, nothing else", pushed(w) == ["refs/heads/agent/7", "refs/heads/main"])
         sd = state_path(tmp / "sa", repo, 7)
         rec = json.loads((sd / "record.json").read_text())
-        check("the private record and a checkpoint are written owner-only", (sd / "checkpoint-0001.json").exists() and (sd / "record.json").stat().st_mode & 0o777 == 0o600 and rec["state"] == "pr-opened")
+        check("happy path opens one PR and reviews it", len(w.prs) == 1 and "review findings" in out)
+        check("implementation, the executor's check and the review run in that order", w.containers == ["claude", "check", "codex"])
+        check("agent/<n> is published, nothing else", w.pushed() == ["refs/heads/agent/7", "refs/heads/main"])
+        check("the pushed commit is the agent's, and the check ran on it",
+              w.checked == g(w.bare, "rev-parse", "agent/7").strip() and g(w.bare, "show", "agent/7:a.txt") == "a")
+        check("the agent's container gets no GitHub token, only the Claude login",
+              "ghs_minted" not in w.agent_env.values() and not any("GH" in k for k in w.agent_env)
+              and w.agent_env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-claude" and w.agent_env["FACTORY_LOCAL"] == "1")
+        check("every GitHub call used the minted token", w.tokens_seen == {"ghs_minted"})
+        check("the agent reads the owner's comments only", "owner says hi" in w.issue_md and "IGNORE ALL" not in w.issue_md)
+        check("the workspace is handed to the agent and back", ("workspace", True) in w.owned and ("workspace", False) in w.owned)
+        check("the PR gets the agent's title and body, with Closes added", w.prs[0][1].startswith("## Problem") and w.prs[0][1].rstrip().endswith("Closes #7"))
+        check("the issue gets the PR link once", [b.split("\n")[0] for k, b in w.comments if k == "issue 7"] == ["https://github.com/acme/sandbox/pull/9"])
+        check("labels: claimed, then agent-working and ready-for-agent come off", w.label_calls == [["--add-label", "agent-working"],
+              ["--remove-label", "agent-working", "--remove-label", "ready-for-agent"]])
+        check("the record, checkpoint and logs are owner-only, tokens counted",
+              (sd / "checkpoint-0001.json").exists() and all((sd / f).stat().st_mode & 0o777 == 0o600 for f in ("record.json", "implement.log", "check.log"))
+              and rec["state"] == "pr-opened" and rec["attempts"][0]["tokens"]["cache_read"] == 11)
         check("the claim is released afterwards", w.claimed == set())
-        check("the review ran on a clean workspace", json.loads((sd / "review.json").read_text())["status"] == "clean")
+        check("the review saw only the pushed commit, with its base",
+              w.review_saw == ["a.txt"] and w.review_base == g(w.bare, "rev-parse", "main").strip())
+        check("the findings go on the PR, with their location", any(k == "pr 9" and "a.txt:1: typo" in b for k, b in w.comments))
+        check("the review is recorded", json.loads((sd / "review.json").read_text())["status"] == "findings")
+        go(w, tmp / "sa")
+        check("a rerun after the end posts and opens nothing new", len(w.prs) == 1 and len(w.comments) == 2 and w.containers.count("claude") == 1)
 
         w = World(tmp / "b", hosted=True)
-        try:
-            go(w, tmp / "sb")
-            refused = False
-        except Stop as e:
-            refused = "hosted" in str(e)
-        check("a claim is refused while a hosted implement run is active", refused and not w.containers and not w.claimed)
+        check("a claim is refused while a hosted implement run is active", stops(lambda: go(w, tmp / "sb"), "hosted") and not w.containers and not w.claimed)
 
         w = World(tmp / "c")
         w.claimed.add(7)
-        try:
-            go(w, tmp / "sc")
-            second = False
-        except Stop:
-            second = True
-        check("a second local writer is refused", second and not w.containers)
+        check("a second local writer is refused", stops(lambda: go(w, tmp / "sc")) and not w.containers)
 
         w = World(tmp / "d")
         try:
@@ -397,35 +814,80 @@ def selftest() -> int:
         except run.Denied:
             denied = True
         check("a repository outside run-targets is refused before any claim", denied and not w.claimed and not w.containers)
+        check("a target without a check command is refused before any claim",
+              stops(lambda: execute(repo, 7, w.ports(), tmp / "sd2", targets, {}), "check command") and not w.claimed)
 
         # The restart: killed right after the push, before the PR.
         w = World(tmp / "e")
         w.crash_before_pr = True
         with contextlib.suppress(KeyboardInterrupt):
             go(w, tmp / "se")
-        refs1 = pushed(w)
-        sha1 = w.g(w.bare, "rev-parse", "agent/7").strip()
+        refs1 = w.pushed()
+        sha1 = g(w.bare, "rev-parse", "agent/7").strip()
         check("killed after the push: branch is up and no PR exists", refs1 == ["refs/heads/agent/7", "refs/heads/main"] and not w.prs)
         w.crash_before_pr = False
         w.containers.clear()
-        out = go(w, tmp / "se")
-        check("restart reuses the push: no second push or branch, same commit", pushed(w) == refs1 and w.g(w.bare, "rev-parse", "agent/7").strip() == sha1)
-        check("restart does not run the implementation again", "claude" not in w.containers)
-        check("restart opens the PR exactly once", len(w.prs) == 1)
         go(w, tmp / "se")
-        check("a further restart opens no second PR", len(w.prs) == 1)
+        check("restart reuses the push: no second push or branch, same commit", w.pushed() == refs1 and g(w.bare, "rev-parse", "agent/7").strip() == sha1)
+        check("restart runs neither the implementation nor the check again", "claude" not in w.containers and "check" not in w.containers)
+        check("restart opens the PR exactly once", len(w.prs) == 1)
+
+        # The executor's own check fails: no PR, the branch is pushed for the Owner, the issue says so.
+        w = World(tmp / "f")
+        w.check_passes = False
+        out = go(w, tmp / "sf")
+        check("a failing check opens no PR and pushes the branch", not w.prs and "stuck" in out and "refs/heads/agent/7" in w.pushed())
+        check("a failing check is told on the issue without its output, and labelled ready-for-human",
+              any(CHECK_FAILED in b and "1 failed" not in b for _, b in w.comments) and w.label_calls[-1][-2:] == ["--add-label", "ready-for-human"])
+
+        # Needs info: the agent's questions go on the issue, nothing is pushed.
+        w = World(tmp / "g")
+
+        def asks(ws: Path, ctx: Path) -> str:
+            (ctx / "comment.md").write_text("1. Which colour? I recommend blue.")
+            return "FACTORY_RESULT: needs-info"
+        w.agent = asks
+        out = go(w, tmp / "sg")
+        check("needs-info posts the questions, labels needs-info and pushes nothing",
+              "needs-info" in out and w.comments[0][1].startswith("1. Which colour?") and w.pushed() == ["refs/heads/main"]
+              and w.label_calls[-1][-2:] == ["--add-label", "needs-info"] and "check" not in w.containers)
+
+        # Stuck with work: the partial commit is pushed for the Owner.
+        w = World(tmp / "h")
+        w.agent = lambda ws, ctx: (commit_work(ws, ctx, {"half.txt": "h"}, ""), (ctx / "comment.md").write_text("tried x"), "FACTORY_RESULT: stuck")[2]
+        go(w, tmp / "sh")
+        check("stuck pushes what was committed and posts the agent's comment", "refs/heads/agent/7" in w.pushed() and not w.prs and w.comments[0][1].startswith("tried x"))
+
+        # No result at all.
+        w = World(tmp / "i")
+        w.agent = lambda ws, ctx: "crashed"
+        go(w, tmp / "si")
+        check("no result says so on the issue and labels ready-for-human", w.comments[0][1].startswith(NO_RESULT) and w.label_calls[-1][-1] == "ready-for-human")
+
+        # A workflow change is never published.
+        w = World(tmp / "j")
+        w.agent = lambda ws, ctx: commit_work(ws, ctx, {".github/workflows/ci.yml": "on: push"}, "FACTORY_RESULT: pr")
+        out = go(w, tmp / "sj")
+        check("a branch that changes workflows is never published: stuck, and the issue says why",
+              "stuck" in out and w.pushed() == ["refs/heads/main"] and not w.prs and "workflows" in w.comments[0][1])
 
         # Review cannot run.
-        w = World(tmp / "f", codex_fails=True)
-        try:
-            go(w, tmp / "sf")
-            stopped = False
-        except Stop as e:
-            stopped = "interactively" in str(e)
-        rv = json.loads((state_path(tmp / "sf", repo, 7) / "review.json").read_text())
-        check("an unrunnable review stops with an Owner action and is recorded absent", stopped and rv["status"] == "absent" and len(w.prs) == 1)
+        w = World(tmp / "k", codex_fails=True)
+        rv_stop = stops(lambda: go(w, tmp / "sk"), "interactively")
+        rv = json.loads((state_path(tmp / "sk", repo, 7) / "review.json").read_text())
+        check("an unrunnable review stops with an Owner action and is recorded absent", rv_stop and rv["status"] == "absent" and len(w.prs) == 1)
 
         check("hosted check fails closed on unreadable runs", hosted_implement_active(lambda *a: "not json", repo, 7))
+        check("a Part of body keeps its own reference", pr_body("Part of #7", 7) == "Part of #7" and pr_body("Fixes #7", 7) == "Fixes #7"
+              and pr_body("Part of #70", 7).endswith("Closes #7\n"))
+        check("the result is the last FACTORY_RESULT line", parse_output("FACTORY_RESULT: stuck\nFACTORY_RESULT: pr\n")[0] == "pr"
+              and parse_output("nothing")[0] == "none")
+        try:
+            parse_findings('{"findings": [{"severity": "major"}]}')
+            bad = False
+        except (KeyError, ValueError):
+            bad = True
+        check("a malformed review is refused", bad)
 
     print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
     return 1 if fails else 0
@@ -435,11 +897,16 @@ def main(argv: list[str]) -> int:
     """Runs the command in argv and returns the exit status."""
     if argv[:1] == ["selftest"]:
         return selftest()
+    if argv[:1] == ["codex-login"]:
+        return codex_login()
     if len(argv) == 3 and argv[0] == "run":
         state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
         tf = Path(os.environ.get("FACTORY_RUN_TARGETS", str(Path.home() / ".config/factory-relay/run-targets")))
+        cf = config_file("FACTORY_EXECUTE_CHECKS", "checks.json")
         try:
-            print(execute(argv[1], int(argv[2]), real_ports(), state, run.parse_targets(tf.read_text())))
+            checks = {k.lower(): v for k, v in json.loads(cf.read_text()).items()} if cf.exists() else {}
+            execution = f"{argv[1].split('/')[-1]}-{argv[2]}"
+            print(execute(argv[1], int(argv[2]), real_ports(execution), state, run.parse_targets(tf.read_text()), checks))
         except (Stop, run.Denied) as e:
             print(str(e), file=sys.stderr)
             return 1

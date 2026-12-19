@@ -11,6 +11,8 @@ You run with nobody watching, usually on a disposable GitHub Actions runner. Nob
 
 If `$FACTORY_BOARD` is set, the argument is an incident on the private factory board, not an issue in this repo: follow **Board incidents** wherever it differs from the steps.
 
+If `$FACTORY_LOCAL` is set, you run in the factory's local executor with no GitHub access: follow **Local executor** wherever it differs from the steps.
+
 After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
 
 You finish in exactly one of three ways: **PR opened**, **needs info** or **stuck**. Your last line of output is then `FACTORY_RESULT: pr <url>`, `FACTORY_RESULT: needs-info` or `FACTORY_RESULT: stuck`.
@@ -63,6 +65,18 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
   - skip step 8 and print `FACTORY_RESULT: pr` without a URL;
   - for **Needs info** and **Stuck**, write the comment to `$FACTORY_BOARD/comment.md`. When stuck, commit what you have and the factory pushes it.
 - The board is private; the app repos may be public. Commits and PRs describe the code change and never quote the incident.
+
+## Local executor
+
+You run in a container that holds no GitHub token, and the network reaches only the model provider. The executor wrote `$FACTORY_IMPLEMENT/issue.md` for step 1 and does every GitHub write itself once you finish.
+
+- Never push, fetch or call the GitHub API, `gh` included: none of it works from here. The default branch is `origin/HEAD` (`git rev-parse --abbrev-ref origin/HEAD`).
+- Package registries are unreachable. The repo's dependencies are already installed; if the work needs a new one, go to **Stuck** and name it.
+- In step 3, an instrumentation follow-up can't be opened from here: make it an **Owner steps** item that gives the follow-up issue's title and body.
+- In step 6, the red and green test runs are the before and after: screenshots can't be published from here.
+- In step 7, commit on `agent/<n>`, then write the PR title to `$FACTORY_IMPLEMENT/pr/title.txt` and the body from the `pr` skill to `$FACTORY_IMPLEMENT/pr/body.md`, with `Part of #<n>` or `Closes #<n>` as **Owner steps** says. The executor runs the repo's full check again on your last commit, then pushes the branch and opens the PR. A branch that changes `.github/workflows/` is not published.
+- In step 8, write the issue comment to `$FACTORY_IMPLEMENT/comment.md` only when there are Owner steps (the checklist); the executor posts it under the PR link. Print `FACTORY_RESULT: pr` without a URL.
+- For **Needs info** and **Stuck**, write the comment to `$FACTORY_IMPLEMENT/comment.md` instead of posting it. When stuck, commit what you have and the executor pushes it.
 
 ## Tool economy
 

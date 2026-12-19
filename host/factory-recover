@@ -68,14 +68,14 @@ def confirm_effect(rec: dict[str, Any], effect_id: str) -> None:
     raise run.Denied(f"no effect {effect_id!r}")
 
 
-def observe_push(workdir: Path, remote: str, branch: str, sha: str) -> str:
+def observe_push(workdir: Path, remote: str, branch: str, sha: str, env: Mapping[str, str] | None = None) -> str:
     """What the remote holds for `branch` against the commit we meant to push.
 
     present: it is there. absent: nothing, or an ancestor, so the push is a plain fast-forward. conflict: it holds
     something else. unknown: the remote did not answer.
     """
     try:
-        out = run.git(workdir, "ls-remote", remote, f"refs/heads/{branch}").split()
+        out = run.git(workdir, "ls-remote", remote, f"refs/heads/{branch}", env=env).split()
     except run.Denied:
         return "unknown"
     if not out:
