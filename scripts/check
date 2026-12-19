@@ -94,8 +94,14 @@ host/factory-isolation-trial selftest
 echo "== factory-run: token scope, push guard, record, checkpoint and retention fixtures"
 host/factory-run selftest
 
+echo "== factory-recover: reconciliation, token renewal, provider switching, budget and infrastructure-pause fixtures"
+host/factory-recover selftest
+
 echo "== factory-review: reviewer independence, clean vs absent, dispositions, final checks and clean workspace fixtures"
 host/factory-review selftest
+
+echo "== factory-steward: current feedback and CI, drafts, budget, escalation and one-writer fixtures"
+host/factory-steward selftest
 
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""factory-recover: what to do with an interrupted implementation, decided from what survived and never by replaying a write.
+
+The executor calls these functions after a restart, an interruption or a token expiry (Stage 2, docs/orchestration-plan.md).
+Everything outside the module is injected (the remote observer, the minter, provider availability), so the fixtures
+run against a local bare repo and no network.
+
+  factory-recover status RECORD.json   print the run's state and its stop reason
+  factory-recover selftest             fixture checks; scripts/check runs this
+
+The record is factory-run's, with four more fields: `effects` (the writes the run made or meant to make), `authors`
+(who really edited), `budget` and `stop` (why the run is not running).
+"""
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+_spec = importlib.util.spec_from_loader("factory_run", importlib.machinery.SourceFileLoader("factory_run", str(Path(__file__).with_name("factory-run"))))
+assert _spec and _spec.loader
+run: Any = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(run)
+
+# Whole-task limits, set once before dispatch; they cover every attempt, provider switch and reset of the task.
+DEFAULT_BUDGET = {"agent_attempts": 3, "switches": 2, "resets": 2}
+OBSERVED = ("present", "absent", "unknown", "conflict")
+
+
+def new_budget(**limits: int) -> dict[str, Any]:
+    """A finite budget: every limit must be a positive whole number. Nothing is spent yet."""
+    merged = {**DEFAULT_BUDGET, **limits}
+    if set(merged) != set(DEFAULT_BUDGET) or any(isinstance(v, bool) or not isinstance(v, int) or v < 1 for v in merged.values()):
+        raise run.Denied("a budget has finite positive limits for agent_attempts, switches and resets")
+    return {"limits": merged, "spent": {"switches": 0, "resets": 0}}
+
+
+def exhausted(rec: Mapping[str, Any]) -> str | None:
+    """Names the spent limit, or None. Infrastructure faults are not in agent_attempts, so they never exhaust it."""
+    limits, spent = rec["budget"]["limits"], rec["budget"]["spent"]
+    used = {"agent_attempts": run.agent_attempts(rec), "switches": spent["switches"], "resets": spent["resets"]}
+    for name in ("agent_attempts", "switches", "resets"):
+        if used[name] >= limits[name] and (name == "agent_attempts" or used[name] > limits[name]):
+            return f"{name} {used[name]}/{limits[name]}"
+    return None
+
+
+# ---- the writes: confirm each against the remote before anything is redone ----
+
+def add_effect(rec: dict[str, Any], effect_id: str, kind: str, key: str) -> None:
+    """Writes the intent down before the write is made, so an interruption leaves a trace. `key` identifies the result."""
+    if any(e["id"] == effect_id for e in rec.setdefault("effects", [])):
+        raise run.Denied(f"effect {effect_id!r} is already recorded")
+    rec["effects"].append({"id": effect_id, "kind": kind, "key": key, "state": "intended"})
+
+
+def confirm_effect(rec: dict[str, Any], effect_id: str) -> None:
+    """Marks an effect as seen on the remote."""
+    for e in rec["effects"]:
+        if e["id"] == effect_id:
+            e["state"] = "confirmed"
+            return
+    raise run.Denied(f"no effect {effect_id!r}")
+
+
+def observe_push(workdir: Path, remote: str, branch: str, sha: str) -> str:
+    """What the remote holds for `branch` against the commit we meant to push.
+
+    present: it is there. absent: nothing, or an ancestor, so the push is a plain fast-forward. conflict: it holds
+    something else. unknown: the remote did not answer.
+    """
+    try:
+        out = run.git(workdir, "ls-remote", remote, f"refs/heads/{branch}").split()
+    except run.Denied:
+        return "unknown"
+    if not out:
+        return "absent"
+    if out[0] == sha:
+        return "present"
+    try:
+        run.git(workdir, "merge-base", "--is-ancestor", out[0], sha)
+    except run.Denied:
+        return "conflict"
+    return "absent"
+
+
+def reconcile(rec: Mapping[str, Any], observe: Callable[[Mapping[str, Any]], str]) -> dict[str, list[str]]:
+    """Sorts the effects by what the remote says: reuse the confirmed, redo the absent, escalate the rest."""
+    out: dict[str, list[str]] = {"reuse": [], "redo": [], "ambiguous": []}
+    for e in rec.get("effects", []):
+        try:
+            seen = observe(e)
+        except Exception:  # an observer that fails has not answered
+            seen = "unknown"
+        if seen == "present":
+            out["reuse"].append(e["id"])
+        elif seen == "absent" and e["state"] == "intended":
+            out["redo"].append(e["id"])
+        else:  # unknown, conflict, or absent for a write we had already seen land
+            out["ambiguous"].append(e["id"])
+    return out
+
+
+def renew_token(request: Mapping[str, Any], expires_at: str | None, minter: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+                now: dt.datetime) -> str | None:
+    """A fresh token when the old one has expired (or never existed), None while it is still good. The caller starts a fresh attempt."""
+    if expires_at is not None and run.parse_time(expires_at) > now:
+        return None
+    return str(run.mint(request, minter, now))
+
+
+# ---- authorship and the provider ----
+
+def record_author(rec: dict[str, Any], provider: str, edited: bool) -> None:
+    """Feedback alone gives no authorship: only a provider that edited is an author. Authors are never removed."""
+    rec.setdefault("authors", [])
+    if edited and provider not in rec["authors"]:
+        rec["authors"].append(provider)
+
+
+def reviewer_for(rec: Mapping[str, Any], vendors: list[str]) -> tuple[str, bool] | None:
+    """(vendor, shared) for the review: a vendor that authored nothing, else either, marked shared; None if no vendor can."""
+    authors = set(rec.get("authors", []))
+    free = [v for v in vendors if v not in authors]
+    if free:
+        return free[0], False
+    if authors and set(vendors) <= authors and len(vendors) > 1:
+        return vendors[0], True
+    return None
+
+
+def decide(rec: dict[str, Any], mode: str, assigned: str, providers: Mapping[str, Mapping[str, bool]],
+           infra_fault: str | None, plan: Mapping[str, list[str]]) -> dict[str, Any]:
+    """The next step for an interrupted run: resume, pause (it will resume by itself) or owner (a person must act).
+
+    `providers` maps each provider to {"eligible": ..., "capacity": ...}, rechecked by the caller just now.
+    Switching is for Automatic work only. Fixed waits for its own provider. Infrastructure faults pause without a charge.
+    """
+    if mode not in ("automatic", "fixed"):
+        raise run.Denied(f"unknown mode {mode!r}")
+    if plan["ambiguous"]:
+        return _stop(rec, "owner", f"ambiguous result for {', '.join(plan['ambiguous'])}")
+    spent = exhausted(rec)
+    if spent:
+        return _stop(rec, "owner", f"retry budget exhausted ({spent})")
+    if infra_fault:
+        return _stop(rec, "pause", f"infrastructure: {infra_fault}")
+    usable = [p for p, s in providers.items() if s.get("eligible") and s.get("capacity")]
+    if assigned in usable:
+        rec["stop"] = None
+        return {"action": "resume", "provider": assigned, "switched": False}
+    if mode == "fixed":
+        return _stop(rec, "pause", f"waiting for {assigned}: " + ("no capacity" if providers.get(assigned, {}).get("eligible") else "not eligible"))
+    if not usable:
+        return _stop(rec, "pause", "waiting: no eligible provider has capacity")
+    if rec["budget"]["spent"]["switches"] >= rec["budget"]["limits"]["switches"]:
+        return _stop(rec, "owner", "retry budget exhausted (switches)")
+    rec["budget"]["spent"]["switches"] += 1
+    rec["stop"] = None
+    return {"action": "resume", "provider": usable[0], "switched": True}
+
+
+def _stop(rec: dict[str, Any], action: str, reason: str) -> dict[str, Any]:
+    rec["stop"] = {"action": action, "reason": reason}
+    return {"action": action, "reason": reason}
+
+
+def reset(rec: dict[str, Any]) -> None:
+    """A reset (a new workspace or session for the same task) spends the whole-task budget too."""
+    rec["budget"]["spent"]["resets"] += 1
+
+
+def describe(rec: Mapping[str, Any]) -> str:
+    """One line for the dashboard: the state, and the stop reason when the run is not running."""
+    stop = rec.get("stop")
+    if not stop:
+        return f"{rec['state']}"
+    label = "Owner action required" if stop["action"] == "owner" else "Waiting to resume"
+    return f"{label}: {stop['reason']}"
+
+
+# ---- selftest ----
+
+def selftest() -> int:
+    """Runs every fixture, prints PASS or FAIL per line, and returns 1 if any failed."""
+    fails: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            fails.append(name)
+
+    now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+    both = {"claude": {"eligible": True, "capacity": True}, "codex": {"eligible": True, "capacity": True}}
+    none: dict[str, list[str]] = {"reuse": [], "redo": [], "ambiguous": []}
+
+    def fresh(**limits: int) -> dict[str, Any]:
+        r = run.new_record("run-1", {"provider": "claude", "model": "a"}, {"provider": "claude", "model": "a"}, [], [], "high", now)
+        r["budget"] = new_budget(**limits)
+        return r
+
+    def boom(e: Mapping[str, Any]) -> str:
+        raise OSError("remote did not answer")
+
+    def denied(fn: Callable[[], object]) -> bool:
+        try:
+            fn()
+        except run.Denied:
+            return True
+        return False
+
+    # Interruption right after a remote write, against a real bare remote.
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        import os
+        os.environ.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+                           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"})
+        remote, work = root / "remote.git", root / "work"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True)
+        run.git(work, "checkout", "-q", "-b", "main")
+        (work / "a").write_text("1")
+        run.git(work, "add", "."), run.git(work, "commit", "-qm", "first"), run.git(work, "push", "-q", "origin", "main")
+        run.git(work, "checkout", "-q", "-b", "agent/7")
+        (work / "b").write_text("2")
+        run.git(work, "add", "."), run.git(work, "commit", "-qm", "one")
+        first = run.git(work, "rev-parse", "HEAD").strip()
+        (work / "b").write_text("3")
+        run.git(work, "commit", "-qam", "two")
+        second = run.git(work, "rev-parse", "HEAD").strip()
+
+        rec = fresh()
+        add_effect(rec, "push-1", "push", first)
+        seen = lambda e: observe_push(work, str(remote), "agent/7", e["key"])  # noqa: E731
+        check("a write that never left is redone", reconcile(rec, seen)["redo"] == ["push-1"])
+        run.publish(work, str(remote), "agent/7", "main")  # the write lands, then the process dies before it is recorded
+        run.git(work, "reset", "-q", "--hard", first)  # the surviving workspace is behind the remote
+        sha_remote = run.git(remote, "rev-parse", "agent/7").strip()
+        rec2 = fresh()
+        add_effect(rec2, "push-2", "push", sha_remote)
+        check("a write seen on the remote is reused, not repeated", reconcile(rec2, seen)["reuse"] == ["push-2"])
+        check("an unrecorded landed write does not need the record to be believed", reconcile(rec2, seen)["redo"] == [])
+        rec3 = fresh()
+        add_effect(rec3, "push-3", "push", first)
+        run.git(work, "checkout", "-q", "--detach", "main")
+        (work / "c").write_text("x")
+        run.git(work, "add", "."), run.git(work, "commit", "-qm", "other")
+        other = run.git(work, "rev-parse", "HEAD").strip()
+        check("a remote holding something else is ambiguous", reconcile(rec3, lambda e: observe_push(work, str(remote), "agent/7", other))["ambiguous"] == ["push-3"])
+        check("an unreachable remote is ambiguous", reconcile(rec3, lambda e: observe_push(work, str(root / "nope.git"), "agent/7", first))["ambiguous"] == ["push-3"])
+        check("an observer that raises is ambiguous", reconcile(rec3, boom)["ambiguous"] == ["push-3"])
+        check("the remote head still at the older commit leaves a fast-forward to redo", second != first and reconcile(rec3, lambda e: "absent")["redo"] == ["push-3"])
+        confirm_effect(rec3, "push-3")
+        check("a confirmed write now missing is ambiguous, not redone", reconcile(rec3, lambda e: "absent")["ambiguous"] == ["push-3"])
+
+    check("a duplicate effect id is refused", denied(lambda: add_effect(rec, "push-1", "push", "x")))
+
+    # Token expiry.
+    targets = run.parse_targets("acme/sandbox")
+    req = run.token_request("acme/sandbox", "run-1", "implementation", targets, now)
+    grant = {"token": "new", "expires_at": "2026-01-01T12:29:00Z", "permissions": {"contents": "write"}, "repositories": [{"full_name": "acme/sandbox"}]}
+    check("a live token is kept", renew_token(req, "2026-01-01T12:10:00Z", lambda r: grant, now) is None)
+    check("an expired token is renewed", renew_token(req, "2026-01-01T11:59:00Z", lambda r: grant, now) == "new")
+    check("a renewal is still checked against the request", denied(lambda: renew_token(req, "2026-01-01T11:59:00Z", lambda r: {**grant, "permissions": {"workflows": "write"}}, now)))
+
+    # Provider switching and authorship.
+    r = fresh()
+    d = decide(r, "automatic", "claude", both, None, none)
+    check("an available assignment resumes unchanged", d == {"action": "resume", "provider": "claude", "switched": False})
+    gone = {"claude": {"eligible": True, "capacity": False}, "codex": {"eligible": True, "capacity": True}}
+    d = decide(r, "automatic", "claude", gone, None, none)
+    check("Automatic switches to an eligible provider with capacity", d["provider"] == "codex" and d["switched"] and r["budget"]["spent"]["switches"] == 1)
+    d = decide(fresh(), "fixed", "claude", gone, None, none)
+    check("Fixed keeps its assignment and waits", d["action"] == "pause" and "claude" in d["reason"])
+    inel = {"claude": {"eligible": True, "capacity": False}, "codex": {"eligible": False, "capacity": True}}
+    check("Automatic never switches to an ineligible provider", decide(fresh(), "automatic", "claude", inel, None, none)["action"] == "pause")
+    check("a Fixed run does not spend a switch", (lambda x: (decide(x, "fixed", "claude", gone, None, none), x["budget"]["spent"]["switches"])[1])(fresh()) == 0)
+    check("an unknown mode is refused", denied(lambda: decide(fresh(), "auto", "claude", both, None, none)))
+    record_author(r, "claude", True)
+    record_author(r, "codex", False)
+    record_author(r, "codex", True)
+    record_author(r, "claude", True)
+    check("authors are the providers that edited, once each", r["authors"] == ["claude", "codex"])
+    r2 = fresh()
+    record_author(r2, "codex", False)
+    check("feedback alone gives no authorship", r2.get("authors") == [])
+    check("the reviewer is a vendor that authored nothing", reviewer_for({"authors": ["claude"]}, ["claude", "codex"]) == ("codex", False))
+    check("a switch is remembered: both authors makes the review shared", reviewer_for(r, ["claude", "codex"]) == ("claude", True))
+    check("one vendor alone cannot review its own work", reviewer_for({"authors": ["claude"]}, ["claude"]) is None)
+
+    # The finite whole-task budget.
+    r = fresh(agent_attempts=2)
+    run.add_attempt(r, now, now, "failed", {}, None)
+    check("budget left means resume", decide(r, "automatic", "claude", both, None, none)["action"] == "resume")
+    run.add_attempt(r, now, now, "failed", {}, None)
+    d = decide(r, "automatic", "claude", both, None, none)
+    check("an exhausted budget needs the Owner and says why", d["action"] == "owner" and "agent_attempts 2/2" in d["reason"])
+    check("the stop reason is shown", describe(r) == "Owner action required: retry budget exhausted (agent_attempts 2/2)")
+    r = fresh(switches=1)
+    decide(r, "automatic", "claude", gone, None, none)
+    d = decide(r, "automatic", "claude", gone, None, none)
+    check("switches are budgeted across the whole task", d["action"] == "owner" and "switches" in d["reason"])
+    r = fresh(resets=1)
+    reset(r)
+    check("one reset within its budget is fine", decide(r, "automatic", "claude", both, None, none)["action"] == "resume")
+    reset(r)
+    check("a second reset exhausts it", decide(r, "automatic", "claude", both, None, none)["action"] == "owner")
+    check("a budget must be finite", denied(lambda: new_budget(switches=0)) and denied(lambda: new_budget(bogus=1)))
+
+    # Infrastructure faults.
+    r = fresh(agent_attempts=2)
+    for _ in range(5):
+        run.add_attempt(r, now, now, "infra", {}, None, infra_fault=True)
+    d = decide(r, "automatic", "claude", both, "disk full", none)
+    check("an infrastructure fault pauses", d == {"action": "pause", "reason": "infrastructure: disk full"})
+    check("infrastructure faults charge no agent retries", run.agent_attempts(r) == 0 and exhausted(r) is None)
+    check("the pause reason is shown as waiting to resume", describe(r) == "Waiting to resume: infrastructure: disk full")
+    check("after recovery the run resumes and the stop clears", decide(r, "automatic", "claude", both, None, none)["action"] == "resume" and r["stop"] is None)
+    check("an ambiguous effect outranks a fault and needs the Owner", decide(r, "automatic", "claude", both, "disk full", {**none, "ambiguous": ["push-1"]})["action"] == "owner")
+
+    print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    """Runs the command in argv and returns the exit status."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    if len(argv) == 2 and argv[0] == "status":
+        print(describe(json.loads(Path(argv[1]).read_text())))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
