@@ -237,7 +237,7 @@ Everything private stays under `~/.local/state/factory-execute/<repo>/issue-<n>/
 
 When the run ends needs-info, answer the questions on the issue, then rerun the same command: once you have commented after the factory's question, it starts a fresh attempt (at most three in all). Without your answer, a rerun changes nothing.
 
-After a restart, rerun the same command. The implementation and the check aren't run again, `factory-recover` checks the remote and reuses a push that landed, and the PR and the comments are looked for before they're made.
+After a restart, rerun the same command. To prove it live, run once with `FACTORY_EXECUTE_STOP_AFTER=push`: the executor exits right after the push lands, before it records it, as if the host died there. Then rerun without it. The implementation and the check aren't run again, `factory-recover` checks the remote and reuses a push that landed, and the PR and the comments are looked for before they're made.
 
 Containers run as uid 10001 with every capability dropped, a read-only root, `no-new-privileges` and these bounds: `FACTORY_EXECUTE_CPUS`, `_MEMORY`, `_PIDS`, `_WALL` (2, 3g, 512, 3600 s). They run one at a time, so the account's 4G cap holds. The workspace is a bind mount, so its size is bounded by the disk, not by a tmpfs as in the trial.
 

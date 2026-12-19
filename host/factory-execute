@@ -23,6 +23,7 @@ Config, from the environment:
   FACTORY_EXECUTE_CODEX_HOME    the reviewer's Codex login (default ~/.codex)
   FACTORY_EXECUTE_CPUS, _MEMORY, _PIDS, _WALL   bounds per container (2, 3g, 512, 3600 s): one at a time fits the account's cap
   FACTORY_RUN_TARGETS           the repos a run may target (factory-run's)
+  FACTORY_EXECUTE_STOP_AFTER    `push`: exit right after the push lands, before it is recorded (the restart drill)
 """
 import contextlib
 import datetime as dt
@@ -443,6 +444,9 @@ def push(repo_dir: Path, branch: str, default: str, rec: dict[str, Any], sdir: P
         raise Stop(recover.describe(rec) if d["action"] == "owner" else d["reason"])
     if "push" in plan["redo"]:
         run.publish(repo_dir, remote, branch, default, token(), since=since)
+        if os.environ.get("FACTORY_EXECUTE_STOP_AFTER") == "push":
+            # The pilot's restart drill: the push has landed and isn't recorded as seen, as when the host dies here.
+            raise Stop("stopped right after the push (FACTORY_EXECUTE_STOP_AFTER=push): rerun without it")
     recover.confirm_effect(rec, "push")
     save(sdir, rec)
 
@@ -938,6 +942,21 @@ def selftest() -> int:
         check("restart reuses the push: no second push or branch, same commit", w.pushed() == refs1 and g(w.bare, "rev-parse", "agent/7").strip() == sha1)
         check("restart runs neither the implementation nor the check again", "claude" not in w.containers and "check" not in w.containers)
         check("restart opens the PR exactly once", len(w.prs) == 1)
+
+        # The restart drill: stopped right after the push landed, before it was recorded as seen.
+        w = World(tmp / "r")
+        os.environ["FACTORY_EXECUTE_STOP_AFTER"] = "push"
+        try:
+            drill = stops(lambda: go(w, tmp / "sr"), "rerun without it")
+        finally:
+            del os.environ["FACTORY_EXECUTE_STOP_AFTER"]
+        rec = json.loads((state_path(tmp / "sr", repo, 7) / "record.json").read_text())
+        sha1 = g(w.bare, "rev-parse", "agent/7").strip()
+        check("the drill stops right after the push: branch up, push unrecorded, no PR, claim released",
+              drill and not w.prs and not w.claimed and next(e for e in rec["effects"] if e["id"] == "push")["state"] == "intended")
+        go(w, tmp / "sr")
+        check("after the drill, the rerun reuses the push and opens the PR once, without running the agent again",
+              g(w.bare, "rev-parse", "agent/7").strip() == sha1 and len(w.prs) == 1 and w.containers.count("claude") == 1)
 
         # The executor's own check fails: no PR, the branch is pushed for the Owner, the issue says so.
         w = World(tmp / "f")
