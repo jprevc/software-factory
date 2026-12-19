@@ -5,7 +5,6 @@ from core.capacity import (
     CapacityUse,
     Freshness,
     Method,
-    Mode,
     Provider,
     RefreshAttempt,
     account_spend,
@@ -42,19 +41,19 @@ def both_windows(**reading_options: object) -> list[CapacityReading]:
 
 def test_codex_serves_public_and_private_repos_unattended_and_interactively() -> None:
     readings = [reading(window, provider=Provider.CODEX) for window in ("five_hour", "seven_day")]
-    unattended = provider_eligibility(Provider.CODEX, public=True, mode=Mode.UNATTENDED, readings=readings, now=NOW)
+    unattended = provider_eligibility(Provider.CODEX, readings=readings, now=NOW)
     assert unattended.eligible and unattended.reasons == []
     assert provider_eligibility(
-        Provider.CODEX, public=True, mode=Mode.INTERACTIVE, readings=readings, now=NOW
+        Provider.CODEX, readings=readings, now=NOW
     ).eligible
     assert provider_eligibility(
-        Provider.CODEX, public=False, mode=Mode.UNATTENDED, readings=readings, now=NOW
+        Provider.CODEX, readings=readings, now=NOW
     ).eligible
 
 
 def test_claude_serves_public_unattended_on_fresh_readings() -> None:
     eligibility = provider_eligibility(
-        Provider.CLAUDE, public=True, mode=Mode.UNATTENDED, readings=both_windows(), now=NOW
+        Provider.CLAUDE, readings=both_windows(), now=NOW
     )
     assert eligibility.eligible and eligibility.reasons == []
 
@@ -92,7 +91,7 @@ def test_the_threshold_itself_is_still_fresh() -> None:
 def test_one_stale_window_makes_the_provider_ineligible() -> None:
     readings = [reading("five_hour"), reading("seven_day", age=60)]
     eligibility = provider_eligibility(
-        Provider.CLAUDE, public=False, mode=Mode.UNATTENDED, readings=readings, now=NOW
+        Provider.CLAUDE, readings=readings, now=NOW
     )
     assert not eligibility.eligible and eligibility.reasons == ["seven_day reading is stale"]
 

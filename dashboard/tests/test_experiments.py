@@ -25,11 +25,6 @@ ROLES = ("implementation", "review", "research")
 REPOS = ("jprevc/app", "jprevc/api", "jprevc/web")
 
 
-@pytest.fixture(autouse=True)
-def private_repos(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FACTORY_PRIVATE_REPOS", ",".join(REPOS))
-
-
 def cohort(n: int, seed: int = 7) -> list[Task]:
     """A repeatable synthetic cohort: roles, repositories and difficulties cycle with a seeded shuffle."""
     rng = random.Random(seed)
@@ -221,9 +216,8 @@ def test_an_unavailable_group_waits_and_is_not_redrawn(started: list[int]) -> No
     assert again.actual_profile == "claude-expert" and not again.mixed
 
 
-def test_a_public_repo_draws_its_codex_arm_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FACTORY_PRIVATE_REPOS")
-    start()  # one claude arm, one codex arm; the repo is public, and Codex serves it unattended (ADR 0027)
+def test_a_codex_arm_is_drawn_whatever_the_repo() -> None:
+    start()  # one claude arm, one codex arm; Codex serves every repo unattended (ADR 0027)
     task = experiment_task()
     made, why = experiments.assignment_for(task, rng=random.Random(1))
     assert made is not None, why

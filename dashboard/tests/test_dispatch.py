@@ -18,7 +18,7 @@ def both_windows(remaining: float, **fields: object) -> list[WindowStatus]:
 
 
 def request(**fields: object) -> dispatch.Request:
-    defaults: dict[str, object] = {"mode": "automatic", "profile": "default", "preferred_tier": "expert", "minimum_tier": "advanced", "public": False, "cost": 0.05}
+    defaults: dict[str, object] = {"mode": "automatic", "profile": "default", "preferred_tier": "expert", "minimum_tier": "advanced", "cost": 0.05}
     return dispatch.Request(**(defaults | fields))  # type: ignore[arg-type]
 
 
@@ -90,10 +90,10 @@ def test_fixed_below_the_minimum_or_unknown_is_rejected_with_a_reason() -> None:
     assert unknown.outcome is Outcome.REJECTED and "not one this factory knows" in unknown.blockers[0].text
 
 
-def test_public_codex_work_is_dispatched_unattended() -> None:
-    decision = decide(request(mode="fixed", profile="codex-expert", public=True), codex=both_windows(0.9))
+def test_codex_work_is_dispatched_unattended() -> None:
+    decision = decide(request(mode="fixed", profile="codex-expert"), codex=both_windows(0.9))
     assert decision.outcome is not Outcome.REJECTED and decision.profile is not None and decision.profile.name == "codex-expert"
-    automatic = decide(request(public=True), claude=both_windows(0.1), codex=both_windows(0.9))
+    automatic = decide(request(), claude=both_windows(0.1), codex=both_windows(0.9))
     assert automatic.profile is not None and automatic.profile.provider.value == "codex"  # Claude is short, so Codex takes it
 
 

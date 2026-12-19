@@ -143,26 +143,14 @@ def window_status_from_readings(
     )
 
 
-def access_denial(provider: Provider, *, public: bool, mode: Mode) -> str | None:
-    """Returns why the provider may not serve a repository in the mode whatever its capacity, or None when access is allowed.
-
-    No provider is refused for a repository's visibility: unattended Codex serves public repos as it does private ones (ADR 0027).
-    The seam stays so a future access rule has one place to live.
-    """
-    del provider, public, mode
-    return None
-
-
 def provider_eligibility(
     provider: Provider,
     *,
-    public: bool,
-    mode: Mode,
     readings: Iterable[CapacityReading],
     now: datetime,
     stale_after: timedelta = STALE_AFTER,
 ) -> ProviderEligibility:
-    """Returns whether the provider can serve the repository in the mode.
+    """Returns whether the provider can serve work now.
 
     Every applicable window needs a fresh reading.
     Paid API usage is never a substitute, so there is no fallback to weigh.
@@ -174,9 +162,7 @@ def provider_eligibility(
         )
         for window in WINDOWS
     ]
-    denial = access_denial(provider, public=public, mode=mode)
-    reasons = [denial] if denial else []
-    reasons += [
+    reasons = [
         f"{status.window} reading is {status.freshness}"
         for status in statuses
         if not status.usable

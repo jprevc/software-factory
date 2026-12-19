@@ -12,7 +12,7 @@ from django.test import Client
 from django.utils import timezone
 
 from core import capacity_store, scheduler, worker
-from core.capacity import Mode, Provider
+from core.capacity import Provider
 from core.models import CapacityAttempt, CapacitySample, DisplaySettings, Task
 
 pytestmark = pytest.mark.django_db
@@ -77,15 +77,15 @@ def test_a_partial_response_keeps_its_window_and_fails_the_missing_one(tmp_path:
     panel = {p.name: p for p in capacity_store.panels(timezone.now(), repos=["jprevc/app"])}["Codex"]
     states = {w.label: (w.freshness, w.left_pct) for w in panel.windows}
     assert states == {"Five-hour": ("fresh", 70), "Weekly": ("failed", None)}
-    assert not capacity_store.eligibility(Provider.CODEX, public=False, mode=Mode.INTERACTIVE, now=timezone.now()).eligible
+    assert not capacity_store.eligibility(Provider.CODEX, now=timezone.now()).eligible
 
 
 def test_public_codex_is_eligible_unattended_and_eligibility_is_apart_from_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     both(tmp_path, monkeypatch, reading(0.1, 0.1), reading(0.1, 0.1))
     call_command("usage")
     now = timezone.now()
-    assert capacity_store.eligibility(Provider.CODEX, public=True, mode=Mode.INTERACTIVE, now=now).eligible
-    unattended = capacity_store.eligibility(Provider.CODEX, public=True, mode=Mode.UNATTENDED, now=now)
+    assert capacity_store.eligibility(Provider.CODEX, now=now).eligible
+    unattended = capacity_store.eligibility(Provider.CODEX, now=now)
     assert unattended.eligible and unattended.reasons == [] and all(w.usable for w in unattended.windows)
 
 
@@ -122,8 +122,8 @@ def test_freshness_is_configured_by_source(tmp_path: Path, monkeypatch: pytest.M
     call_command("usage")
     later = timezone.now() + timedelta(minutes=20)
     DisplaySettings.objects.create(claude_fresh_minutes=30, codex_fresh_minutes=10)
-    assert capacity_store.eligibility(Provider.CLAUDE, public=False, mode=Mode.UNATTENDED, now=later).eligible
-    assert not capacity_store.eligibility(Provider.CODEX, public=False, mode=Mode.INTERACTIVE, now=later).eligible
+    assert capacity_store.eligibility(Provider.CLAUDE, now=later).eligible
+    assert not capacity_store.eligibility(Provider.CODEX, now=later).eligible
 
 
 def test_readings_survive_a_restart() -> None:
@@ -132,7 +132,7 @@ def test_readings_survive_a_restart() -> None:
     CapacitySample.objects.create(attempt=attempt, provider="claude", window="five_hour", observed_at=now, remaining=0.5, source="x")
     CapacitySample.objects.create(attempt=attempt, provider="claude", window="seven_day", observed_at=now, remaining=0.5, source="x")
     # A restart keeps nothing in memory: the judgement reads the rows alone.
-    assert capacity_store.eligibility(Provider.CLAUDE, public=False, mode=Mode.UNATTENDED, now=now).eligible
+    assert capacity_store.eligibility(Provider.CLAUDE, now=now).eligible
 
 
 def test_stale_failed_or_missing_evidence_blocks_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:

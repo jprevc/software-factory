@@ -54,7 +54,6 @@ def evaluate(task: Task, headroom: resources.Headroom, cfg: DisplaySettings, now
         profile=profile,
         preferred_tier=settings.tier,
         minimum_tier=settings.minimum_tier,
-        public=task.repo not in capacity_store.private_repos(),
         cost=cfg.attempt_cost_pct / 100,
     )
     statuses = {provider: capacity_store.window_statuses(provider, now) for provider in Provider}

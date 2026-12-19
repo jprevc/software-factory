@@ -122,19 +122,14 @@ def readings(provider: Provider) -> list[CapacityReading]:
     return out
 
 
-def private_repos() -> set[str]:
-    """Repos the Owner marked private in FACTORY_PRIVATE_REPOS; every other repo is treated as public, which is the safe side."""
-    return {r.strip() for r in os.environ.get("FACTORY_PRIVATE_REPOS", "").split(",") if r.strip()}
-
-
-def eligibility(provider: Provider, *, public: bool, mode: Mode, now: datetime) -> capacity.ProviderEligibility:
-    """Returns whether the provider can serve a repository in the mode, judged on the stored readings."""
-    return capacity.provider_eligibility(provider, public=public, mode=mode, readings=readings(provider), now=now, stale_after=fresh_after(provider))
+def eligibility(provider: Provider, *, now: datetime) -> capacity.ProviderEligibility:
+    """Returns whether the provider can serve work, judged on the stored readings."""
+    return capacity.provider_eligibility(provider, readings=readings(provider), now=now, stale_after=fresh_after(provider))
 
 
 def window_statuses(provider: Provider, now: datetime) -> list[WindowStatus]:
     """Returns how each of the provider's windows stands on the stored readings: fresh and usable, or why not."""
-    return eligibility(provider, public=False, mode=Mode.UNATTENDED, now=now).windows
+    return eligibility(provider, now=now).windows
 
 
 @dataclass(frozen=True)
@@ -188,7 +183,6 @@ def panels(now: datetime, *, repos: list[str] | None = None) -> list[ProviderPan
     """Returns each provider's block for the Now tab, built only from stored attempts and samples."""
     cfg = current()
     names = repos if repos is not None else sorted(WorkItem.objects.values_list("repo", flat=True).distinct())
-    private = private_repos()
     since = now - KEEP
     out = []
     for provider in Provider:
@@ -196,10 +190,10 @@ def panels(now: datetime, *, repos: list[str] | None = None) -> list[ProviderPan
         avail = next(iter(capacity.refresh_availability(attempts, gap_after=cfg.capacity_gap_after)), None)
         failed = CapacityAttempt.objects.filter(provider=provider, ok=False).first()
         rows = []
-        statuses = eligibility(provider, public=False, mode=Mode.INTERACTIVE, now=now).windows
+        result = eligibility(provider, now=now)
+        statuses = result.windows
         for repo in names:
             for mode in Mode:
-                result = eligibility(provider, public=repo not in private, mode=mode, now=now)
                 rows.append((repo, mode.value, result.eligible, "; ".join(result.reasons)))
         out.append(
             ProviderPanel(
