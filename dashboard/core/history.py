@@ -73,7 +73,7 @@ def classify(issue: dict[str, Any]) -> str | None:
 def _normal(issue: dict[str, Any], kind: str) -> dict[str, Any]:
     """Maps one exported issue to the fields a BoardRecord keeps, so equal sources always give equal content."""
     text = f"{issue.get('title', '')}\n{issue.get('body') or ''}"
-    comments = [{"author": (c.get("author") or {}).get("login", "") if isinstance(c.get("author"), dict) else c.get("author", ""),
+    comments = [{"author": (c.get("author") or {}).get("login", "") if isinstance(c.get("author"), dict) else (c.get("author") or ""),
                  "body": c.get("body") or "", "at": c.get("createdAt") or c.get("created_at") or ""} for c in issue.get("comments", [])]
     text += "".join(f"\n{c['body']}" for c in comments)
     own = int(issue["number"])
