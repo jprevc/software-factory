@@ -233,29 +233,39 @@ def latest_checkpoint(directory: Path) -> dict[str, Any] | None:
     return json.loads(files[-1].read_text()) if files else None
 
 
-def retain_workspace(workspace: Path, state: str, now: dt.datetime, retention_days: int = 14) -> None:
-    """Marks a workspace to be kept until `retention_days` after its state turned terminal."""
-    until = now + dt.timedelta(days=retention_days if state in TERMINAL else 3650)
-    write_private(workspace / ".factory-retention.json", {"state": state, "until": iso(until)})
+def retain_workspace(workspace: Path, state: str, now: dt.datetime, retention_days: int = 7) -> None:
+    """Marks a workspace's state. A terminal one is kept `retention_days` after `now`; any other is kept until it turns terminal."""
+    terminal = state in TERMINAL
+    until = now + dt.timedelta(days=retention_days if terminal else 3650)
+    write_private(workspace / ".factory-retention.json", {"state": state, "until": iso(until), **({"terminal_at": iso(now)} if terminal else {})})
 
 
-def may_delete(workspace: Path, now: dt.datetime) -> bool:
-    """True only for a workspace whose run is terminal and whose retention has expired. Unmarked ones are kept."""
+def may_delete(workspace: Path, now: dt.datetime, days: int | None = None, held: frozenset[str] = frozenset()) -> bool:
+    """True only for a workspace whose run is terminal and whose retention has expired. Unmarked, held and active ones are kept.
+
+    `days` re-bases the expiry on the terminal time the marker recorded, so a changed setting applies to markers already written."""
+    if workspace.name in held:
+        return False
     try:
         m = json.loads((workspace / ".factory-retention.json").read_text())
-        return m["state"] in TERMINAL and parse_time(m["until"]) <= now
+        until = parse_time(m["terminal_at"]) + dt.timedelta(days=days) if days is not None and "terminal_at" in m else parse_time(m["until"])
+        return m["state"] in TERMINAL and until <= now
     except (OSError, ValueError, KeyError):
         return False
 
 
-def sweep(root: Path, now: dt.datetime) -> list[str]:
-    """Deletes expired workspaces under root; returns their names."""
-    gone = []
-    for w in sorted(p for p in root.iterdir() if p.is_dir()):
-        if may_delete(w, now):
-            shutil.rmtree(w)
+def sweep(root: Path, now: dt.datetime, days: int | None = None, held: frozenset[str] = frozenset(), remove: Callable[[Path], None] = shutil.rmtree) -> tuple[list[str], int]:
+    """Deletes expired workspaces under root; returns their names and how many could not be deleted."""
+    gone, failed = [], 0
+    for w in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink()):
+        if may_delete(w, now, days, held):
+            try:
+                remove(w)
+            except OSError:
+                failed += 1
+                continue
             gone.append(w.name)
-    return gone
+    return gone, failed
 
 
 # ---- selftest ----
@@ -337,12 +347,12 @@ def selftest() -> int:
         for name, state in (("running", "running"), ("done", "pr-opened"), ("unmarked", "")):
             (ws / name).mkdir(parents=True)
             if state:
-                retain_workspace(ws / name, state, now, 14)
-        later = now + dt.timedelta(days=15)
+                retain_workspace(ws / name, state, now, 7)
+        later = now + dt.timedelta(days=8)
         check("a running workspace is kept past any date", not may_delete(ws / "running", now + dt.timedelta(days=400)))
-        check("a terminal workspace is kept until retention expires", not may_delete(ws / "done", now + dt.timedelta(days=13)))
+        check("a terminal workspace is kept until retention expires", not may_delete(ws / "done", now + dt.timedelta(days=6)))
         check("an unmarked workspace is never deleted", not may_delete(ws / "unmarked", later))
-        check("only the expired terminal workspace is swept", sweep(ws, later) == ["done"] and (ws / "running").exists() and (ws / "unmarked").exists())
+        check("only the expired terminal workspace is swept", sweep(ws, later)[0] == ["done"] and (ws / "running").exists() and (ws / "unmarked").exists())
 
         # A disposable repository: a bare remote and a clone.
         env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",

@@ -121,3 +121,13 @@ def test_missing_settings_fail_loudly(env: dict[str, str]) -> None:
     del env["FACTORY_BACKUP_RECIPIENT"]
     with pytest.raises(fb.BackupError, match="RECIPIENT"):
         fb.make_backup(env)
+
+
+def test_a_settings_file_others_can_read_is_refused(tmp_path: Path) -> None:
+    file = tmp_path / "env"
+    file.write_text("FACTORY_BACKUP_REMOTE=offsite:x\n")
+    file.chmod(0o644)
+    with pytest.raises(fb.BackupError, match="owner-only"):
+        fb.settings({}, file)
+    file.chmod(0o600)
+    assert fb.settings({}, file)["FACTORY_BACKUP_REMOTE"] == "offsite:x"
