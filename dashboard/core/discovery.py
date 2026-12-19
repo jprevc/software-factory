@@ -15,12 +15,12 @@ from typing import Any
 
 from django.db import transaction
 
-from .models import Investigation, Task
+from .models import Investigation, SchedulerControl, Task
 
 SWEEP_ROLE = "research"
 SWEEP_LANE = "routine"
 SWEEP_PRIORITY = -10  # below every ordinary Task in its lane
-OUTCOMES = ("proposed", "asked", "dismissed", "nothing")  # "nothing" is a good result too
+OUTCOMES = ("proposed", "asked", "dismissed", "nothing", "probe")  # "probe": more evidence is being gathered  # "nothing" is a good result too
 KINDS = ("technical", "product")
 
 
@@ -32,6 +32,8 @@ class Config:
     cooldown: timedelta = timedelta(days=7)  # an explored area waits this long unless its evidence changed
     goals: dict[str, float] = field(default_factory=dict)  # area -> how much the project cares, 0 to 1 (default 0.5)
     exclusions: tuple[str, ...] = ()  # area prefixes never investigated
+    budget: int = 5  # discovered Tasks that may start across every repo in one budget window
+    budget_window: timedelta = timedelta(days=1)
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> "Config":
@@ -42,6 +44,8 @@ class Config:
             cooldown=timedelta(hours=raw.get("cooldown_hours", base.cooldown.total_seconds() / 3600)),
             goals={str(k): float(v) for k, v in raw.get("goals", {}).items()},
             exclusions=tuple(raw.get("exclusions", ())),
+            budget=int(raw.get("budget", base.budget)),
+            budget_window=timedelta(hours=raw.get("budget_window_hours", base.budget_window.total_seconds() / 3600)),
         )
 
 
@@ -58,6 +62,8 @@ class Opportunity:
     effort: float = 0.5
     recurring: int = 0  # how many times the same problem has come back
     evidence: tuple[dict[str, str], ...] = ()
+    open_choice: str = ""  # a product or direction choice only the Owner can make, in plain words
+    conflicts: tuple[str, ...] = ()  # existing commitments this change would contradict
 
 
 @dataclass(frozen=True)
@@ -164,8 +170,10 @@ def record(repo: str, area: str, *, revision: str, evidence: Sequence[dict[str, 
 
 
 def queue_sweep(repo: str, cfg: Config, *, now: datetime, goals_note: str = "") -> Task | None:
-    """Queues the next low-priority Sweep for `repo` when the schedule says so and none is already waiting; returns it, or None."""
+    """Queues the next low-priority Sweep for `repo` when the schedule says so and none is already waiting; returns it, or None. None too while discovery is paused."""
     with transaction.atomic():
+        if SchedulerControl.objects.filter(pk=1, discovery_paused=True).exists():
+            return None
         live = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED, Task.Status.RUNNING]
         if Task.objects.filter(repo=repo, role=SWEEP_ROLE, number=0, status__in=live).exists():
             return None
