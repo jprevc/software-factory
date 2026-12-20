@@ -24,6 +24,11 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      # The factory's GitHub App: the pieces of a split are filed with its token, so implement's route accepts them.
+      FACTORY_APP_ID:
+        required: false
+      FACTORY_APP_KEY:
+        required: false
     outputs:
       result:
         description: "The triage verdict: ready, large, needs-info, grill, close, or empty when the run failed."
@@ -159,6 +164,14 @@ jobs:
           # Loop 3's issues are filed and labelled by the factory's GitHub App; the route lets only its issues and the owner's through.
           allowed-bots: ${{ format('{0}-factory', github.repository_owner) }}
 
+      # Issues filed with the workflow's token would be GitHub Actions' and implement's route would refuse them.
+      - name: Factory app token
+        id: app
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+
       # The factory, not the agent, posts and moves the labels: the issue leaves triage whatever happened.
       - name: Publish the result
         id: publish
@@ -166,7 +179,7 @@ jobs:
         env:
           EXEC: ${{ steps.agent.outputs.execution-file }}
           GH_TOKEN: ${{ github.token }}
-          APP_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           result=""
           if [[ -n ${EXEC:-} && -f $EXEC ]]; then
@@ -206,6 +219,48 @@ jobs:
               [[ -n $id ]] && gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$N/dependencies/blocked_by" -F issue_id="$id" --silent \
                 || echo "::warning::couldn't link #$b as blocking #$N"
             done
+          fi
+          # A large verdict with clear pieces (split/<name>.md: "# Title", optional "blocked-by: <name>", then the brief):
+          # each piece is filed once as a sub-issue of this one, found by its marker on a rerun. The label goes last,
+          # after the blocked-by links, because implement's route reads the blockers when the label lands.
+          if [[ $result == large && -d $FACTORY_TRIAGE/split ]]; then
+            if [[ -z ${APP_TOKEN:-} ]]; then
+              echo "::warning::no factory app token, so the split is not filed (implement would refuse issues filed by Actions)"
+            else
+              split_dir=$FACTORY_TRIAGE/split
+              declare -A num id dep
+              mine=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/$N/sub_issues" --paginate --jq '.[] | "\(.id) \(.number) \(.body // "" | capture("factory-split [0-9]+ (?<k>[a-z0-9-]+)").k // "")"' || true)
+              for f in "$split_dir"/*.md; do
+                [[ -f $f ]] || continue
+                name=$(basename "$f" .md)
+                [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || continue
+                title=$(grep -m1 '^# ' "$f" | cut -c3-)
+                [[ -n $title ]] || continue
+                dep[$name]=$(grep -m1 '^blocked-by:' "$f" | cut -d: -f2 | tr -d ' ' || true)
+                found=$(awk -v k="$name" '$3 == k {print $1, $2}' <<<"$mine" | head -1)
+                if [[ -z $found ]]; then
+                  body=$(printf '%s\n\nPart of #%s.\n\n<!-- factory-split %s %s -->' \
+                    "$(sed '0,/^# /d' "$f" | grep -v '^blocked-by:')" "$N" "$N" "$name")
+                  found=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --jq '"\(.id) \(.number)"') || continue
+                  GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$N/sub_issues" -F sub_issue_id="${found% *}" --silent \
+                    || echo "::warning::couldn't make #${found#* } a sub-issue of #$N"
+                fi
+                id[$name]=${found% *}
+                num[$name]=${found#* }
+              done
+              for name in "${!num[@]}"; do
+                b=${dep[$name]:-}
+                [[ -n $b && $b != "$name" && -n ${id[$b]:-} ]] || continue
+                have=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/dependencies/blocked_by" --jq '.[].number' || true)
+                grep -qx "${num[$b]}" <<<"$have" && continue
+                GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/dependencies/blocked_by" -F issue_id="${id[$b]}" --silent \
+                  || echo "::warning::couldn't link #${num[$b]} as blocking #${num[$name]}"
+              done
+              for name in "${!num[@]}"; do
+                GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/labels" -f 'labels[]=ready-for-agent' --silent \
+                  || echo "::warning::couldn't label #${num[$name]}"
+              done
+            fi
           fi
           gh issue edit "$N" --remove-label agent-working --remove-label needs-triage --add-label "$add"
           echo "result=$result" >> "$GITHUB_OUTPUT"
