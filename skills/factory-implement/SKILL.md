@@ -47,7 +47,17 @@ The factory updates labels based on your final line. Leave labels alone. In all 
 5. **Green gate.** The repo's full check command has passed on your final commit, after the review fixes. A check you haven't run counts as failing. Put its passing summary line in the PR body's Evidence.
 6. **Evidence.** The `pr` skill's Evidence is a before and after; screenshots are its best tier. When the change shows in the UI (a page looks, reads or counts differently, even by one number or word) and the repo's docs describe before/after screenshots, take them now, on your final commit, with the repo's script, and publish them for the PR as those docs say. A UI repo whose docs name no script gets one from your change: write it under `scripts/`, document it in `docs/agents/screenshots.md` and link that from `CLAUDE.md`, so the next run reuses it. Where the docs wait for the user to ask for the PR, opening it is that ask. Tests covering it are no reason to skip them: tests prove the code, screenshots show the owner what changed. Without such docs, the red and green test runs are the before and after. If the docs say how to take shots but not where to upload them, open the PR anyway, then put one line at the top of its body, above `## Problem`, saying the shots weren't published because the docs name no host. Don't bury that line in Evidence.
 7. Commit, push `agent/<n>` and open the PR with `gh pr create`. Write the body with the Skill tool's `pr` skill, with the screenshot rows from step 6 in its Evidence, and close or link the issue as **Owner steps** says. Above its `## Summary`, put a `## Problem` section: two or three plain sentences, in the app's domain language, that a reader who hasn't seen the issue understands. Say what was wrong or missing as the app's user meets it, then what is different once this merges. The Summary's diagram then shows how.
-   **Owner steps.** List every step your change leaves for the Owner: a live run, a secret, a host install, a decision you assumed. If there are any, add an `## Owner steps` section to the PR body with one `- [ ]` item each, write `Part of #<n>` and never a closing keyword (`Closes`, `Fixes`, `Resolves`) for the issue, so merging leaves it open. With none, write `Closes #<n>`. Run `scripts/pr-closing-check <body-file> <n>` where the repo has it.
+   **Owner steps.** The Owner's time is the scarcest thing in the factory, so leave them only what no agent can do:
+   - a secret or credential value;
+   - an approval an ADR keeps for the Owner, such as applying a `.github/workflows/` diff;
+   - a step that needs root, or the Owner's own login, on a host.
+
+   Everything else is yours, in this PR or in a follow-up issue you open:
+   - **A live run or verification.** Make it a check, a self-test or a scheduled job in this PR. If that is more than this ticket, open a follow-up issue for the agent work that automates it.
+   - **Text to post, an issue to file, work to split.** Post or file it yourself. Never ask the Owner to draft, copy, post or file anything.
+   - **A decision you assumed.** List it under `## Decisions I made` in the PR body, with no checkbox. The Owner's review of the PR covers it.
+
+   If true Owner steps remain, add an `## Owner steps` section to the PR body with one `- [ ]` item each, write `Part of #<n>` and never a closing keyword (`Closes`, `Fixes`, `Resolves`) for the issue, so merging leaves it open. With none, write `Closes #<n>`. Run `scripts/pr-closing-check <body-file> <n>` where the repo has it.
 8. Comment on the issue with the PR link, and when there are Owner steps, the same checklist, so the open issue shows what remains. The factory updates the labels. Print `FACTORY_RESULT: pr <url>`.
 
 ## Needs info
@@ -84,7 +94,7 @@ Only when the mode check printed `local`. You run in a container that holds no G
 
 - Never push, fetch or call the GitHub API, `gh` included: none of it works from here. The default branch is `origin/HEAD` (`git rev-parse --abbrev-ref origin/HEAD`).
 - Package registries are unreachable. The repo's dependencies are already installed, so skip install steps such as `uv sync` or `npm ci` (with uv, `uv run` works as the repo's docs say). If the work needs a new dependency, go to **Stuck** and name it.
-- In step 3, an instrumentation follow-up can't be opened from here: make it an **Owner steps** item that gives the follow-up issue's title and body.
+- You can't open an issue from here, so wherever you would (step 3's instrumentation follow-up, or one from **Owner steps**), write it to `$FACTORY_IMPLEMENT/followups/<short-name>.md`: a `# Title` line, then the body. The executor files each one once after the PR opens. It is never an Owner step.
 - In step 6, the red and green test runs are the before and after: screenshots can't be published from here.
 - In step 7, commit on `agent/<n>`, then write the PR title to `$FACTORY_IMPLEMENT/pr/title.txt` and the body from the `pr` skill to `$FACTORY_IMPLEMENT/pr/body.md`, with `Part of #<n>` or `Closes #<n>` as **Owner steps** says. The executor runs the repo's full check again on your last commit, then pushes the branch and opens the PR. A branch that changes `.github/workflows/` is not published.
 - In step 8, write the issue comment to `$FACTORY_IMPLEMENT/comment.md` only when there are Owner steps (the checklist); the executor posts it under the PR link. Print `FACTORY_RESULT: pr` without a URL.
