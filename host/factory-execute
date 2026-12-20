@@ -1195,6 +1195,16 @@ def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Ca
     return out
 
 
+BOARD_LABEL = {"audit": "report", "retro": "retro"}
+
+
+def label_added(gh: Callable[..., str], repo: str, n: int, label: str) -> str:
+    """The id of the latest event that added `label` to issue n ("0" when there is none), so a re-added label is a new run."""
+    ids = gh("api", "--paginate", f"repos/{repo}/issues/{n}/events?per_page=100",
+             "--jq", f'.[] | select(.event == "labeled" and .label.name == "{label}") | .id').split()
+    return max(ids, key=int, default="0")
+
+
 def local_audits(gh: Callable[..., str], repo: str, runner: Callable[[str, int], str], state: Path, clock: Callable[[], dt.datetime],
                  observe: "Observe") -> list[str]:
     """Audits each `report` and runs each `retro` waiting on the Board's repo, once the hosted `board` jobs are done, and reports each run under `board:<hour>`.
@@ -1206,6 +1216,14 @@ def local_audits(gh: Callable[..., str], repo: str, runner: Callable[[str, int],
         return ["a hosted board job is still running; skipped"]
     out = []
     for kind, n in waiting:
+        # Once per time the label was added, like the hosted job (it runs on the `labeled` event): a run that ends without a result releases
+        # the issue open, and it must not run again each tick. The Owner re-adds the label to run it again.
+        tried = state / "board-tried" / f"{repo.replace('/', '__')}-{kind}-{n}"
+        added = label_added(gh, repo, n, BOARD_LABEL[kind])
+        if tried.is_file() and tried.read_text().strip() == added:
+            continue
+        tried.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tried.write_text(added + "\n")
         try:
             res = runner(kind, n)
         except (Stop, run.Denied) as e:
@@ -3590,13 +3608,21 @@ def selftest() -> int:
         skipped = local_audits(busy, board_repo, runs_audit, astate, lambda: hour, lambda *a: aseen.append(a))
         check("a hosted board job still running holds the local audits", ran == [] and "still running" in skipped[0])
 
+        labelled: dict[str, str] = {}  # issue number -> the ids of its `labeled` events, as `gh api --jq` prints them
+
         class IdleGh(Hosted):
             def __call__(self, *a: str) -> str:
+                if a[:1] == ("api",):
+                    return labelled.get(a[2].split("/")[4], "7\n")
                 return json.dumps(bg.with_label(a)) if a[:2] == ("issue", "list") else super().__call__(*a)
         audit_lines = local_audits(IdleGh(), board_repo, runs_audit, astate, lambda: hour,
                                  lambda *a: aseen.append(a))
         check("two audits in one hour are two runs but one `board:<hour>` done, never a duplicate", ran == [3, 4] and len(audit_lines) == 2
               and aseen == [(board_repo, "board", 0, "board:2026-12-20T18", "done")])
+
+        again = local_audits(IdleGh(), board_repo, runs_audit, astate, lambda: hour, lambda *a: aseen.append(a))
+        check("a report already run for its label is not run again each tick (a run with no result leaves it open)", again == [] and ran == [3, 4])
+        labelled["3"] = labelled["4"] = "7\n9\n"
 
         def boom(kind: str, n: int) -> str:
             raise OSError("no")
@@ -3605,7 +3631,7 @@ def selftest() -> int:
             local_audits(IdleGh(), board_repo, boom, astate, lambda: hour, lambda *a: aseen.append(a))
         except OSError:
             crashed = True
-        check("a crashed audit is reported failed even after the hour's done run", crashed and aseen[-1] == (board_repo, "board", 0, "board:2026-12-20T18", "failed"))
+        check("a re-added label runs the report again; a crashed audit is reported failed even after the hour's done run", crashed and aseen[-1] == (board_repo, "board", 0, "board:2026-12-20T18", "failed"))
         check("a repo the Board was not cut over on reports nothing, and an audit refused is not a run",
               local_audits(IdleGh(), board_repo, lambda k, n: (_ for _ in ()).throw(Stop("refused")), cg_state("nocut"), lambda: hour, lambda *a: aseen.append(a))[0].endswith("not run (refused)")
               and len(aseen) == 2)
