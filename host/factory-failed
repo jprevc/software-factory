@@ -10,15 +10,20 @@ the last error line), at most MAX_NEW_PER_DAY a day across units; a fingerprint 
 filed, so a failed filing is retried by the next failure.
 The alert is rate-limited per unit: the first failure alerts, repeats inside the window (6 h, or
 FACTORY_FAILED_WINDOW_HOURS) are silent, and the first failure after it alerts again as a reminder.
-Always exits 0, so a broken notifier can't make the alert unit fail in turn.
+The original UNIT invocation always exits 0. For executor polls, --report-poll ROUTE sends only
+the route to --receive-poll on the Owner side. These modes exit nonzero on delivery failure.
 
 Standard library only.
 """
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
 import os
+import pwd
 import re
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -27,6 +32,8 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
+POLL_SOCKET = "/run/factory-poll-failure/report.sock"
+POLL_ROUTES = ("triage", "implement", "steward")
 NTFY = Path(os.environ.get("FACTORY_NTFY", Path.home() / ".local/bin/notify-ntfy.sh"))
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "factory-failed"
 WINDOW = float(os.environ.get("FACTORY_FAILED_WINDOW_HOURS", "6")) * 3600
@@ -83,7 +90,7 @@ def build_incident(unit: str, log: str, rl: ModuleType) -> tuple[str, str]:
 
 
 def file_incident(unit: str, log: str) -> str:
-    """'filed', or 'skipped' for a repeat or past the daily cap. Raises when filing fails."""
+    """Returns filed, duplicate or capped. Raises when filing fails."""
     rl = load_relay_module()
     path = STATE / "incidents.json"
     try:
@@ -95,8 +102,10 @@ def file_incident(unit: str, log: str) -> str:
         st["day"], st["count"] = today, 0
     st.setdefault("fingerprints", [])
     fp = fingerprint(unit, log, rl.scrub)
-    if fp in st["fingerprints"] or st["count"] >= rl.MAX_NEW_PER_DAY:
-        return "skipped"
+    if fp in st["fingerprints"]:
+        return "duplicate"
+    if st["count"] >= rl.MAX_NEW_PER_DAY:
+        return "capped"
     cfg = json.loads((rl.CONFIG_DIR / "apps.json").read_text())
     app = next(a for a in cfg["apps"] if a["name"] == "factory-host")
     token = subprocess.run([str(TOKEN_CMD)], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
@@ -123,11 +132,24 @@ def read_journal(unit: str) -> str:
 
 
 def main(unit: str) -> None:
-    """Files an incident for the failed unit, then sends its rate-limited alert; a filing failure is reported in the alert, not raised."""
-    log = read_journal(unit)
+    """Reports a failed Owner unit using its local journal."""
+    _report(unit, read_journal(unit))
+
+
+def _report(unit: str, log: str) -> bool:
+    """Serializes incident and reminder updates across simultaneous systemd services."""
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _deliver(unit, log)
+
+
+def _deliver(unit: str, log: str) -> bool:
+    """Returns whether an incident or notification succeeded or a repeat was suppressed."""
     filing = ""
     try:
-        file_incident(unit, log)
+        if file_incident(unit, log) == "capped":
+            filing = "Daily incident limit reached."
     except Exception as e:  # ntfy must still go out, and say so
         filing = f"Incident filing failed: {str(e)[:200]}"
         print(f"factory-failed: {filing}", file=sys.stderr)
@@ -138,17 +160,63 @@ def main(unit: str) -> None:
         last = None
     now = time.time()
     kind = decide_alert_kind(last, now, WINDOW)
-    if kind == "quiet" or not NTFY.exists():
-        return
+    if kind == "quiet":
+        return True
+    if not NTFY.exists():
+        return not filing
     head = f"{unit} is still failing" if kind == "reminder" else f"{unit} failed"
     note = f"\n{filing}" if filing else ""
     top = f"{head}{note}\n"
-    subprocess.run([str(NTFY), f"Factory: {head}", top + log[-max(MAX_CHARS - len(top), 0):], "high"], check=False)
-    STATE.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run([str(NTFY), f"Factory: {head}", top + log[-max(MAX_CHARS - len(top), 0):], "high"], check=False, timeout=30)
+    if result.returncode:
+        print("factory-failed: notifier failed", file=sys.stderr)
+        return not filing
     state.write_text(str(now))
+    return True
+
+
+def _send_poll_failure(route: str) -> None:
+    """Sends one route and requires an acknowledgement from the Owner service."""
+    if route not in POLL_ROUTES:
+        raise ValueError("unknown poll route")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(120)
+        connection.connect(POLL_SOCKET)
+        connection.sendall(route.encode())
+        connection.shutdown(socket.SHUT_WR)
+        if connection.recv(1) != b"+":
+            raise RuntimeError("Owner service did not acknowledge the failure")
+
+
+def _receive_poll_failure(connection: socket.socket) -> None:
+    """Checks the kernel peer identity and maps a bounded route to a fixed incident."""
+    connection.settimeout(5)
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    _, user_id, _ = struct.unpack("3i", credentials)
+    if user_id != pwd.getpwnam("factory-exec").pw_uid:
+        raise PermissionError("unexpected poll reporter")
+    with connection.makefile("rb") as request:
+        payload = request.read(max(map(len, POLL_ROUTES)) + 1)
+    for route in POLL_ROUTES:
+        if payload == route.encode():
+            unit = f"factory-execute-poll@{route}.service"
+            if not _report(unit, f"Poll failed. As factory-exec run journalctl --user -u {unit} for details."):
+                raise RuntimeError("could not deliver poll failure")
+            connection.sendall(b"+")
+            return
+    raise ValueError("invalid poll route")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--receive-poll"]:
+        with socket.socket(fileno=os.dup(0)) as incoming:
+            _receive_poll_failure(incoming)
+        sys.exit(0)
+    if sys.argv[1:2] == ["--report-poll"]:
+        if len(sys.argv) != 3:
+            sys.exit("expected --report-poll ROUTE")
+        _send_poll_failure(sys.argv[2])
+        sys.exit(0)
     try:
         if len(sys.argv) == 2:
             main(sys.argv[1])

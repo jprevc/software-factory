@@ -277,7 +277,47 @@ Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
 4. Once the route has proven itself, as `factory-exec`: `systemctl --user enable --now factory-execute-poll@ROUTE.timer`. Every 10 minutes it runs the route's poll for every repo cut over to it. It needs no ledger: a finished triage has no `needs-triage`, and a finished round has seen its feedback.
 5. **Rollback:** `host/factory-execute rollback OWNER/REPO ROUTE` stops the poll for the repo (disable the timer if no repo is left), then unset `FACTORY_LOCAL_ROUTES` or drop the route from it. The hosted router takes the route back at once. Owner feedback no local round consumed stays unconsumed, so the hosted steward answers it on its next event; `rollback` lists those PRs.
 
-**Escalation.** A local route reaches the Owner the way a hosted one does: a steward round that escalates posts one comment naming the Owner and labels the PR `ready-for-human`, which is what puts it in the dashboard's inbox; a stuck round or a failed triage leaves `ready-for-human` too. A poll that fails runs `factory-failed`, which files an incident.
+**Escalation.** A local route reaches the Owner the way a hosted one does: a steward round that escalates posts one comment naming the Owner and labels the PR `ready-for-human`, which is what puts it in the dashboard's inbox; a stuck round or a failed triage leaves `ready-for-human` too. When systemd marks a poll service failed, the executor reports its route to the Owner. Install the failure reporter below before enabling timers.
+
+### Poll failure notifications
+
+The executor sends one of `triage`, `implement` or `steward` over a dedicated Unix socket. The Owner service checks the peer uid, builds the unit name and points the Owner to the executor journal. The executor keeps its logs private. Only the Owner needs the Board configuration, GitHub credentials and ntfy helper. The regular incident fingerprint and daily limit apply. Repeated failures of a route share an incident fingerprint and ntfy reminds after six hours by default.
+
+**Owner account on the host.** From the updated checkout, run the usual `host/deploy-factory-host` installation first. Check that the existing `factory-host` entry in `~/.config/factory-relay/apps.json` points to the right repository. Install the system socket and its per-connection receiver once, updating the service if the Owner or home directory changes.
+
+```bash
+test -x ~/.local/bin/factory-failed && test -x ~/.local/bin/factory-github-token &&
+  test -x ~/.local/bin/notify-ntfy.sh && test -r ~/.config/factory-relay/apps.json &&
+  echo "Owner helpers present"
+```
+
+If the check passes, run the following as the Owner.
+
+```bash
+mkdir -p -m 700 ~/.local/state/factory-{failed,relay}
+sed -e "s|/home/OWNER|$HOME|g" -e "s|User=OWNER|User=$(id -un)|" \
+  host/systemd/system/factory-poll-failure@.service |
+  sudo tee /etc/systemd/system/factory-poll-failure@.service >/dev/null
+sudo install -m 644 host/systemd/system/factory-poll-failure.socket /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now factory-poll-failure.socket
+systemctl is-active factory-poll-failure.socket
+```
+
+**Executor account.** In the updated `factory-exec` checkout, install the reporter and refresh the poll template even if the timers are already installed. These commands leave disabled timers off.
+
+```bash
+mkdir -p ~/.local/bin ~/.config/systemd/user
+ln -sfn "$PWD/host/factory-execute" ~/.local/bin/factory-execute
+ln -sfn "$PWD/host/factory-failed" ~/.local/bin/factory-failed
+install -m 644 host/systemd/factory-execute-poll@.{service,timer} \
+  host/systemd/factory-poll-failed@.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+test -w /run/factory-poll-failure/report.sock && echo "Socket accessible"
+systemctl --user show factory-execute-poll@triage.service -p OnFailure
+```
+
+Expect `OnFailure=factory-poll-failed@triage.service`. The checks above send no alert. `scripts/check` exercises both ends with a temporary socket and stubbed delivery. Starting the reporter directly sends a **real** incident and notification. For a failed poll, inspect `journalctl --user -u factory-execute-poll@triage.service -u factory-poll-failed@triage.service` as the executor and `sudo journalctl -u 'factory-poll-failure@*.service'` as the Owner, substituting the affected route. If the receiver cannot acknowledge delivery, the reporter fails visibly. There is no background retry queue. A later failure retries any unsuccessful delivery.
 
 ### Owner prerequisites (#361)
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=Report a failed %i poll to the factory Owner
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-failed --report-poll %i
+TimeoutStartSec=130
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

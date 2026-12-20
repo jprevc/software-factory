@@ -343,6 +343,7 @@ echo "== factory-failed: the rate limit, a missing notifier, units tracked separ
 python3 -I - <<'PY'
 import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, tempfile
 tmp = pathlib.Path(tempfile.mkdtemp())
+os.environ["HOME"] = str(tmp)
 os.environ["XDG_STATE_HOME"] = str(tmp / "state")
 os.environ["FACTORY_NTFY"] = str(tmp / "notify.sh")
 loader = importlib.machinery.SourceFileLoader("ff", "host/factory-failed")
@@ -438,6 +439,68 @@ ff.main("nn.service")
 expect(len(filed) == n + 2, "filing works with no ntfy script")
 # the real script exits 0 with no config at all
 expect(run("z.service") == 0, "exits 0 when filing is impossible")
+# Exercise the real Unix socket with the current uid standing in for factory-exec.
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from types import SimpleNamespace
+ff.STATE = tmp / "poll-state"
+ff.POLL_SOCKET = str(tmp / "report.sock")
+ff.read_journal = lambda unit: sys.exit("poll receiver must never read the Owner journal")
+ff.NTFY.write_text(f'#!/bin/sh\necho "$1" >> {log}\n')
+ff.NTFY.chmod(0o755)
+log.unlink(missing_ok=True)
+filed.clear()
+
+def receive(listener):
+    with listener.accept()[0] as connection:
+        ff._receive_poll_failure(connection)
+
+with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(max_workers=4) as workers, \
+        patch.object(ff.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=os.getuid())):
+    listener.bind(ff.POLL_SOCKET)
+    listener.listen()
+    listener.settimeout(5)
+    # Two socket-activated receivers can run concurrently.
+    deliveries = [workers.submit(receive, listener) for _ in range(2)]
+    reports = [workers.submit(ff._send_poll_failure, "triage") for _ in range(2)]
+    for task in deliveries + reports:
+        task.result()
+    delivery = workers.submit(receive, listener)
+    ff._send_poll_failure("steward")
+    delivery.result()
+    expect(len(filed) == 2 and "poll@triage.service" in filed[0][1] and "poll@steward.service" in filed[1][1],
+           "an incident per route, even after a repeated report")
+    expect(log.read_text().count("poll@triage.service") == 1 and log.read_text().count("poll@steward.service") == 1,
+           "one notification per route inside the window")
+    Stub.broken = True
+    ff.NTFY.write_text("#!/bin/sh\nexit 1\n")
+    delivery = workers.submit(receive, listener)
+    try:
+        ff._send_poll_failure("implement")
+        expect(False, "no acknowledgement when both channels fail")
+    except RuntimeError:
+        pass
+    expect(isinstance(delivery.exception(), RuntimeError), "the receiver signals failed delivery")
+    Stub.broken = False
+    ff.NTFY.write_text(f'#!/bin/sh\necho "$1" >> {log}\n')
+    delivery = workers.submit(receive, listener)
+    ff._send_poll_failure("implement")
+    delivery.result()
+    expect(len(filed) == 3 and "poll@implement.service" in log.read_text(), "failed delivery can be retried")
+
+for payload, user_id, rejection in [(b"triage", os.getuid()+1, PermissionError), (b"other", os.getuid(), ValueError),
+                                    (b"implement extra text", os.getuid(), ValueError)]:
+    sender, receiver = socket.socketpair()
+    with sender, receiver, patch.object(ff.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=user_id)):
+        sender.sendall(payload)
+        sender.shutdown(socket.SHUT_WR)
+        try:
+            ff._receive_poll_failure(receiver)
+            expect(False, "only exact route names from the executor are accepted")
+        except rejection:
+            pass
+expect(len(filed) == 3 and len(log.read_text().splitlines()) == 3, "refused reports have no external effect")
 sys.exit(bad and 1)
 PY
 

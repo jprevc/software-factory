@@ -1,0 +1,14 @@
+[Unit]
+Description=Receive failed route names from the factory executor
+
+[Socket]
+ListenStream=/run/factory-poll-failure/report.sock
+SocketUser=root
+SocketGroup=factory-exec
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target
