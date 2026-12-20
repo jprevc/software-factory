@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 from django.utils import timezone
@@ -22,6 +23,12 @@ def owner_gate_off(request: pytest.FixtureRequest, settings: Settings) -> None:
     # Page tests don't carry the proxy's identity; tests marked owner_gate keep the gate on.
     if request.node.get_closest_marker("owner_gate") is None:
         settings.MIDDLEWARE = [m for m in settings.MIDDLEWARE if not m.endswith("OwnerMiddleware")]
+
+
+@pytest.fixture(autouse=True)
+def private_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # No test reads or writes the host's real factory-learn ledger.
+    monkeypatch.setenv("FACTORY_LEARN_LEDGER", str(tmp_path / "ledger.json"))
 
 
 @pytest.fixture(autouse=True)

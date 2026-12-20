@@ -471,6 +471,8 @@ The live trial on lead-finder is an Owner step on #307. `scripts/check` runs `fa
 
 `FACTORY_OWNER=<login> factory-learn ingest LEDGER < events.json` folds events in; `factory-learn gate LEDGER < candidate.json` checks a candidate. `scripts/check` runs `factory-learn selftest` (fixtures, no network). Starting it on live work is an Owner step that follows the Stage 5 acceptance and rollback conditions.
 
+**Live feed.** The Dashboard's `collect` (no new unit) reads the Owner's comments, reviews, closed PRs and `factory:` notes from the repos in `run-targets` and runs them through `ingest`, with `FACTORY_OWNER` (default: the Board's owner) as the Owner. The ledger is `~/.config/factory-learn/ledger.json` (`FACTORY_LEARN_LEDGER`). A closed PR's title stands for the rejected objective and solution. `initiative.route` calls `gate` before it queues anything: a repeat becomes a dismissed Investigation whose reason names the PR. A rejection keeps no evidence, so a candidate never counts as new evidence. The Metrics tab shows when the ledger last ingested and how many events.
+
 ## factory-improve: audit evidence links and limits on agent changes (Stage 5)
 
 `host/factory-improve links < records.json` groups recurring clarifications, rejections, retries, review findings, manual recoveries and low-yield investigations by topic. Each supporting record (`id`) counts once, however many lists it appears in, and the output holds ids and counts only, for the private Board.

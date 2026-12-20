@@ -17,7 +17,7 @@ from datetime import datetime
 
 from django.db import transaction
 
-from . import discovery
+from . import discovery, learn
 from .discovery import Config, Opportunity
 from .models import Investigation, SchedulerControl, Task
 
@@ -115,6 +115,10 @@ def route(repo: str, op: Opportunity, cfg: Config, *, revision: str, now: dateti
     key = hashlib.sha256(f"{op.area}|{digest}".encode()).hexdigest()[:12]
     with transaction.atomic():
         task: Task | None = None
+        if verdict.action in ("implement", "investigate"):
+            fine, why = learn.gate(repo, op)
+            if not fine:  # the Owner already rejected this work: kept as a dismissed Investigation with the reason, nothing queued
+                verdict = Verdict("dismiss", f"suppressed by factory-learn: {why}")
         if verdict.action in ("implement", "investigate"):
             if verdict.action == "implement" and number is None:
                 raise ValueError("implementing needs the issue number")

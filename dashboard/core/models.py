@@ -254,6 +254,18 @@ class Collection(models.Model):
         return f"collection {self.started_at:%F %T}"
 
 
+class LearnIngest(models.Model):
+    """One run of the live feedback ingest into the private `factory-learn` ledger: counts only, never the words."""
+
+    at = models.DateTimeField()
+    events = models.PositiveIntegerField(default=0)  # new to the ledger this run
+    fetched = models.PositiveIntegerField(default=0)  # read from GitHub, before the ledger dropped strangers and repeats
+    failed_repos = models.PositiveIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"learn ingest {self.at:%F %T}"
+
+
 class EtagCache(models.Model):
     """A GitHub response kept with its ETag so an unchanged URL costs no rate limit."""
 
