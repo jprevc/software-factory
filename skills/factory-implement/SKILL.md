@@ -9,13 +9,25 @@ You run with nobody watching, usually on a disposable GitHub Actions runner. Nob
 - your working directory is a checkout of the repo on branch `agent/<n>`, made from the default branch (`main` or `master`; `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` says which);
 - the issue is labelled `agent-working`.
 
-If `$FACTORY_BOARD` is set, the argument is an incident on the private factory board, not an issue in this repo: follow **Board incidents** wherever it differs from the steps.
+## Determine who publishes before starting
 
-If `$FACTORY_LOCAL` is set, you run in the factory's local executor with no GitHub access: follow **Local executor** wherever it differs from the steps.
+Run this in Bash once. Use its output for the whole run, including the final result.
 
-After you finish, the factory changes the issue's labels based on your `FACTORY_RESULT` line. Don't edit labels yourself.
+```bash
+if [ -n "${FACTORY_BOARD:-}" ]; then
+  echo board
+elif [ "${FACTORY_LOCAL:-}" = 1 ]; then
+  echo local
+else
+  echo hosted
+fi
+```
 
-You finish in exactly one of three ways: **PR opened**, **needs info** or **stuck**. Your last line of output is then `FACTORY_RESULT: pr <url>`, `FACTORY_RESULT: needs-info` or `FACTORY_RESULT: stuck`.
+- **hosted** — You publish. Skip **Board incidents** and **Local executor** entirely. Both hosted and local runs set `$FACTORY_IMPLEMENT`. On GitHub Actions the checkout disappears when you finish. Push the branch, open the PR and include its actual URL in `FACTORY_RESULT: pr <url>`. If publishing fails, follow **Stuck**. Never report a bare `FACTORY_RESULT: pr` here.
+- **board** — The argument names a private board incident. Follow **Board incidents** wherever it differs from the steps.
+- **local** — Follow **Local executor** wherever it differs from the steps.
+
+The factory updates labels based on your final line. Leave labels alone. In all modes, the other possible results are `FACTORY_RESULT: needs-info` and `FACTORY_RESULT: stuck`.
 
 ## Hard limits
 
@@ -54,7 +66,7 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
 
 ## Board incidents
 
-`factory-triage` already reproduced the incident and committed a red test on your branch, in the repo where the fix belongs.
+Only when the mode check printed `board`. `factory-triage` already reproduced the incident and committed a red test on your branch, in the repo where the fix belongs.
 
 - `$FACTORY_BOARD/repos.md` lists the app's repos. Your working directory is the main one; the others are cloned under `.factory/<name>` on the same branch. Work in the repo that holds the red test, and in another only if the fix needs it there too. Each repo's default branch is its `origin/HEAD`.
 - In step 1, read `$FACTORY_BOARD/issue.md`: the incident, with triage's ticket as a comment. The red test is your first acceptance criterion.
@@ -68,7 +80,7 @@ Commit what you have and push `agent/<n>`. Comment on the issue with what you tr
 
 ## Local executor
 
-You run in a container that holds no GitHub token, and the network reaches only the model provider. The executor wrote `$FACTORY_IMPLEMENT/issue.md` for step 1 and does every GitHub write itself once you finish.
+Only when the mode check printed `local`. You run in a container that holds no GitHub token, and the network reaches only the model provider. The executor wrote `$FACTORY_IMPLEMENT/issue.md` for step 1 and does every GitHub write itself once you finish.
 
 - Never push, fetch or call the GitHub API, `gh` included: none of it works from here. The default branch is `origin/HEAD` (`git rev-parse --abbrev-ref origin/HEAD`).
 - Package registries are unreachable. The repo's dependencies are already installed, so skip install steps such as `uv sync` or `npm ci` (with uv, `uv run` works as the repo's docs say). If the work needs a new dependency, go to **Stuck** and name it.
