@@ -2,21 +2,23 @@
 
 A repo gets discovery once its `triage` and `steward` routes are proven. lead-finder goes first; another repo follows once lead-finder
 passes every gate item. Each item is judged from `GateEvidence` rows, which this module collects from the Tasks and Investigations discovery
-already keeps (the `improve` item is recorded by `record`): an item is `passing` with a pass and no failure, `failing` with any failure,
+already keeps and from the weekly audits the dashboard stores (`improve`, which is factory-wide: any repo's evidence counts): an item is `passing` with a pass and no failure, `failing` with any failure,
 `waiting` with neither. A new failure pauses discovery (the Stage 5 rollback point; existing Tasks and PRs carry on) and puts one fixed
 sentence in the inbox. Nothing from GitHub or a Task's text reaches that sentence (ADR 0028's hostile-comment rule).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from django.utils import timezone
 
 from . import initiative, learn, rollout
 from .collect import bump_stamp
+from .local import FACTORY_REPO
 from .models import (
     DiscoveryRepo,
     GateEvidence,
     Investigation,
+    Report,
     RolloutRoute,
     SchedulerControl,
     Task,
@@ -29,6 +31,7 @@ ITEMS = {
     "learn": "A rejected PR not proposed again",
     "improve": "A self-improvement PR from the audit",
 }
+FACTORY_WIDE = ("improve",)  # judged on every repo's evidence: the audit improves the factory, not one app
 NEEDS = ("triage", "steward")  # the routes that must be proven before a repo gets discovery
 _SUPPRESSED = "suppressed by factory-learn"
 
@@ -57,6 +60,23 @@ def collect(*, now: datetime | None = None) -> int:
     for inv in Investigation.objects.filter(reason__startswith=_SUPPRESSED):
         again = Investigation.objects.filter(repo=inv.repo, area=inv.area, created_at__gt=inv.created_at, task__isnull=False).exists()
         new += record("learn", inv.repo, "fail" if again else "pass", f"learn:{inv.pk}", now=now)
+    new += _collect_improve(now)
+    return new
+
+
+def _collect_improve(now: datetime) -> int:
+    """The audit improves the factory itself: a changed item with a PR passes, and changes with no PR a day after the report fail. One row per week."""
+    new = 0
+    for report in Report.objects.exclude(audit=None):
+        audit = report.audit or {}
+        changed = [c for c in audit.get("changed") or [] if isinstance(c, dict)]
+        if not changed:
+            continue
+        key = f"improve:{report.week}"
+        if audit.get("pr") or any(c.get("pr") for c in changed):
+            new += record("improve", FACTORY_REPO, "pass", key, now=now)
+        elif (stamp := report.audit_at or report.filed_at) is not None and now - stamp > timedelta(days=1):
+            new += record("improve", FACTORY_REPO, "fail", key, now=now)
     return new
 
 
@@ -65,7 +85,8 @@ def status(*, repo: str | None = None) -> list[dict[str, str]]:
     rows = GateEvidence.objects.filter(repo=repo) if repo else GateEvidence.objects.all()
     out = []
     for item, label in ITEMS.items():
-        outcomes = set(rows.filter(item=item).values_list("outcome", flat=True))
+        scope = GateEvidence.objects.all() if item in FACTORY_WIDE else rows
+        outcomes = set(scope.filter(item=item).values_list("outcome", flat=True))
         state = "failing" if "fail" in outcomes else "passing" if "pass" in outcomes else "waiting"
         out.append({"item": item, "label": label, "state": state})
     return out
