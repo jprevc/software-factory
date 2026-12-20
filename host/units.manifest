@@ -1,0 +1,25 @@
+# The systemd user units the factory deploy installs. deploy-factory-host reads this at the vetted commit
+# (host/factory-install-units does the work), so adding a line here is the whole job of adding a unit.
+#
+#   <account> <unit> <mode>
+#
+# account  owner: the account that runs deploy-factory-host;  exec: factory-exec, reached through the sudoers
+#          line host/factory-bootstrap installs.
+# unit     a file name in host/systemd/, or an instance of a template (factory-execute-wake@triage.path comes
+#          from factory-execute-wake@.path). Instances are enabled; templates themselves are only installed.
+# mode     enabled: installed and `systemctl --user enable --now`;  installed: the file only.
+#
+# A line deleted from here is disabled, stopped and removed on the next deploy. Units that were never listed
+# are left alone.
+#
+# Every route has its wake path and poll timer. They are harmless without a cutover record: the executor
+# discards work for a route that has none.
+exec factory-execute-wake@.service installed
+exec factory-execute-poll@.service installed
+exec factory-poll-failed@.service installed
+exec factory-execute-wake@triage.path enabled
+exec factory-execute-wake@steward.path enabled
+exec factory-execute-wake@implement.path enabled
+exec factory-execute-poll@triage.timer enabled
+exec factory-execute-poll@steward.timer enabled
+exec factory-execute-poll@implement.timer enabled

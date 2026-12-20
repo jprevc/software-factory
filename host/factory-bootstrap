@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# factory-bootstrap: the one host step that needs root. Run it once, as the Owner, from the checkout:
+#
+#   host/factory-bootstrap [--dry-run]
+#
+# After it, every systemd user unit is installed by the factory's deploy (host/units.manifest), so a new
+# host service needs no Owner step. It does, and prints each one it changed:
+#   - /etc/tmpfiles.d/factory-wake.conf: the volatile wake queues, owned by you, writable by factory-exec;
+#   - /usr/local/libexec/factory-install-units: a root-owned copy of the helper the deploy runs as
+#     factory-exec (that account cannot read your home, so it cannot run the copy there);
+#   - /etc/sudoers.d/factory-deploy: the one line that lets you run that helper, and only that, as
+#     factory-exec without a password. Checked with visudo before it is put in place;
+#   - the poll-failure socket and its receiver in /etc/systemd/system, enabled.
+# Idempotent: a second run changes nothing and says so. Rerun it after a change to the helper, the wake queue
+# file or the system units (it says "changed" when it is needed). FACTORY_BOOTSTRAP_ROOT puts the files under
+# another directory and skips the systemctl and tmpfiles calls: the tests use it.
+set -euo pipefail
+
+DRY=${1:-}
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=${FACTORY_BOOTSTRAP_ROOT:-}
+OWNER=$(id -un)
+EXEC_ACCOUNT=${FACTORY_EXEC_ACCOUNT:-factory-exec}
+SUDO=${FACTORY_BOOTSTRAP_SUDO:-sudo}
+[[ $(id -u) == 0 && -z $ROOT ]] && SUDO=
+[[ $OWNER != root ]] || { echo "factory-bootstrap: run it as the Owner, not root: the sudoers line names the account" >&2; exit 1; }
+real() { [[ -z $ROOT ]]; }
+changes=()
+
+# put <content-file> <destination> <mode>: install it when it differs.
+put() {
+  local dest=$ROOT$2
+  if [[ -e $dest ]] && cmp -s "$1" "$dest"; then return 0; fi
+  changes+=("$2")
+  [[ $DRY == --dry-run ]] && return 0
+  if real; then $SUDO install -D -m "$3" -o root -g root "$1" "$dest"; else install -D -m "$3" "$1" "$dest"; fi
+}
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+sed "s/ OWNER / $OWNER /g" "$HERE/systemd/system/factory-wake.conf" >"$tmp/wake.conf"
+put "$tmp/wake.conf" /etc/tmpfiles.d/factory-wake.conf 644
+if real && [[ $DRY != --dry-run ]]; then $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/factory-wake.conf; fi
+
+put "$HERE/factory-install-units" /usr/local/libexec/factory-install-units 755
+
+printf '%s ALL=(%s) NOPASSWD: /usr/local/libexec/factory-install-units *\n' "$OWNER" "$EXEC_ACCOUNT" >"$tmp/sudoers"
+if command -v visudo >/dev/null; then
+  visudo -cf "$tmp/sudoers" >/dev/null || { echo "factory-bootstrap: the sudoers line did not validate; nothing written" >&2; exit 1; }
+fi
+put "$tmp/sudoers" /etc/sudoers.d/factory-deploy 440
+
+sed -e "s|/home/OWNER|$HOME|g" -e "s|User=OWNER|User=$OWNER|" "$HERE/systemd/system/factory-poll-failure@.service" >"$tmp/pf.service"
+put "$tmp/pf.service" /etc/systemd/system/factory-poll-failure@.service 644
+put "$HERE/systemd/system/factory-poll-failure.socket" /etc/systemd/system/factory-poll-failure.socket 644
+if real && [[ $DRY != --dry-run ]]; then
+  mkdir -p "$HOME/.local/state/factory-failed" "$HOME/.local/state/factory-relay"
+  chmod 700 "$HOME/.local/state/factory-failed" "$HOME/.local/state/factory-relay"
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable --now factory-poll-failure.socket
+fi
+
+verb=$([[ $DRY == --dry-run ]] && echo "would change" || echo "changed")
+if ((${#changes[@]})); then
+  echo "factory-bootstrap: $verb ${changes[*]}"
+else
+  echo "factory-bootstrap: nothing to change"
+fi
