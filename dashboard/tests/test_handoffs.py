@@ -123,3 +123,41 @@ def test_factory_session_reads_the_same_workspace_facts_as_the_dashboard(work: P
     (work / "dirty.txt").write_text("x")
     assert wrapper.RULE_GLOBS == handoffs.RULE_GLOBS and wrapper.HISTORY == handoffs.HISTORY
     assert wrapper.workspace_facts(str(work), ["plan.md", "missing.md"]) == handoffs.workspace_facts(work, artifacts=["plan.md", "missing.md"])
+
+
+def test_settle_uses_host_token_after_offline_takeover(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import patch
+
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    save(work)
+    args = ["--repo", REPO, "--directory", str(work)]
+    out = StringIO()
+    with patch("core.management.commands.session.mint_token") as mint:
+        with pytest.raises(CommandError, match="pending"):
+            call_command("session", "takeover", "--as", "s2", "--provider", "codex", "--offline", *args, stdout=out)
+        mint.assert_not_called()
+        mint.side_effect = OSError("no host credentials")
+        with pytest.raises(CommandError, match="pending"):
+            call_command("session", "settle", *args, stdout=out)
+        assert handoffs.pending_for("s2", REPO)
+
+        mint.side_effect = None
+        mint.return_value = "host-token"
+        with patch("core.management.commands.session.Client", return_value=FakeGitHub()) as client:
+            call_command("session", "settle", *args, stdout=out)
+            assert client.call_args.args[1] == "host-token"
+        assert not handoffs.pending_for("s2", REPO)
+        assert "status: verified" in out.getvalue()
+
+
+def test_explicit_handoff_token_skips_host_mint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import patch
+
+    from core.management.commands.session import Command
+
+    monkeypatch.setenv("GH_TOKEN", "explicit")
+    with patch("core.management.commands.session.mint_token") as mint:
+        client = Command()._client()
+        assert client and client.token == "explicit"
+        mint.assert_not_called()

@@ -6,6 +6,7 @@ are the Owner's and the scheduler's: no session credential opens them.
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from core import delegation, handoffs, model_setting, sessions
-from core.github import Client, TokenError, urllib_transport
+from core.github import Client, TokenError, mint_token, urllib_transport
 from core.models import WorkClaim
 
 
@@ -205,4 +206,10 @@ class Command(BaseCommand):
 
     def _client(self) -> Client | None:
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if not token:
+            try:
+                token = mint_token()
+            except (OSError, subprocess.SubprocessError):
+                # An unavailable host credential leaves the handoff pending for a later retry.
+                return None
         return Client(urllib_transport, token) if token else None
