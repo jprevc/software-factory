@@ -25,7 +25,16 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, evaluation, inbox, model_setting, numbers, policy, triage
+from . import (
+    capacity_store,
+    discovery,
+    evaluation,
+    inbox,
+    model_setting,
+    numbers,
+    policy,
+    triage,
+)
 from . import report as rep
 from .charts import (
     Lane,
@@ -51,6 +60,7 @@ from .models import (
     Collection,
     DisplaySettings,
     InboxEntry,
+    Investigation,
     Report,
     SchedulerControl,
     SettingsVersion,
@@ -80,6 +90,7 @@ TABS = [
     Tab("report", "Report", "/report"),
     Tab("tasks", "Tasks", "/tasks"),
     Tab("evaluation", "Evaluation", "/evaluation"),
+    Tab("investigations", "Investigations", "/investigations"),
     Tab("config", "Config", "/config"),
 ]
 
@@ -505,6 +516,22 @@ def evaluation_page(request: HttpRequest) -> HttpResponse:
         by = "group"
     context.update(comparison=evaluation.compare(evaluation.load_records(), by=by, now=timezone.now()), by=by, groupings=evaluation.GROUPINGS, thin=evaluation.THIN_SAMPLE, practical=int(evaluation.PRACTICAL_DIFFERENCE * 100))
     return render(request, "core/evaluation.html", context)
+
+
+def investigations(request: HttpRequest) -> HttpResponse:
+    """The Investigations tab: what each Sweep looked at, newest first, with its outcome, reason and where it led."""
+    context = _context("investigations")
+    cooldown = discovery.Config().cooldown
+    context["rows"] = [
+        {
+            "inv": i,
+            "revisit": i.created_at + cooldown,
+            "task_url": f"https://github.com/{i.task.repo}/issues/{i.task.number}" if i.task else "",
+            "waiting": i.outcome == "asked" and i.answered_at is None,
+        }
+        for i in Investigation.objects.select_related("task")[:200]
+    ]
+    return render(request, "core/investigations.html", context)
 
 
 @require_POST
