@@ -145,7 +145,9 @@ def hosted_job_active(gh: Callable[..., str], repo: str, named: Callable[[str], 
             if r["status"] not in ACTIVE:
                 continue
             jobs = json.loads(gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs"))["jobs"]
-            if any(named(j["name"]) for j in jobs):
+            # A workflow can still be active after its route job was skipped.
+            # Unknown or missing job status must continue to block a matching writer.
+            if any(named(j["name"]) and j.get("status") != "completed" for j in jobs):
                 return True
     except (ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return True
@@ -937,7 +939,7 @@ def drain_wakes(directory: Path) -> dict[str, float]:
 
 
 def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Callable[[str], Callable[[str, int], str]], state: Path,
-         *, hints: dict[str, float] | None = None) -> list[str]:
+         *, hints: dict[str, float] | None = None, sleep: Callable[[float], None] = time.sleep) -> list[str]:
     """One event batch or timer tick for the route: the work waiting in every repo that was cut over to it. No ledger: a finished item's label or seen mark ends it."""
     out = []
     for f in sorted((state / "cutover").glob(f"*/{route}.json")):
@@ -945,7 +947,12 @@ def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Ca
         if hints is not None and repo.lower() not in hints:
             continue
         gh = gh_for(repo)
-        if route_active(gh, repo, route):
+        busy = route_active(gh, repo, route)
+        if busy and hints is not None:
+            # GitHub can still be evaluating the hosted router for this same event.
+            sleep(5)
+            busy = route_active(gh, repo, route)
+        if busy:
             out.append(f"{repo}: a hosted {route} job is still running; skipped")
             continue
         out += [f"{repo}: {x}" for x in replay(repo, route, gh, runner_for(repo), state)]
@@ -2167,6 +2174,7 @@ def selftest() -> int:
             def __init__(self) -> None:
                 self.branch_runs: list[dict[str, Any]] = []
                 self.jobs: list[str] = []
+                self.job_status = "in_progress"
                 self.drain_after = 0
                 self.issues: list[dict[str, Any]] = []
                 self.prs: list[dict[str, Any]] = []
@@ -2178,7 +2186,7 @@ def selftest() -> int:
                     return json.dumps([{"databaseId": 1, "status": "in_progress" if self.jobs else "completed", "headSha": "s", "conclusion": None}]) \
                         if "--branch" not in a else json.dumps(self.branch_runs)
                 if a[:2] == ("run", "view"):
-                    return json.dumps({"jobs": [{"name": f"factory / x / {n}"} for n in self.jobs]})
+                    return json.dumps({"jobs": [{"name": f"factory / x / {n}", "status": self.job_status} for n in self.jobs]})
                 if a[:2] == ("issue", "list"):
                     want = a[a.index("--label") + 1]
                     return json.dumps([{"number": i["number"], "author": {"login": i.get("author", "acme")}, "labels": [{"name": x} for x in i["labels"]]} for i in self.issues if want in i["labels"]])
@@ -2242,6 +2250,7 @@ def selftest() -> int:
         cres = cutover(repo, "implement", cg, rn, cs, nap, now)
         check("a branch with no PR is reported, and a ready issue is replayed to implement", "reconcile: agent/9: a branch with no PR" in cres
               and not any("agent/3" in x for x in cres) and rn.calls == [("implement", 21)])
+        wake_runs = Runs()
         queue = tmp / "wake"
         queue.mkdir()
         marker = queue / repo.replace("/", ":")
@@ -2249,11 +2258,21 @@ def selftest() -> int:
         batch = drain_wakes(queue)
         marker.touch()
         cg.issues = [issue(23, "ready-for-agent", OWNER_LABEL), {**issue(24, "ready-for-agent"), "author": "outsider"}]
-        check("only cut-over routes and hinted repos wake", not poll("triage", lambda r: cg, lambda r: rn, cs, hints=batch)
-              and not poll("implement", lambda r: cg, lambda r: rn, cs, hints={"other/app": 0.0}))
-        check("local ready work wakes and a later hint survives", poll("implement", lambda r: cg, lambda r: rn, cs, hints=batch)
+        check("only cut-over routes and hinted repos wake", not poll("triage", lambda r: cg, lambda r: wake_runs, cs, hints=batch)
+              and not poll("implement", lambda r: cg, lambda r: wake_runs, cs, hints={"other/app": 0.0}))
+        check("local ready work wakes and a later hint survives", poll("implement", lambda r: cg, lambda r: wake_runs, cs, hints=batch)
               == [f"{repo}: replay implement #23: done"] and marker.exists())
-        rn.calls.pop()  # isolate the following cutover fixture
+        cg.jobs = ["unblocked"]
+        cg.job_status = "completed"
+        check("completed unblocked job in an active workflow does not block implementation", not route_active(cg, repo, "implement"))
+        cg.job_status = "queued"
+        check("queued job still blocks after a wake retry", poll("implement", lambda r: cg, lambda r: wake_runs, cs, hints=batch, sleep=lambda _: None)
+              == [f"{repo}: a hosted implement job is still running; skipped"])
+        sleeps.clear()
+        cg.drain_after = 1
+        check("wake retries once when the hosted router drains", poll("implement", lambda r: cg, lambda r: wake_runs, cs, hints=batch, sleep=nap)
+              == [f"{repo}: replay implement #23: done"] and sleeps == [5])
+        check("only eligible wake batches dispatch", wake_runs.calls == [("implement", 23), ("implement", 23)])
         cg.issues = [issue(7, "needs-info", OWNER_LABEL)]
         question = {"id": 1, "u": "acme-factory[bot]", "b": "<!-- factory-execute sandbox-7 needs-info -->"}
         cg.issue_comments = [question, {"id": 2, "u": "outsider", "b": "go"}]
