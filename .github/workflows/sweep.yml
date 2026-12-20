@@ -82,6 +82,7 @@ jobs:
           repositories: ${{ steps.prep.outputs.name }}
           permission-contents: read
           permission-issues: read
+          permission-pull-requests: read
 
       # The cap counts undecided Pitches only: open, labelled pitch, none of needs-triage, ready-for-agent, later.
       - name: Cap gate
@@ -130,6 +131,7 @@ jobs:
           GH_TOKEN: ${{ steps.swept.outputs.token }}
           FREE: ${{ steps.cap.outputs.free }}
         run: |
+          set -o pipefail
           d=$FACTORY_SWEEP
           mkdir -p "$d/open" "$d/declined" "$d/merged" "$d/pitches"
           render() { # an issue, with its comments
@@ -141,12 +143,13 @@ jobs:
             | jq -c '.[] | select(.stateReason == "NOT_PLANNED")' \
             | while IFS= read -r i; do render <<<"$i" > "$d/declined/issue-$(jq -r .number <<<"$i").md"; done
           since=$(date -u -d '30 days ago' +%Y-%m-%d)
-          gh pr list -R "$REPO" --state merged --search "merged:>=$since" --limit 200 --json number,title,body \
+          gh pr list -R "$REPO" --state merged --search "merged:>=$since" --limit 1000 --json number,title,body \
             | jq -c '.[]' | while IFS= read -r p; do
                 jq -r '"# PR #\(.number) \(.title)\n\n\(.body)"' <<<"$p" > "$d/merged/pr-$(jq -r .number <<<"$p").md"
               done
           enh=none
-          if [[ $(gh issue list -R "$REPO" --state open --label pitch --label enhancement --json number --jq length) != 0 ]]; then enh=open; fi
+          open_enhancements=$(gh issue list -R "$REPO" --state open --label pitch --label enhancement --json number --jq length)
+          if [[ $open_enhancements != 0 ]]; then enh=open; fi
           printf '%s\nenhancement %s\n' "$FREE" "$enh" > "$d/slots"
           echo "SWEPT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "inputs: $(find "$d/open" -type f | wc -l) open, $(find "$d/declined" -type f | wc -l) declined, $(find "$d/merged" -type f | wc -l) merged; slots $FREE, enhancement $enh"

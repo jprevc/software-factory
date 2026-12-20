@@ -790,6 +790,55 @@ STUB
   out=$(dispatch "@err"); [[ $out == "not started" ]] || { echo "gh error: $out"; exit 1; }
 )
 
+echo "== sweep: merged PR history distinguishes an empty result from a failed lookup"
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import os, subprocess, tempfile
+from pathlib import Path
+import yaml
+
+steps = yaml.safe_load(Path(".github/workflows/sweep.yml").read_text())["jobs"]["sweep"]["steps"]
+token = next(step["with"] for step in steps if step.get("id") == "swept")
+inputs = next(step for step in steps if step.get("name") == "Inputs for the agent")
+stub = """
+gh() {
+  case "$1 $2" in
+    "issue list")
+      if [[ $* == *"--jq length"* ]]; then
+        [[ $HISTORY != enhancement-error ]] || return 1
+        echo 0
+      else
+        echo '[]'
+      fi ;;
+    "pr list")
+      [[ $* == *"--state merged --search merged:>="* && $* == *"--limit 1000 "* ]] || return 2
+      case $HISTORY in
+        empty|enhancement-error) echo '[]' ;;
+        merged) echo '[{"number":42,"title":"Fix import","body":"Handles short rows"}]' ;;
+        denied) return 1 ;;
+      esac ;;
+    *) return 2 ;;
+  esac
+}
+"""
+for history in ("denied", "enhancement-error", "empty", "merged"):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        environment = dict(os.environ, FACTORY_SWEEP=directory, GITHUB_ENV=str(root / "env"),
+                           REPO="owner/app", FREE="3", HISTORY=history)
+        result = subprocess.run(["bash", "-e", "-c", stub + inputs["run"]], env=environment)
+        if history in ("denied", "enhancement-error"):
+            if result.returncode == 0 or (root / "slots").exists():
+                raise SystemExit(f"Sweep continued after a failed lookup: {history}")
+            continue
+        result.check_returncode()
+        files = {path.name: path.read_text().strip() for path in (root / "merged").iterdir()}
+        expected = {} if history == "empty" else {"pr-42.md": "# PR #42 Fix import\n\nHandles short rows"}
+        if files != expected:
+            raise SystemExit(f"Unexpected merged PR history: {files}")
+if token.get("permission-pull-requests") != "read" or "steps.swept.outputs.token" not in inputs["env"]["GH_TOKEN"]:
+    raise SystemExit("Sweep inputs need the swept token with pull request read access")
+PY
+
 echo "== usage-gate: over, under and missing readings with a stubbed claude"
 (
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
