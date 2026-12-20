@@ -319,23 +319,14 @@ Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
 
 The Owner's receiver coalesces deliveries into one empty file per repo and route. Issue activity wakes triage and implementation. An Owner reply after the current local question can resume a `needs-info` attempt. PRs, reviews, inline comments, completed workflows and default branch pushes wake stewardship. A closed PR also wakes implementation to check blockers. The executor discards hints for routes without a local cutover record. **Implementation needs its own cutover** even when triage adds `local-executor`.
 
-As the Owner, check the App subscriptions above, then install the volatile queues from the updated checkout. The root-owned parent keeps the account boundary fixed across reboots.
-
-```sh
-sed "s/ OWNER / $(id -un) /g" host/systemd/system/factory-wake.conf |
-  sudo tee /etc/tmpfiles.d/factory-wake.conf >/dev/null
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/factory-wake.conf
-```
+As the Owner, check the App subscriptions above, then run `host/factory-bootstrap` once (see [Host units](#host-units-and-the-bootstrap)). It creates the volatile queues; the root-owned parent keeps the account boundary fixed across reboots.
 
 Set `FACTORY_PING_WAKE_REPOS=OWNER/REPO` in the Owner's `~/.config/factory-relay/host.env` (comma-separated for multiple repos, empty by default). Run `systemctl --user restart factory-ping.service`. A queue write failure returns 503 and leaves the dashboard spool intact.
 
-As `factory-exec`, after installing the reporter below, substitute each active route for `triage`.
+The wake path and poll timer of every route are installed and enabled by the deploy. As `factory-exec`, check them and follow the journal:
 
 ```sh
-install -m 644 host/systemd/factory-execute-wake@.{path,service} ~/.config/systemd/user/
-systemctl --user daemon-reload
 route=triage
-systemctl --user enable --now factory-execute-wake@$route.path factory-execute-poll@$route.timer
 systemctl --user is-active factory-execute-wake@$route.path factory-execute-poll@$route.timer
 journalctl --user -fu factory-execute-wake@$route.service
 ```
@@ -344,40 +335,36 @@ The service waits two seconds to batch bursts. Manual runs, events and timers sh
 
 **Escalation.** A local route reaches the Owner the way a hosted one does: a steward round that escalates posts one comment naming the Owner and labels the PR `ready-for-human`, which is what puts it in the dashboard's inbox; a stuck round or a failed triage leaves `ready-for-human` too. When systemd marks a poll service failed, the executor reports its route to the Owner. Install the failure reporter below before enabling timers.
 
+### Host units and the bootstrap
+
+`host/units.manifest` is the one list of systemd user units the deploy keeps installed, one line each: `<account> <unit> <enabled|installed>`, where the account is `owner` or `exec` (`factory-exec`). `deploy-factory-host` runs after a green merge that an owner-merged PR produced (the same `factory-autodeploy` gate as every other deploy; a commit the Owner didn't merge changes nothing). From that commit it installs the listed units whose content differs, runs `daemon-reload`, runs `systemctl --user enable --now` on the `enabled` ones and restarts a changed timer or path. A unit deleted from the manifest is disabled, stopped and removed on the next deploy. Units that were never listed are left alone. It covers the wake path and poll timer of `triage`, `steward` and `implement`, and the failure reporter. A route with no cutover record keeps polling harmlessly: the executor discards its work.
+
+To add a host service, add its file to `host/systemd/` and a line to the manifest. There is no install step.
+
+`host/factory-bootstrap` is the one step that needs root, and the last manual host step. Run it as the Owner from the checkout, again whenever it reports a change is needed (`--dry-run` shows it). It prints each file it changed and says so when there is nothing to do:
+
+- `/etc/tmpfiles.d/factory-wake.conf`, and the queues under `/run/factory-wake`;
+- `/usr/local/libexec/factory-install-units`, a root-owned copy of the helper (`factory-exec` cannot read the Owner's home);
+- `/etc/sudoers.d/factory-deploy`: one line that lets the Owner run that helper as `factory-exec` without a password, validated with `visudo` first;
+- the poll-failure socket and receiver in `/etc/systemd/system`, enabled.
+
+Until it has run, a deploy installs the Owner's units, warns that `factory-exec`'s were not installed, and succeeds.
+
 ### Poll failure notifications
 
 The executor sends one of `triage`, `implement` or `steward` over a dedicated Unix socket. The Owner service checks the peer uid, builds the unit name and points the Owner to the executor journal. The executor keeps its logs private. Only the Owner needs the Board configuration, GitHub credentials and ntfy helper. The regular incident fingerprint and daily limit apply. Repeated failures of a route share an incident fingerprint and ntfy reminds after six hours by default.
 
-**Owner account on the host.** From the updated checkout, run the usual `host/deploy-factory-host` installation first. Check that the existing `factory-host` entry in `~/.config/factory-relay/apps.json` points to the right repository. Install the system socket and its per-connection receiver once, updating the service if the Owner or home directory changes.
+**Owner account on the host.** `host/factory-bootstrap` installs the system socket and its per-connection receiver (with your user and home) and enables it. Run it again after the Owner or the home directory changes. Check that the existing `factory-host` entry in `~/.config/factory-relay/apps.json` points to the right repository, and that these are present:
 
 ```bash
 test -x ~/.local/bin/factory-failed && test -x ~/.local/bin/factory-github-token &&
   test -x ~/.local/bin/notify-ntfy.sh && test -r ~/.config/factory-relay/apps.json &&
-  echo "Owner helpers present"
+  systemctl is-active factory-poll-failure.socket && echo "Owner helpers present"
 ```
 
-If the check passes, run the following as the Owner.
+**Executor account.** The deploy installs the reporter template and the poll units; nothing is run by hand except the check. The executor still needs `factory-execute` and `factory-failed` linked from its checkout (`ln -sfn "$PWD/host/factory-execute" ~/.local/bin/factory-execute`, the same for `factory-failed`).
 
 ```bash
-mkdir -p -m 700 ~/.local/state/factory-{failed,relay}
-sed -e "s|/home/OWNER|$HOME|g" -e "s|User=OWNER|User=$(id -un)|" \
-  host/systemd/system/factory-poll-failure@.service |
-  sudo tee /etc/systemd/system/factory-poll-failure@.service >/dev/null
-sudo install -m 644 host/systemd/system/factory-poll-failure.socket /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now factory-poll-failure.socket
-systemctl is-active factory-poll-failure.socket
-```
-
-**Executor account.** In the updated `factory-exec` checkout, install the reporter and refresh the poll template even if the timers are already installed. These commands leave disabled timers off.
-
-```bash
-mkdir -p ~/.local/bin ~/.config/systemd/user
-ln -sfn "$PWD/host/factory-execute" ~/.local/bin/factory-execute
-ln -sfn "$PWD/host/factory-failed" ~/.local/bin/factory-failed
-install -m 644 host/systemd/factory-execute-poll@.{service,timer} \
-  host/systemd/factory-poll-failed@.service ~/.config/systemd/user/
-systemctl --user daemon-reload
 test -w /run/factory-poll-failure/report.sock && echo "Socket accessible"
 systemctl --user show factory-execute-poll@triage.service -p OnFailure
 ```

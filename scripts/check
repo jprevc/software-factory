@@ -190,7 +190,7 @@ fi
 
 echo "== shellcheck: the deploy scripts"
 if command -v shellcheck >/dev/null; then
-  shellcheck host/deploy-factory-dashboard host/deploy-factory-host
+  shellcheck host/deploy-factory-dashboard host/deploy-factory-host host/factory-bootstrap host/factory-install-units
 else
   echo "shellcheck not installed: skipped here"
 fi

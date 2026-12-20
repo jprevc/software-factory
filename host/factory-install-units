@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# factory-install-units: install, update, enable and remove the systemd user units of ONE account from
+# the manifest. deploy-factory-host runs it for the owner directly and for factory-exec through sudo
+# (the one line host/factory-bootstrap puts in /etc/sudoers.d), so for factory-exec it runs from a
+# root-owned copy: that account cannot read the owner's home.
+#
+#   factory-install-units ACCOUNT SRC_DIR [--dry-run]
+#
+# ACCOUNT is owner or exec. SRC_DIR holds `manifest` and the unit files, exported from the vetted commit.
+# Only files whose content differs are written, each by rename. Units this script installed earlier
+# (~/.local/state/factory-units/ACCOUNT) and the manifest no longer lists are disabled, stopped and removed.
+# Names are checked: nothing outside the unit directory is ever written or removed.
+set -euo pipefail
+
+ACCOUNT=${1:?usage: factory-install-units ACCOUNT SRC_DIR [--dry-run]}
+SRC=${2:?usage: factory-install-units ACCOUNT SRC_DIR [--dry-run]}
+DRY=${3:-}
+[[ $ACCOUNT == owner || $ACCOUNT == exec ]] || { echo "factory-install-units: account must be owner or exec" >&2; exit 2; }
+UNITS=${FACTORY_UNITS:-$HOME/.config/systemd/user}
+STATE=${FACTORY_UNITS_STATE:-$HOME/.local/state/factory-units}/$ACCOUNT
+# A user manager needs this when we arrive through sudo.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+sc() { systemctl --user "$@"; }
+
+valid() { [[ $1 =~ ^[A-Za-z0-9_.:@-]+$ && $1 != .* && $1 =~ \.(service|timer|path|socket|target)$ ]]; }
+# file_of: the file in host/systemd/ a unit comes from (an instance comes from its template).
+file_of() {
+  local base=${1%.*} ext=${1##*.}
+  if [[ $base == *@* ]]; then echo "${base%%@*}@.$ext"; else echo "$1"; fi
+}
+
+enabled=() files=()
+while read -r acct unit mode extra; do
+  [[ -z ${acct:-} || $acct == \#* ]] && continue
+  [[ $acct == "$ACCOUNT" ]] || continue
+  [[ -z ${extra:-} && ( $mode == enabled || $mode == installed ) ]] || { echo "factory-install-units: bad manifest line: $acct $unit $mode ${extra:-}" >&2; exit 1; }
+  valid "$unit" || { echo "factory-install-units: bad unit name: $unit" >&2; exit 1; }
+  f=$(file_of "$unit")
+  [[ -f $SRC/$f ]] || { echo "factory-install-units: $f is in the manifest but not in the commit" >&2; exit 1; }
+  [[ " ${files[*]:-} " == *" $f "* ]] || files+=("$f")
+  # An instance (name@x.path) or a plain unit can be enabled; a template (name@.path) cannot.
+  if [[ $mode == enabled ]]; then enabled+=("$unit"); fi
+done <"$SRC/manifest"
+
+mkdir -p "$UNITS" "$(dirname "$STATE")"
+changed=() removed=()
+for f in "${files[@]:-}"; do
+  [[ -n $f ]] || continue
+  if [[ -e $UNITS/$f ]] && cmp -s "$SRC/$f" "$UNITS/$f"; then continue; fi
+  changed+=("$f")
+  [[ $DRY == --dry-run ]] && continue
+  tmp=$(mktemp "$UNITS/$f.XXXXXX"); cat "$SRC/$f" >"$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$UNITS/$f"
+done
+
+# What an earlier run installed and the manifest dropped.
+prev_files=() prev_enabled=()
+if [[ -r $STATE ]]; then
+  while read -r kind name; do
+    valid "$name" || continue
+    case $kind in
+      file) prev_files+=("$name") ;;
+      enabled) prev_enabled+=("$name") ;;
+    esac
+  done <"$STATE"
+fi
+for u in "${prev_enabled[@]:-}"; do
+  [[ -n $u && " ${enabled[*]:-} " != *" $u "* ]] || continue
+  removed+=("$u")
+  [[ $DRY == --dry-run ]] || sc disable --now "$u" || true
+done
+for f in "${prev_files[@]:-}"; do
+  [[ -n $f && " ${files[*]:-} " != *" $f "* ]] || continue
+  removed+=("$f")
+  [[ $DRY == --dry-run ]] || rm -f "$UNITS/$f"
+done
+
+if [[ $DRY != --dry-run ]]; then
+  if ((${#changed[@]} + ${#removed[@]})); then sc daemon-reload; fi
+  for u in "${enabled[@]:-}"; do
+    [[ -n $u ]] || continue
+    sc enable --now "$u"
+  done
+  # A timer or path whose file changed keeps its old definition until restarted.
+  for f in "${changed[@]:-}"; do
+    [[ $f == *.timer || $f == *.path ]] || continue
+    for u in "${enabled[@]:-}"; do
+      [[ -n $u && $(file_of "$u") == "$f" ]] && sc try-restart "$u"
+    done
+  done
+  {
+    for f in "${files[@]:-}"; do [[ -n $f ]] && echo "file $f"; done
+    for u in "${enabled[@]:-}"; do [[ -n $u ]] && echo "enabled $u"; done
+  } >"$STATE.tmp"
+  mv -f "$STATE.tmp" "$STATE"
+fi
+
+verb=$([[ $DRY == --dry-run ]] && echo "would change" || echo "changed")
+echo "factory-install-units ($ACCOUNT): $verb ${changed[*]:-nothing}; removed ${removed[*]:-nothing}; enabled ${#enabled[@]}"

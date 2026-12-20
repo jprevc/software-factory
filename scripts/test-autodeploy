@@ -114,4 +114,63 @@ echo "FACTORY_CHECKOUT=$H/co-app" >"$E"; echo "FACTORY_SSH_HOST=mine" >>"$E"
 hostdeploy >/dev/null
 expect '[[ $(cat "$E") == "FACTORY_CHECKOUT=$H/co-app"$'"'"'\n'"'"'"FACTORY_SSH_HOST=mine" ]]' "an existing host.env was changed"
 
+echo "-- host units: install, update, enable, remove a dropped unit (fake systemctl), and the bootstrap"
+UH=$T/units; mkdir -p "$UH/bin" "$UH/work/host/systemd"
+printf '#!/bin/sh\necho "$*" >>"%s/sc.log"\n' "$UH" >"$UH/bin/systemctl"; chmod +x "$UH/bin/systemctl"
+g init -q -b main "$UH/work"; cp "$ROOT/host/factory-install-units" "$UH/work/host/"
+printf '[Unit]\nDescription=a v1\n' >"$UH/work/host/systemd/a@.timer"
+printf '[Unit]\nDescription=a svc\n' >"$UH/work/host/systemd/a@.service"
+printf '[Unit]\nDescription=b v1\n' >"$UH/work/host/systemd/b.path"
+printf 'exec a@.service installed\nexec a@x.timer enabled\nexec b.path enabled\nowner a@y.timer enabled\n' >"$UH/work/host/units.manifest"
+g -C "$UH/work" add -A; g -C "$UH/work" commit -q -m one
+git clone -q "$UH/work" "$UH/co"
+uh() { HOME=$UH PATH=$UH/bin:$PATH FACTORY_CHECKOUT=$UH/co FACTORY_BIN=$UH/bin2 FACTORY_UNITS=$UH/ou FACTORY_UNITS_STATE=$UH/st \
+  FACTORY_EXEC_RUN="env FACTORY_UNITS=$UH/eu" FACTORY_EXEC_HELPER=${UHELPER:-$UH/helper} "$ROOT/host/deploy-factory-host" "$@" 2>&1; }
+cp "$ROOT/host/factory-install-units" "$UH/helper"
+: >"$UH/sc.log"; uh --dry-run >/dev/null
+expect '[[ ! -s $UH/sc.log && ! -e $UH/eu/a@.timer ]]' "dry run installed or called systemctl: $(cat "$UH/sc.log")"
+uh >/dev/null
+expect '[[ -e $UH/eu/a@.timer && -e $UH/eu/a@.service && -e $UH/eu/b.path && ! -e $UH/eu/b.timer ]]' "exec units not installed"
+expect '[[ -e $UH/ou/a@.timer && $(ls "$UH/ou" | grep -c .) -ge 1 ]]' "owner units not installed"
+expect 'grep -qx -- "--user daemon-reload" "$UH/sc.log"' "no daemon-reload"
+expect 'grep -qx -- "--user enable --now a@x.timer" "$UH/sc.log" && grep -qx -- "--user enable --now b.path" "$UH/sc.log"' "units not enabled: $(cat "$UH/sc.log")"
+expect 'grep -qx -- "--user enable --now a@y.timer" "$UH/sc.log"' "owner unit not enabled"
+expect '! grep -q -- "enable --now a@.service" "$UH/sc.log"' "a template was enabled"
+echo "-- update: only the changed file is rewritten, and restarted"
+: >"$UH/sc.log"; printf '[Unit]\nDescription=b v2\n' >"$UH/work/host/systemd/b.path"
+g -C "$UH/work" commit -q -am two; g -C "$UH/co" pull -q
+uh >/dev/null
+expect 'grep -q v2 "$UH/eu/b.path" && grep -qx -- "--user try-restart b.path" "$UH/sc.log"' "update not applied: $(cat "$UH/sc.log")"
+expect '! grep -q try-restart.a@x "$UH/sc.log"' "unchanged unit restarted"
+echo "-- a unit the manifest drops is disabled and removed; unlisted units stay"
+touch "$UH/eu/mine.service"; : >"$UH/sc.log"
+printf 'exec a@.service installed\nexec a@x.timer enabled\nowner a@y.timer enabled\n' >"$UH/work/host/units.manifest"
+g -C "$UH/work" commit -q -am three; g -C "$UH/co" pull -q
+uh >/dev/null
+expect 'grep -qx -- "--user disable --now b.path" "$UH/sc.log" && [[ ! -e $UH/eu/b.path && -e $UH/eu/mine.service ]]' "dropped unit not removed: $(cat "$UH/sc.log")"
+echo "-- a missing helper or sudoers line warns and the deploy still finishes"
+UHELPER=$UH/nope out=$(uh) || out="rc=$? $out"
+expect '[[ $out == *"run host/factory-bootstrap"* && $out != rc=* ]]' "no warning: $out"
+echo "-- an unreviewed commit never reaches the host deploy (autodeploy gate)"
+setup hu
+printf '#!/bin/sh\ntouch "%s/ran"\n' "$H" >"$H/deploy"
+g -C "$H/work-app" commit -q --allow-empty -m direct; g -C "$H/work-app" push -q origin HEAD:main
+run >/dev/null
+expect '[[ ! -e $H/ran ]]' "an unmerged commit ran the deploy"
+echo "-- factory-bootstrap: files, sudoers line, idempotent"
+BR=$T/boot
+bs() { FACTORY_BOOTSTRAP_ROOT=$BR HOME=$T/bh "$ROOT/host/factory-bootstrap" "$@" 2>&1; }
+mkdir -p "$T/bh"
+out=$(bs --dry-run); expect '[[ ! -e $BR && $out == *"would change"* ]]' "bootstrap dry run: $out"
+out=$(bs); expect '[[ $out == *"changed /etc/tmpfiles.d/factory-wake.conf"* ]] && [[ -x $BR/usr/local/libexec/factory-install-units ]]' "bootstrap did not install: $out"
+expect 'grep -qx "$(id -un) ALL=(factory-exec) NOPASSWD: /usr/local/libexec/factory-install-units \*" "$BR/etc/sudoers.d/factory-deploy"' "sudoers line wrong: $(cat "$BR"/etc/sudoers.d/factory-deploy)"
+expect 'grep -q "d /run/factory-wake/triage 0770 $(id -un) factory-exec" "$BR/etc/tmpfiles.d/factory-wake.conf"' "tmpfiles not rendered"
+out=$(bs); expect '[[ $out == "factory-bootstrap: nothing to change" ]]' "second run changed something: $out"
+
+echo "-- the real manifest: every listed unit exists in host/systemd"
+RS=$T/real; mkdir -p "$RS"; cp "$ROOT"/host/systemd/*.* "$RS/"; cp "$ROOT/host/units.manifest" "$RS/manifest"
+for a in owner exec; do
+  out=$(HOME=$T/rh PATH=$UH/bin:$PATH FACTORY_UNITS=$T/rh-u FACTORY_UNITS_STATE=$T/rh-s "$ROOT/host/factory-install-units" $a "$RS" --dry-run 2>&1) || { echo "autodeploy: manifest ($a): $out"; bad=1; }
+done
+
 exit $bad
