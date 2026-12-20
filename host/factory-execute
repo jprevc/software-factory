@@ -656,7 +656,7 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
                 log = gh("run", "view", str(failing["id"]), "-R", repo, "--log-failed")
                 (ctx / "ci" / f"{failing['id']}.log").write_text("\n".join(log.splitlines()[-150:]))
             ws = fresh_dir(sdir / "workspace", box)
-            run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+            run.git(ws, "clone", "-q", "--no-local", str(repo_dir), ".")
             run.git(ws, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
             run.git(ws, "remote", "set-head", "origin", default)
             bot = f"{owner}-factory[bot]"
@@ -691,12 +691,14 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
             elif ahead:
                 # Each fix is checked on the new head, in a fresh container with no network, before anything is pushed.
                 work = fresh_dir(sdir / "check", box)
-                run.git(work, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+                run.git(work, "clone", "-q", "--no-local", str(repo_dir), ".")
+                # The host can read the fresh clone only until the container takes ownership.
+                checked_head = run.git(work, "rev-parse", "HEAD").strip()
                 box.own(work, agent=True)
                 passed, tail = box.check(image, work, command)
                 private_text(sdir / "check.log", tail)
                 try:
-                    stew.validate(rnd, run.git(repo_dir, "rev-parse", "HEAD").strip(), run.git(work, "rev-parse", "HEAD").strip(), passed)
+                    stew.validate(rnd, run.git(repo_dir, "rev-parse", "HEAD").strip(), checked_head, passed)
                     result["kind"] = "pushed"
                 except stew.Denied as e:
                     result["kind"] = "stuck"
@@ -1398,6 +1400,9 @@ def selftest() -> int:
         def check(self, image: str, work: Path, command: str) -> tuple[bool, str]:
             self.w.containers.append("check")
             self.w.checked = g(work, "rev-parse", "HEAD").strip()
+            # Model the private container checkout without requiring Docker or a second uid.
+            # Even a privileged test runner must not be able to use this path after the check.
+            work.rename(work.with_name(f"checked-{len(self.w.containers)}"))
             return self.w.check_passes, "1 failed" if not self.w.check_passes else "all passed"
 
         def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
