@@ -127,6 +127,9 @@ JSON
 )
 [[ $(jq -c '[.[].id]' <<<"$out") == "[1,2,4,5]" ]] || { echo "steward-feed filter with allowed actors wrong: $out"; exit 1; }
 
+echo "== retirement inventory: every workflow job, schedule, variable and secret has an entry"
+uv run --quiet --no-project --with pyyaml python3 -I scripts/test-retirement
+
 echo "== pr-closing-check: a PR body with Owner steps never closes its issue"
 scripts/pr-closing-check selftest
 

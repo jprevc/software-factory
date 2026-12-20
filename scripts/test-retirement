@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Fails when a workflow job, schedule, variable or secret has no entry in docs/retirement.md.
+
+An entry is the name in backticks: `file.yml#job`, `file.yml cron <expr>`, `VARIABLE` or `SECRET`.
+Run with `uv run --no-project --with pyyaml` (scripts/check does).
+"""
+
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+root = Path(__file__).resolve().parent.parent
+doc = (root / "docs" / "retirement.md").read_text()
+listed = set(re.findall(r"`([^`\n]+)`", doc))
+
+wanted: set[str] = set()
+for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+    text = path.read_text()
+    data = yaml.safe_load(text)
+    wanted.update(f"{path.name}#{job}" for job in data["jobs"])
+    triggers = data.get(True) or data.get("on") or {}
+    if isinstance(triggers, dict):
+        wanted.update(f"{path.name} cron {s['cron']}" for s in triggers.get("schedule", []))
+    wanted.update(re.findall(r"\b(?:secrets|vars)\.(\w+)", text))
+for path in sorted((root / ".github" / "actions").glob("*/action.yml")):
+    wanted.update(re.findall(r"\b(?:secrets|vars)\.(\w+)", path.read_text()))
+
+missing = sorted(wanted - listed)
+if missing:
+    print("docs/retirement.md has no entry for:")
+    for name in missing:
+        print(f"  `{name}`")
+    sys.exit(1)
+print(f"retirement inventory covers {len(wanted)} names")
