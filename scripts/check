@@ -188,6 +188,16 @@ if command -v systemd-analyze >/dev/null; then
 fi
 [ "$bad" = 0 ]
 
+echo "== factory-scheduler.service: restarts, keeps workers across a restart, sets the worker command, is deployed"
+u=host/systemd/factory-scheduler.service
+grep -q '^Restart=' "$u" || { echo "$u: no Restart="; bad=1; }
+grep -qx 'KillMode=process' "$u" || { echo "$u: a restart would kill the running worker (needs KillMode=process)"; bad=1; }
+grep -qE '^Environment="FACTORY_WORKER_COMMAND=%h/\.local/bin/factory-execute worker"$' "$u" || { echo "$u: FACTORY_WORKER_COMMAND is not the repo-managed worker"; bad=1; }
+grep -q 'manage.py scheduler run' "$u" || { echo "$u: does not run manage.py scheduler run"; bad=1; }
+grep -qx 'owner factory-scheduler.service enabled' host/units.manifest || { echo "host/units.manifest does not enable factory-scheduler.service"; bad=1; }
+grep -q 'SCHEDULER' host/deploy-factory-dashboard || { echo "deploy-factory-dashboard does not restart the scheduler"; bad=1; }
+[ "$bad" = 0 ]
+
 echo "== shellcheck: the deploy scripts"
 if command -v shellcheck >/dev/null; then
   shellcheck host/deploy-factory-dashboard host/deploy-factory-host host/factory-bootstrap host/factory-install-units

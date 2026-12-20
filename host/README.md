@@ -28,6 +28,12 @@ The Owner does these steps; an agent can't:
    The URL is `https://bosgame.<tailnet>.ts.net:8443/github`.
 4. On the factory's GitHub App (Settings, Developer settings, GitHub Apps): set the webhook URL to that URL, the webhook secret to the contents of the secret file, and subscribe to the events `issues`, `issue_comment`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `workflow_run` and `push`. Mark the webhook active.
 
+## factory-scheduler: starts queued Tasks
+
+`factory-scheduler.service` runs `manage.py scheduler run` from the deployed checkout, with `FACTORY_WORKER_COMMAND=%h/.local/bin/factory-execute worker` set in the unit (a line in `host.env` overrides it). `host/units.manifest` lists it, so `deploy-factory-host` installs, enables and restarts it like the other units; `deploy-factory-dashboard` stops it while the database migrates and starts it again after, also on a rollback. The unit has `KillMode=process`: a restart ends only the scheduler, never a running worker, and the new scheduler finds that worker by its ref and honours the claim it made, so no Task starts twice.
+
+Journal: `journalctl --user -u factory-scheduler -f`. Pause it with `cd ~/Documents/git/software-factory/dashboard && uv run --no-sync python manage.py scheduler pause "reason"`; `scheduler resume` lifts it. A pause lives in the database and survives a restart: it stops new starts, not running work.
+
 ## factory-dashboard-collect-item: the targeted collection
 
 A systemd `.path` unit starts `manage.py collect --pings ~/.local/state/factory-ping/queue` whenever the spool is not empty. It fetches only the Work item or Run each file names, writes it, moves the change stamp, and leaves the 60 s `collect` timer untouched. Below the rate-limit threshold it deletes the files and fetches nothing: the timer covers them. The journal has one line per item: `journalctl --user -u factory-dashboard-collect-item`. After each run the service waits 3 s, so a burst of Pings is drained in a few runs and never reaches systemd's start limit (5 starts in 10 s), which would fail the `.path` unit until `systemctl --user reset-failed`.

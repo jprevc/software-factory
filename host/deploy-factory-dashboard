@@ -26,6 +26,7 @@ DB=${FACTORY_DASHBOARD_DB:-$HOME/.local/state/factory-dashboard/db.sqlite3}
 HEALTH=http://localhost:8600/healthz
 SERVICE=factory-dashboard.service
 TIMER=factory-dashboard-collect.timer
+SCHEDULER=factory-scheduler.service
 
 git -C "$CHECKOUT" fetch -q origin "$BRANCH"
 prev=$(git -C "$CHECKOUT" rev-parse HEAD)
@@ -65,11 +66,14 @@ rollback() {
   systemctl --user restart "$SERVICE" || true
 }
 
-# The timer always comes back, whatever happened.
-trap 'systemctl --user start "$TIMER" || true' EXIT
+# The timer and the scheduler always come back, whatever happened. The scheduler's unit has KillMode=process,
+# so stopping it leaves a running worker alone; the restarted scheduler finds that worker again and honours
+# its claim, and starts nothing twice. Before the unit is installed the start just fails.
+trap 'systemctl --user start "$TIMER" || true; systemctl --user start "$SCHEDULER" 2>/dev/null || true' EXIT
 
 dash "$UV" sync --locked --no-dev
 systemctl --user stop "$TIMER"
+systemctl --user stop "$SCHEDULER" 2>/dev/null || true   # not while the database migrates
 mkdir -p "$(dirname "$DB")"
 if [[ -f $DB ]]; then
   rm -f "$backup"
