@@ -4,7 +4,8 @@ Description=Factory outside check: the boundaries hold and the last hosted probe
 
 [Service]
 Type=oneshot
+EnvironmentFile=-%h/.config/factory-relay/host.env
 # Exit 1 means a check failed and the dashboard already paused the rollout and opened the inbox entry; only a crash is a unit failure.
 SuccessExitStatus=1
-ExecStart=%h/.local/bin/factory-outside-check host
+ExecStart=/bin/sh -c 'exec "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/host/factory-outside-check" host'
 TimeoutStartSec=5min

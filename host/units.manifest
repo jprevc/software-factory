@@ -30,5 +30,7 @@ exec factory-execute-poll@update.timer enabled
 exec factory-execute-poll@sweep.timer enabled
 exec factory-execute-poll@board.timer enabled
 owner factory-scheduler.service enabled
+owner factory-outside-check.service installed
+owner factory-outside-check.timer enabled
 exec-bin factory-execute
 exec-bin factory-failed
