@@ -123,6 +123,9 @@ def test_read_host(tmp_path: Path) -> None:
     assert got["unit:factory-relay"] == UnitState("success", "0", "", "active")
     assert got["push"] == PushState("active")
     assert got["paused:autodeploy-paused-web"] == {} and got["relay"] == {"filed_count": 3}
+    assert "drill" not in got and "unit:factory-drill" in got
+    (tmp_path / "drill.json").write_text('{"ok": true, "checks": []}')
+    assert read_host(tmp_path, tmp_path, run=systemctl)["drill"] == {"ok": True, "checks": []}
 
 
 def test_store_host_writes_the_same_json_for_every_row_kind() -> None:

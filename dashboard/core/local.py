@@ -19,7 +19,7 @@ from .models import Deploy, Event, HostState, Report, Run, WorkItem
 
 # The dashboard's own deploy only fires when dashboard/ changed, so this repo's PRs end at merged.
 FACTORY_REPO = os.environ.get("FACTORY_REPO") or "jprevc/software-factory"  # host.env sets it
-UNITS = ("factory-relay", "factory-autodeploy")
+UNITS = ("factory-relay", "factory-autodeploy", "factory-drill")
 _BLOCK = re.compile(r"<!--\s*factory-audit:(\S+) (.*?)-->", re.S)
 
 
@@ -145,7 +145,7 @@ def _systemctl(args: list[str]) -> str:
 
 
 def read_host(config: Path, relay: Path, *, run: Runner = _systemctl) -> dict[str, HostRow]:
-    """The rows to store: unit:<name>, push, paused:<flag> and relay."""
+    """The rows to store: unit:<name>, push, paused:<flag>, relay and drill."""
     rows: dict[str, HostRow] = {}
     for unit in UNITS:
         try:
@@ -163,6 +163,9 @@ def read_host(config: Path, relay: Path, *, run: Runner = _systemctl) -> dict[st
     relay_state = _json(relay / "relay.json")
     if relay_state is not None:
         rows["relay"] = relay_state
+    drill = _json(relay / "drill.json")  # factory-drill's last result: check names and PASS/FAIL, nothing else
+    if drill is not None:
+        rows["drill"] = drill
     return rows
 
 

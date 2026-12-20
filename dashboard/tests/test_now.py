@@ -190,6 +190,21 @@ def test_line_status_has_a_row_for_units_apps_incidents_and_the_report() -> None
                     "Push": "down:Down", "Incidents": "down:1 open", "Report": "good:Healthy"}
 
 
+def test_recovery_drill_line_names_each_failing_check() -> None:
+    def line() -> str:
+        html = body().split('id="h-lines"', 1)[1]
+        row = re.search(r'class="line line-(\w+)">(?:(?!class="line ).)*?class="name">Recovery drill <span class="m">([^<]+)</span>', html, re.S)
+        assert row
+        return f"{row[1]}:{row[2]}"
+
+    assert "Recovery drill" not in body()
+    row = HostState.objects.create(key="drill", value={"ok": True, "at": "2026-12-20T05:00:00+00:00", "checks": [{"name": "replay: x", "ok": True}]}, updated_at=NOW)
+    assert line() == "good:all 1 checks PASS, 2026-12-20"
+    row.value = {"ok": False, "checks": [{"name": "replay: x", "ok": True}, {"name": "restore: y", "ok": False}]}
+    row.save()
+    assert line() == "down:FAIL: restore"
+
+
 @pytest.mark.parametrize("active,state,note", [
     ("active", "Healthy", "receiver up"), ("inactive", "Down", "Cards update every 60 s"),
     ("failed", "Down", "Cards update every 60 s"), ("unknown (OSError)", "Down", "Cards update every 60 s")])

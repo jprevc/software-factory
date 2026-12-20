@@ -446,6 +446,18 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 
 `host/factory-recover` decides what an interrupted implementation does next, from what survived: it checks each recorded write against the remote (reuse what landed, redo what never left, escalate anything ambiguous), renews an expired token in a fresh attempt, switches provider only for Automatic work, and keeps one finite whole-task budget (agent attempts, switches, resets). Infrastructure faults pause the run without charging an attempt; an ambiguous write or a spent budget stops it for the Owner, with the reason in the record's `stop`. `host/factory-recover selftest` runs the fixtures against a local bare repo; `scripts/check` runs it.
 
+## factory-drill: the weekly recovery drill (Stage 8)
+
+`factory-drill run` (weekly, `factory-drill.timer`, enabled by `host/units.manifest`, so a deploy installs it and nothing is left for the Owner) practises the runbook on disposable copies and prints PASS or FAIL per check:
+
+1. **replay**: the executor is offline while events arrive, then back. Each waiting item runs once, a repeated event runs nothing, and the route stays cut over.
+2. **restore**: the private records (the database with the migrated Board history, and the config directories) are backed up with `factory-backup`'s own code, encrypted to a throwaway key, restored into an empty directory, checked against the manifest and left marked `RESTORED-UNRECONCILED` and paused. The live database is only read; the copy lives in an owner-only temporary directory that is removed.
+3. **pause**: on that copy, `manage.py drill` queues a Task and shows nothing starts while paused; the resume changes the copy only, and the live database is compared before and after.
+4. **ambiguous**: an effect the remote cannot confirm (unknown, conflict or no answer) reaches the Owner as "Owner action required" and is neither reused nor redone (ADR 0021).
+5. **rollback**: every hosted route job in `factory.yml` is held back by `FACTORY_LOCAL_ROUTES` and nothing hands a route back by itself; `factory-execute rollback` ends a route's polling; `deploy-factory-host` pinned to an older sha puts that revision back (a throwaway origin, stubbed `systemctl` and `sudo`).
+
+A FAIL exits 1, so `factory-drill.service` (`OnFailure=factory-failed@%n.service`) files an incident and alerts, which is how it reaches the Owner's inbox. The result (check names and PASS/FAIL only) goes to `~/.local/state/factory-relay/drill.json`, which the dashboard reads into Status as **Recovery drill**. The drill runs against this host's records and a repository fixture, never a real repository. `host/factory-drill selftest` runs the same checks against fixtures, including a broken one; `scripts/check` runs it.
+
 ## factory-review: one independent advisory review (Stage 2)
 
 `host/factory-review` prepares and records the single review an implementation gets before the Owner sees its PR.

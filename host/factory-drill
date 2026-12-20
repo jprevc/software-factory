@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""factory-drill: the weekly recovery drill (Stage 8). It practises the runbook on disposable copies and says PASS or FAIL per check.
+
+  factory-drill run        Run every check against this host's records (a copy: the live database is only read) and a
+                           disposable repository fixture. Prints PASS or FAIL per check, writes the result for the dashboard's
+                           Status tab and exits 1 on any FAIL, so factory-drill.service's OnFailure= files the incident
+                           and sends the alert (the Owner's inbox).
+  factory-drill selftest   The same checks against fixtures: a migrated empty database, a throwaway repository. scripts/check runs it.
+
+The checks:
+  1. replay        The executor is offline while events arrive, then back: each waiting item is replayed once, a repeat
+                   of the event runs nothing again, and the route stays cut over (nothing handed it back to the hosted router).
+  2. restore       A backup of the private records (config and the whole database, Board history included) is encrypted to
+                   a throwaway key, restored into an empty directory, checked against its manifest and left paused and
+                   marked unreconciled.
+  3. pause         On that copy only: a queued Task does not start while paused, and resuming changes the copy, never the
+                   live database.
+  4. ambiguous     A write whose result the remote cannot confirm reaches the Owner (reconciliation), is never redone and
+                   never reused on a guess (ADR 0021).
+  5. rollback      No workflow or script hands a route back to hosted by itself; `factory-execute rollback` ends a route's
+                   polling; deploy-factory-host reinstalls an older, known-good revision.
+
+Settings (environment): FACTORY_BACKUP_DB and FACTORY_BACKUP_CONFIG_DIRS (as factory-backup), FACTORY_CHECKOUT (the factory checkout,
+default ~/Documents/git/software-factory), FACTORY_DRILL_DASHBOARD (the command that runs the dashboard's manage.py, default
+`<checkout>/dashboard/.venv/bin/python manage.py`), FACTORY_DRILL_RESULT (default ~/.local/state/factory-relay/drill.json).
+
+Output carries check names, counts and error kinds, never a record, a key or a remote. The temporary directory is owner-only and removed.
+
+Standard library only (it loads the factory's other host scripts from beside itself).
+"""
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+DEFAULT_RESULT = HOME / ".local/state/factory-relay/drill.json"
+ROUTES = ("triage", "implement", "update", "steward")
+RCLONE_STUB = """#!/usr/bin/env bash
+case "$1" in
+  copyto) mkdir -p "$(dirname "$3")"; cp "$2" "$3" ;;
+  lsf) ls "$2" ;;
+esac
+"""
+
+
+def load(name: str) -> Any:
+    """A sibling host script as a module."""
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, str(HERE / name.replace("_", "-"))))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Failed(Exception):
+    """A check that did not hold; the message names what, never data."""
+
+
+def need(ok: bool, what: str) -> None:
+    """Raises Failed(what) unless ok."""
+    if not ok:
+        raise Failed(what)
+
+
+# ---- 1. replay ----
+
+def check_replay(work: Path) -> str:
+    """Events that arrive while the executor is offline are replayed once when it is back."""
+    ex = load("factory_execute")
+    repo, route, state = "drill/disposable", "triage", work / "executor"
+    issues = [{"number": n, "labels": [{"name": "needs-triage"}], "author": {"login": "drill"}} for n in (1, 2)]
+
+    def gh(*args: str) -> str:
+        need(args[:2] == ("issue", "list"), "the replay asked GitHub for more than the waiting issues")
+        return json.dumps(issues if args[args.index("--label") + 1] == "needs-triage" else [])
+
+    ran: list[int] = []
+
+    def runner(kind: str, number: int) -> str:
+        ran.append(number)
+        return "pr"
+
+    ex.run.write_private(ex.cutover_file(state, repo, route), {"repo": repo, "route": route, "since": "drill", "replayed": []})
+    need(ran == [], "the offline executor ran something")
+    for _ in range(2):  # the executor comes back; the same event is delivered again
+        ex.replay(repo, route, gh, runner, state, ex.cutover_record(state, repo, route))
+    need(sorted(ran) == [1, 2], f"each waiting event must replay once, got {len(ran)} run(s)")
+    issues.append({"number": 3, "labels": [{"name": "needs-triage"}], "author": {"login": "drill"}})  # one more arrived meanwhile
+    ex.replay(repo, route, gh, runner, state, ex.cutover_record(state, repo, route))
+    need(sorted(ran) == [1, 2, 3], "a later event did not replay exactly once")
+    need(ex.cutover_record(state, repo, route) is not None, "the route did not stay cut over")
+    return "3 events, 3 runs"
+
+
+# ---- 2 and 3. restore, pause ----
+
+def dashboard_command(env: Mapping[str, str]) -> tuple[list[str], Path]:
+    """The command that runs the dashboard's manage.py, and the directory to run it in."""
+    checkout = Path(env.get("FACTORY_CHECKOUT") or HOME / "Documents/git/software-factory")
+    cmd = shlex.split(env.get("FACTORY_DRILL_DASHBOARD") or f"{checkout}/dashboard/.venv/bin/python manage.py")
+    return cmd, checkout / "dashboard"
+
+
+def live_state(db: Path) -> tuple[Any, ...]:
+    """What a resume on the copy must never change in the live database: the pause row and the Task count."""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        pause = con.execute("SELECT paused FROM core_schedulercontrol WHERE id = 1").fetchone()
+        return (pause, con.execute("SELECT COUNT(*) FROM core_task").fetchone())
+    finally:
+        con.close()
+
+
+def check_restore(work: Path, env: Mapping[str, str]) -> tuple[str, Path]:
+    """Backs up the private records, restores them into an empty directory and checks them; returns the note and the copy's database."""
+    fb = load("factory_backup")
+    gnupg, store, dest = work / "gnupg", work / "offsite", work / "restored"
+    gnupg.mkdir(mode=0o700)
+    store.mkdir()
+    stub = work / "rclone"
+    stub.write_text(RCLONE_STUB)
+    stub.chmod(0o700)
+    recipient = "drill@factory.invalid"
+    gpg_env = {**os.environ, "GNUPGHOME": str(gnupg)}
+    try:
+        subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", recipient, "default", "default", "never"],
+                       check=True, capture_output=True, env=gpg_env, timeout=120)
+        cfg = {k: v for k, v in env.items() if k in ("FACTORY_BACKUP_DB", "FACTORY_BACKUP_CONFIG_DIRS")}
+        cfg.update({"FACTORY_BACKUP_RECIPIENT": recipient, "FACTORY_BACKUP_REMOTE": str(store), "FACTORY_BACKUP_RCLONE": str(stub)})
+        saved = os.environ.get("GNUPGHOME")
+        os.environ["GNUPGHOME"] = str(gnupg)
+        try:
+            name = fb.make_backup(cfg)
+            summary = fb.restore(cfg, store / name, dest)
+        finally:
+            if saved is None:
+                os.environ.pop("GNUPGHOME", None)
+            else:
+                os.environ["GNUPGHOME"] = saved
+    except fb.BackupError as e:
+        raise Failed(f"backup or restore failed: {e}") from e
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Failed(f"could not run gpg: {type(e).__name__}") from e
+    finally:
+        subprocess.run(["gpgconf", "--homedir", str(gnupg), "--kill", "gpg-agent"], check=False, capture_output=True)
+    need((dest / fb.MARKER).is_file(), "the restore is not marked unreconciled")
+    counts = fb.table_counts(dest / fb.DB_NAME)
+    need("core_boardrecord" in counts, "the Board history table is missing from the restore")
+    return f"{summary['files']} files, {summary['tables']} tables, {counts['core_boardrecord']} Board records", dest / fb.DB_NAME
+
+
+def check_pause(copy: Path, live: Path, env: Mapping[str, str]) -> str:
+    """On the restored copy a queued Task does not start while paused; resuming there leaves the live database alone."""
+    cmd, cwd = dashboard_command(env)
+    before = live_state(live)
+    done = subprocess.run([*cmd, "drill"], cwd=cwd, env={**os.environ, "FACTORY_DASHBOARD_DB": str(copy)}, capture_output=True, text=True, timeout=300)
+    try:
+        results = json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as e:
+        raise Failed(f"the dashboard's drill command did not answer (exit {done.returncode})") from e
+    bad = [k for k, ok in results.items() if not ok]
+    need(done.returncode == 0 and not bad, "scheduler check failed: " + ", ".join(bad or ["exit " + str(done.returncode)]))
+    need(live_state(live) == before, "the live database changed")
+    return ", ".join(results)
+
+
+# ---- 4. ambiguous write ----
+
+def check_ambiguous() -> str:
+    """A write the remote cannot confirm goes to the Owner: it is neither redone nor reused."""
+    rc = load("factory_recover")
+    now = dt.datetime(2026, 1, 1, 12, tzinfo=dt.UTC)
+    both = {"claude": {"eligible": True, "capacity": True}}
+
+    def boom(e: Mapping[str, Any]) -> str:
+        raise OSError("the remote did not answer")
+
+    for seen in (lambda e: "unknown", lambda e: "conflict", boom):
+        rec = rc.run.new_record("drill-1", {"provider": "claude", "model": "a"}, {"provider": "claude", "model": "a"}, [], [], "high", now)
+        rec["budget"] = rc.new_budget()
+        rc.add_effect(rec, "push", "push", "agent/1")
+        plan = rc.reconcile(rec, seen)
+        need(plan == {"reuse": [], "redo": [], "ambiguous": ["push"]}, "an unconfirmed write was reused or redone")
+        decision = rc.decide(rec, "automatic", "claude", both, None, plan)
+        need(decision["action"] == "owner" and rc.describe(rec).startswith("Owner action required"), "an ambiguous write did not reach the Owner")
+    return "unknown, conflict and no answer all stop for the Owner"
+
+
+# ---- 5. no failover, rollback ----
+
+def check_rollback(work: Path, checkout: Path) -> str:
+    """Nothing hands a route back by itself; rollback ends a route's polling and the host can go back to an older revision."""
+    router = checkout / ".github/workflows/factory.yml"
+    text = router.read_text() if router.is_file() else ""
+    for route in ROUTES:
+        need(f"vars.FACTORY_LOCAL_ROUTES), ',{route},')" in text, f"the hosted {route} job is not held back by FACTORY_LOCAL_ROUTES")
+    ex = load("factory_execute")
+    repo, state = "drill/disposable", work / "rollback"
+    ex.run.write_private(ex.cutover_file(state, repo, "triage"), {"repo": repo, "route": "triage", "since": "drill", "replayed": []})
+    said = " ".join(ex.rollback(repo, "triage", lambda *a: "[]", state))
+    need(ex.cutover_record(state, repo, "triage") is None and "FACTORY_LOCAL_ROUTES" in said, "rollback did not end the route's polling")
+    return deploy_rollback(work, HERE / "deploy-factory-host")
+
+
+def deploy_rollback(work: Path, deploy: Path) -> str:
+    """A throwaway origin with two revisions of a host script: deploying the older one puts that revision back."""
+    root = work / "deploy"
+    home, stubs = root / "home", root / "stubs"
+    stubs.mkdir(parents=True)
+    for name, body in (("systemctl", "exit 0"), ("sudo", "exit 1")):
+        (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stubs / name).chmod(0o700)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{stubs}:{os.environ['PATH']}", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+           "FACTORY_CHECKOUT": str(root / "clone"), "FACTORY_HOST_ENV": str(root / "host.env"), "FACTORY_BRANCH": "main",
+           "GIT_AUTHOR_NAME": "d", "GIT_AUTHOR_EMAIL": "d@d", "GIT_COMMITTER_NAME": "d", "GIT_COMMITTER_EMAIL": "d@d"}
+    env.pop("FACTORY_DEPLOY_SHAS", None)
+
+    def git(*args: str, cwd: Path | None = None) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+    git("init", "-q", "--bare", "-b", "main", str(root / "known/software-factory.git"))
+    git("clone", "-q", str(root / "known/software-factory.git"), str(root / "clone"))
+    clone, probe, shas = root / "clone", root / "clone/host/factory-probe", []
+    probe.parent.mkdir()
+    for rev in ("known-good", "newer"):
+        probe.write_text(f"#!/bin/sh\necho {rev}\n")
+        probe.chmod(0o755)
+        git("add", "-A", cwd=clone)
+        git("commit", "-q", "-m", rev, cwd=clone)
+        shas.append(git("rev-parse", "HEAD", cwd=clone))
+    git("push", "-q", "origin", "HEAD:main", cwd=clone)
+
+    def deployed(pin: str | None) -> str:
+        run_env = {**env, **({"FACTORY_DEPLOY_SHAS": f"known/software-factory={pin}"} if pin else {})}
+        done = subprocess.run(["bash", str(deploy)], env=run_env, capture_output=True, text=True, timeout=120)
+        need(done.returncode == 0, f"deploy-factory-host exited {done.returncode}")
+        return subprocess.run([str(home / ".local/bin/factory-probe")], capture_output=True, text=True, timeout=10).stdout.strip()
+
+    need(deployed(None) == "newer", "the deploy did not install the newest revision")
+    need(deployed(shas[0]) == "known-good", "the deploy did not go back to the known-good revision")
+    return "newer, then back to the known-good revision"
+
+
+# ---- the drill ----
+
+def drill(env: Mapping[str, str], work: Path) -> list[tuple[str, bool, str]]:
+    """Runs the five checks. A check that raises is a FAIL with its message; the rest still run."""
+    results: list[tuple[str, bool, str]] = []
+
+    def step(name: str, fn: Callable[[], str]) -> str | None:
+        try:
+            note = fn()
+        except Failed as e:
+            results.append((name, False, str(e)))
+        except Exception as e:  # a fixture that broke is a failed drill, never a skipped one
+            results.append((name, False, f"{type(e).__name__}"))
+        else:
+            results.append((name, True, note))
+            return note
+        return None
+
+    fb = load("factory_backup")
+    live = Path(env.get("FACTORY_BACKUP_DB") or fb.DEFAULT_DB)
+    checkout = Path(env.get("FACTORY_CHECKOUT") or HOME / "Documents/git/software-factory")
+    step("replay: each event once after an outage", lambda: check_replay(work))
+    copy: list[Path] = []
+
+    def restore() -> str:
+        note, path = check_restore(work, env)
+        copy.append(path)
+        return note
+
+    step("restore: private records restored, reconciled and held", restore)
+
+    def pause() -> str:
+        need(bool(copy), "no restored copy")
+        return check_pause(copy[0], live, env)
+
+    step("pause: nothing starts, resume only on the copy", pause)
+    step("ambiguous: a write nobody can confirm reaches the Owner", check_ambiguous)
+    step("rollback: no hosted failover, back to a known-good revision", lambda: check_rollback(work, checkout))
+    return results
+
+
+def report(results: list[tuple[str, bool, str]], path: Path | None) -> int:
+    """Prints PASS or FAIL per check, writes the dashboard's copy (names and notes only) and returns the exit status."""
+    for name, ok, note in results:
+        print(("PASS " if ok else "FAIL ") + name + (f" ({note})" if note else ""))
+    ok = all(r[1] for r in results)
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "ok": ok,
+                                   "checks": [{"name": n, "ok": o} for n, o, _ in results]}))
+        os.replace(tmp, path)
+    return 0 if ok else 1
+
+
+def run_drill(env: Mapping[str, str], result: Path | None) -> int:
+    """One drill in a private temporary directory that is removed afterwards."""
+    work = Path(tempfile.mkdtemp(prefix="factory-drill-"))
+    work.chmod(0o700)
+    try:
+        return report(drill(env, work), result)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---- selftest ----
+
+def selftest() -> int:
+    """The drill against fixtures: it passes on a healthy one and fails, check by check, on a broken one."""
+    bad: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        print(("PASS " if ok else "FAIL ") + name)
+        if not ok:
+            bad.append(name)
+
+    repo = HERE.parent
+    with tempfile.TemporaryDirectory(prefix="factory-drill-selftest-") as tmp:
+        root = Path(tmp)
+        dash = f"uv run --quiet --locked --project {repo}/dashboard python manage.py"
+        db = root / "db.sqlite3"
+        base = {**os.environ, "FACTORY_DASHBOARD_DB": str(db)}
+        subprocess.run([*shlex.split(dash), "migrate", "-v", "0"], cwd=repo / "dashboard", env=base, check=True, capture_output=True, timeout=600)
+        subprocess.run([*shlex.split(dash), "shell", "-c",
+                        "from core.models import BoardRecord, Task; "
+                        "BoardRecord.objects.create(board='o/board', number=1, kind='incident', content_hash='x'); "
+                        "Task.objects.create(repo='o/r', number=1, request_id='issue')"],
+                       cwd=repo / "dashboard", env=base, check=True, capture_output=True, timeout=300)
+        conf = root / "conf"
+        conf.mkdir()
+        (conf / "app.json").write_text('{"owner": "me"}')
+        env = {"FACTORY_BACKUP_DB": str(db), "FACTORY_BACKUP_CONFIG_DIRS": str(conf), "FACTORY_CHECKOUT": str(repo), "FACTORY_DRILL_DASHBOARD": dash}
+        result = root / "drill.json"
+
+        work = root / "w1"
+        work.mkdir()
+        before = live_state(db)
+        results = drill(env, work)
+        check("a healthy fixture passes all five checks", len(results) == 5 and all(r[1] for r in results))
+        rc = report(results, result)
+        saved = json.loads(result.read_text())
+        check("the result for the dashboard has a PASS per check and no notes", rc == 0 and saved["ok"] and len(saved["checks"]) == 5
+              and all(set(c) == {"name", "ok"} for c in saved["checks"]))
+
+        check("the live database was only read", live_state(db) == before and before[1] == (1,))
+
+        broken = dict(env, FACTORY_BACKUP_DB=str(root / "missing.sqlite3"))
+        work = root / "w2"
+        work.mkdir()
+        results = drill(broken, work)
+        failed = [r[0].split(":")[0] for r in results if not r[1]]
+        check("a missing database fails restore and pause, and the other checks still run", failed == ["restore", "pause"])
+        check("a failed drill exits 1 and says FAIL", report(results, result) == 1 and json.loads(result.read_text())["ok"] is False)
+
+        wrong = dict(env, FACTORY_CHECKOUT=str(root / "nowhere"))
+        work = root / "w3"
+        work.mkdir()
+        failed = [r[0].split(":")[0] for r in drill(wrong, work) if not r[1]]
+        check("a checkout whose router lacks the route gates fails rollback", "rollback" in failed)
+    print("FAIL: " + ", ".join(bad) if bad else "all fixtures pass")
+    return 1 if bad else 0
+
+
+def main(argv: list[str]) -> int:
+    """The command line."""
+    if argv[:1] == ["selftest"]:
+        return selftest()
+    if argv[:1] == ["run"] and len(argv) == 1:
+        fb = load("factory_backup")
+        env = {**fb.settings(), **{k: v for k, v in os.environ.items() if k.startswith(("FACTORY_BACKUP_", "FACTORY_CHECKOUT", "FACTORY_DRILL_"))}}
+        return run_drill(env, Path(os.environ.get("FACTORY_DRILL_RESULT") or DEFAULT_RESULT))
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
