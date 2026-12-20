@@ -828,8 +828,8 @@ UNPOLLED = ("update", "sweep", "board")
 ITEMS = (*ROUTES, *UNPOLLED)
 # What `items` offers the rollout: only items with a local run, so a cutover never stops the hosted job with nothing local to replace it.
 # An UNPOLLED item joins once its local run writes outcomes under `<item>:<YYYY-MM-DDTHH>`; until then the controller leaves it waiting.
-# `update` runs from a push wake (and each poll tick, in case a wake was missed) and `sweep` reports when a Sweep Task ends. `board` is a local audit of each `report` issue and retro of each `retro` issue (`local_audits`), but stays out of OFFERED until the cutover piece adds it.
-OFFERED = (*ROUTES, "update", "sweep")
+# `update` runs from a push wake (and each poll tick, in case a wake was missed) and `sweep` reports when a Sweep Task ends. `board` is a local audit of each `report` issue and retro of each `retro` issue (`local_audits`); both report under `board:<hour>`.
+OFFERED = (*ROUTES, "update", "sweep", "board")
 # `sweep` is the pitch sweep only: the security sweep has no local run (its findings never leave Actions), so it stays hosted whatever the variable says.
 ROUTE_JOB = {"triage": r"triage \(\d+\)", "implement": r"(implement \(\d+\)|unblocked)", "steward": r"steward \(\d+[,)]",
              "update": r"(?:^|/ )update$", "sweep": r"(?:^|/ )sweep \(", "board": r"(?:^|/ )(?:route|(?:audit|retro) \(\d+\))$"}  # the Board's own triage and implement belong to those routes
@@ -3310,7 +3310,7 @@ def selftest() -> int:
                 raise AssertionError(a)
 
         check("the executor accepts every item the rollout can move", ITEMS == ("implement", "triage", "steward", "update", "sweep", "board"))
-        check("`items` offers only the items with a local run", OFFERED == ("implement", "triage", "steward", "update", "sweep"))
+        check("`items` offers only the items with a local run", OFFERED == ("implement", "triage", "steward", "update", "sweep", "board"))
         hg = Hosted()
         hg.runs = [(1, "2026-12-20T18:10:00Z", "completed", [("sweep (acme/app)", "success"), ("security-sweep (acme/app)", "success"), ("list", "success")]),
                    (2, "2026-12-20T18:20:00Z", "completed", [("update / update", "success")]),
@@ -3423,6 +3423,24 @@ def selftest() -> int:
               stops(lambda: cutover(repo, "update", cg, rn, cg_state("upd"), lambda s: None, now, timeout=0), "still running")
               and cutover(repo, "board", cg, rn, cg_state("brd"), nap, now)[0].startswith("drain:"))
         cg.jobs = []
+        # `board` offered: its hosted and local runs share one key, and an incident still goes to the triage and implement routes.
+        bstate, bseen = cg_state("boardcut"), []
+        hb = Hosted()
+        hb.runs = [(7, "2026-12-20T18:29:00Z", "completed", [("audit (9)", "success"), ("route", "success")])]
+        bcut = cutover_file(bstate, factory_repo, "board")
+        bcut.parent.mkdir(parents=True)
+        run.write_private(bcut, {"repo": factory_repo, "route": "board", "since": "x", "replayed": []})
+        report_local(bstate, factory_repo, "board", "done", hosted_now, lambda *a: bseen.append(a))
+        hosted_key = next(iter(hosted_runs(hb, factory_repo, "board", hosted_now)))
+        check("a hosted and a local `board` run in the same hour carry one key, a duplicate to the rollout",
+              bseen == [(factory_repo, "board", 0, hosted_key, "done")] and hosted_key == "board:2026-12-20T18")
+        cg, rn, bcs = CG(), Runs(), cg_state("boardroutes")
+        for item in ("board", "triage", "implement"):
+            cutover(repo, item, cg, rn, bcs, nap, now)
+        cg.issues = [issue(31, "needs-triage"), issue(32, "ready-for-agent")]
+        check("with `board` local, the triage and implement routes still pick up an incident",
+              bool(poll("triage", lambda r: cg, lambda r: rn, bcs)) and bool(poll("implement", lambda r: cg, lambda r: rn, bcs))
+              and ("triage", 31) in rn.calls and ("implement", 32) in rn.calls)
         with tempfile.TemporaryDirectory() as lockdir:
             with (Path(lockdir) / "executor.lock").open("a") as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
