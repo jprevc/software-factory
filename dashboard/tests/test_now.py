@@ -2,6 +2,7 @@ import json
 import re
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from django.test import Client
@@ -318,7 +319,9 @@ def reading(taken_ago: timedelta, **windows: tuple[float, timedelta]) -> None:
 
 
 def band() -> str:
-    html = Client().get("/now/body?stamp=-1", HTTP_HOST=HOST).content.decode()
+    """Render the usage panel at the same instant used to calculate the reading and reset times."""
+    with patch.object(timezone, "now", return_value=NOW):
+        html = Client().get("/now/body?stamp=-1", HTTP_HOST=HOST).content.decode()
     return html[html.index('class="usage'):html.index('<ul><li')]
 
 
@@ -330,7 +333,7 @@ def test_the_usage_block_without_a_reading_has_empty_gauges_and_says_so() -> Non
 
 
 def test_a_fresh_reading_shows_each_window_and_goes_red_only_from_80_percent() -> None:
-    reading(timedelta(minutes=30), five_hour=(0.62, timedelta(hours=2, seconds=30)), seven_day=(0.8, timedelta(days=3, seconds=30)))
+    reading(timedelta(minutes=30), five_hour=(0.62, timedelta(hours=2)), seven_day=(0.8, timedelta(days=3)))
     html = band()
     assert "read 30 min ago, when a Run finished" in html and "STALE" not in html
     assert "62 %" in html and "80 %" in html and "in 2 h" in html and "in 3 d 0 h" in html
