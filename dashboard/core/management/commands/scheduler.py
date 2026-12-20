@@ -7,7 +7,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from core import dispatch, initiative, rollout, scheduler
+from core import dispatch, gate, initiative, rollout, scheduler
 
 
 class Command(BaseCommand):
@@ -91,6 +91,10 @@ class Command(BaseCommand):
                 rollout.step()
             except Exception as e:  # a GitHub or executor failure must never stop the scheduler; the next pass repeats the step
                 self.stderr.write(f"rollout: {type(e).__name__}")
+            try:
+                gate.step()
+            except Exception as e:  # the same rule: a failed pass repeats on the next one
+                self.stderr.write(f"gate: {type(e).__name__}")
             if started:
                 self.stdout.write(f"started {started}")
             if once:

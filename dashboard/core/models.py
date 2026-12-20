@@ -474,6 +474,7 @@ class SchedulerControl(models.Model):
     paused_at = models.DateTimeField(null=True)
     # The Owner's separate pause for discovery: no new discovered work starts, and what already exists carries on.
     discovery_paused = models.BooleanField(default=False)
+    discovery_reason = models.CharField(max_length=300, default="", blank=True)  # set when the Stage 5 gate paused discovery by itself; cleared on resume
 
     def __str__(self) -> str:
         return "paused" if self.paused else "running"
@@ -944,3 +945,32 @@ class RolloutRun(models.Model):
     def __str__(self) -> str:
         """Returns the repo, route and outcome."""
         return f"{self.repo} {self.route}: {self.outcome}"
+
+
+class DiscoveryRepo(models.Model):
+    """A repo the rollout turned discovery on for, once its triage and steward routes were proven (and, past lead-finder, once lead-finder passed the gate)."""
+
+    repo = models.CharField(max_length=100, unique=True)
+    enabled_at = models.DateTimeField()
+
+    def __str__(self) -> str:
+        """Returns the repo."""
+        return f"discovery on {self.repo}"
+
+
+class GateEvidence(models.Model):
+    """One recorded observation for a Stage 5 gate item: it passed or failed on one repo. `key` names the record it came from, so it counts once."""
+
+    item = models.CharField(max_length=12)
+    repo = models.CharField(max_length=100)
+    outcome = models.CharField(max_length=4)  # pass or fail
+    key = models.CharField(max_length=120, unique=True)
+    at = models.DateTimeField()
+    judged = models.BooleanField(default=False)  # a failure that already paused discovery
+
+    class Meta:
+        ordering = ["at", "id"]
+
+    def __str__(self) -> str:
+        """Returns the item, repo and outcome."""
+        return f"{self.item} on {self.repo}: {self.outcome}"

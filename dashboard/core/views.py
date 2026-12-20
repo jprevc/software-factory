@@ -29,6 +29,7 @@ from . import (
     capacity_store,
     discovery,
     evaluation,
+    gate,
     inbox,
     initiative,
     learn,
@@ -61,6 +62,7 @@ from .local import configured_apps
 from .models import (
     AuditEntry,
     Collection,
+    DiscoveryRepo,
     DisplaySettings,
     InboxEntry,
     Investigation,
@@ -510,6 +512,9 @@ def tasks(request: HttpRequest) -> HttpResponse:
     context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "question": held.get((t.repo, t.number), ("", ""))[0], "token": held.get((t.repo, t.number), ("", ""))[1], "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
     context["discovery_paused"] = initiative.discovery_paused()
+    context["gate"] = gate.status()
+    context["gate_repos"] = sorted(DiscoveryRepo.objects.values_list("repo", flat=True))
+    context["gate_reason"] = gate.reason()
     context["rollout_on"] = rollout.is_enabled()
     context["rollout"] = rollout.board()
     context["rollout_held"] = sorted(rollout.control().held)
