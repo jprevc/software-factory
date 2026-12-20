@@ -62,6 +62,48 @@ echo "== board-push: a booby-trapped clone runs nothing, and the commits still l
   [ "$(git -C "$tmp/remote.git" log --format=%s agent/1 | tr '\n' ' ')" = "agent moved base " ] || { echo "pushed branch is not rebased onto main"; exit 1; }
   rc=0; PUSH_URL="$tmp/remote.git" APP_TOKEN=x "$push" o/r "$tmp/agent" "$(git rev-parse work)" main agent/2 >/dev/null 2>&1 || rc=$?
   [ "$rc" = 3 ] || { echo "no new commits should exit 3, got $rc"; exit 1; }
+
+  # Run the composite step with the runner's errexit setting and a local-only remote.
+  cd "$ROOT"
+  uv run --quiet --no-project --with pyyaml python3 - <<'PY' > "$tmp/publish"
+import yaml
+with open(".github/actions/board-publish/action.yml") as action:
+    print(next(step["run"] for step in yaml.safe_load(action)["runs"]["steps"] if step["id"] == "publish"))
+PY
+  export FACTORY_SAFE="$ROOT/scripts" FACTORY_BOARD="$tmp/board" PUSH_URL="$tmp/remote.git"
+  export GITHUB_OUTPUT="$tmp/output" GITHUB_REPOSITORY=o/board APP_TOKEN=x N=1 BRANCH=agent/2 AUDIT=false
+  mkdir "$FACTORY_BOARD"
+  cat > "$tmp/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "repo view") echo main ;;
+  "issue comment") cat "${!#}" >> "$FACTORY_BOARD/posted" ;;
+  *) exit 99 ;;
+esac
+STUB
+  chmod +x "$tmp/gh"
+  export PATH="$tmp:$PATH"
+  unchanged=$(git -C "$tmp/agent" rev-parse HEAD)
+  export REPOS
+  REPOS=$(jq -cn --arg dir "$tmp/agent" --arg start "$unchanged" '[{repo:"o/unchanged",dir:$dir,start:$start}]')
+  echo "Triage needs Owner input" > "$FACTORY_BOARD/comment.md"
+  bash --noprofile --norc -eo pipefail "$tmp/publish"
+  grep -Fxq 'pushed=false' "$GITHUB_OUTPUT"
+  grep -Fxq 'pr_urls=' "$GITHUB_OUTPUT"
+  [[ $(cat "$FACTORY_BOARD/posted") == "Triage needs Owner input" ]]
+  # An unchanged first repo must not prevent a later push or leave the previous exit code set.
+  REPOS=$(jq -c --arg start "$start" '. + [.[0] | .repo="o/changed" | .start=$start]' <<<"$REPOS")
+  : > "$GITHUB_OUTPUT"
+  bash --noprofile --norc -eo pipefail "$tmp/publish"
+  grep -Fxq 'pushed=true' "$GITHUB_OUTPUT"
+  git -C "$tmp/remote.git" rev-parse --verify agent/2 >/dev/null
+  # A real failure still fails the step and leaves a diagnostic on the issue.
+  REPOS=$(jq -c '[.[0] | .dir += "/missing"]' <<<"$REPOS")
+  echo "Agent report" > "$FACTORY_BOARD/comment.md"
+  rc=0
+  bash --noprofile --norc -eo pipefail "$tmp/publish" 2>"$tmp/error" || rc=$?
+  [[ $rc == 1 ]]
+  grep -Fq 'o/unchanged: board-push exited 1' "$FACTORY_BOARD/posted"
 )
 
 echo "== steward-feed: only the owner and the factory's apps get through"

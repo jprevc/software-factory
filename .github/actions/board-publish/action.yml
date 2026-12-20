@@ -44,12 +44,14 @@ runs:
           # Not origin: claude-code-action points the working directory's origin at the board.
           base=$(GH_TOKEN=$APP_TOKEN gh repo view "$repo" --json defaultBranchRef -q .defaultBranchRef.name)
           # The git half runs from the copy made before the agent, in a fresh repo (see scripts/board-push).
-          out=$("$FACTORY_SAFE/board-push" "$repo" "$dir" "$start" "$base" "$BRANCH")
-          rc=$?
+          # Bash runs with -e. Capture the status before it can abort a comment-only run.
+          rc=0
+          out=$("$FACTORY_SAFE/board-push" "$repo" "$dir" "$start" "$base" "$BRANCH") || rc=$?
           grep -v '^failed: ' <<<"$out" || true
           [[ $rc != 3 ]] || continue
           if [[ $rc != 0 ]]; then
-            failed+=("$repo: $(grep -m1 '^failed: ' <<<"$out" | cut -c9-)")
+            reason=$(sed -n '/^failed: /{s/^failed: //;p;q;}' <<<"$out")
+            failed+=("$repo: ${reason:-board-push exited $rc}")
             continue
           fi
           pushed=true
@@ -95,3 +97,5 @@ runs:
         rm -rf "$FACTORY_BOARD/comment.md" "$FACTORY_BOARD/pr" "$FACTORY_BOARD/audit.json" "$FACTORY_BOARD/audit-problem.txt"
         echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
         echo "pr_urls=${prs[*]}" >> "$GITHUB_OUTPUT"
+        # Report real push failures after posting the comment and results for all repos.
+        if (( ${#failed[@]} )); then exit 1; fi
