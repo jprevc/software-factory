@@ -23,3 +23,11 @@ Supersedes the manual, Owner-run per-route cutover of `host/README.md` and the O
 ## Addendum (#437): the rest of the inventory
 
 The same steps now cover every inventory item marked "to transfer". Per repo, `update` (the branch updater's push trigger) follows `implement`. Once every repo's routes have settled, the factory's own repo takes `sweep` (the nightly pitch sweep and the security sweep, one item because they visit the same repos) and then `board` (the Board's route job with incident triage, implementation, audit and retrospective, which share one trigger). Each item has one authority: `FACTORY_LOCAL_ROUTES` lists it, or it is hosted. A schedule moves with no double run in its hour because the executor keys each run by item and hour (`sweep:<YYYY-MM-DDTHH>`) and the rollout rolls back on the first repeated key. An item the executor does not list in `factory-execute items` waits instead of being cut over and refused. `manage.py rollout_inventory --write` rewrites the statuses in `docs/retirement.md` from the rollout's state.
+
+## Addendum (#475): which unpolled items have a local run
+
+`factory-execute items` now offers `update` and `sweep` besides the three routes; `board` stays out until its audit and retro have a local run.
+
+- **`update`.** The poll and the push wake run the branch updater on each repo the item was cut over on, and report one `update:<hour>` run.
+- **`sweep`.** A finished Sweep Task reports `sweep:<hour>` on the repo the item was cut over on (the factory's own). Sweeps of several repos in one hour are one run, so they are never a duplicate. Only the pitch sweep is local: the security sweep keeps running hosted, and the drain ignores its jobs.
+- **`board`'s variable.** `board.yml` is called from the Board's repo, so its `vars` are the Board's. The rollout writes the Board's `FACTORY_LOCAL_ROUTES` there (the repo apps.json names as `board`), and the row stays on the factory's repo. The Dashboard app must be installed on the Board's repo.

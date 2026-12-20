@@ -64,7 +64,7 @@ def wake_routes(event: str, payload: dict[str, Any], numbered: bool) -> tuple[st
     """Select which queues to recheck. Only the executor decides whether work is eligible."""
     if event == "push":
         branch = payload["repository"].get("default_branch")
-        return ("steward",) if branch and payload.get("ref") == f"refs/heads/{branch}" else ()
+        return ("steward", "update") if branch and payload.get("ref") == f"refs/heads/{branch}" else ()
     if not numbered:
         return ()
     if event == "workflow_run":

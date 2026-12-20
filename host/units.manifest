@@ -23,6 +23,7 @@ exec factory-poll-failed@.service installed
 exec factory-execute-wake@triage.path enabled
 exec factory-execute-wake@steward.path enabled
 exec factory-execute-wake@implement.path enabled
+exec factory-execute-wake@update.path enabled
 exec factory-execute-poll@triage.timer enabled
 exec factory-execute-poll@steward.timer enabled
 exec factory-execute-poll@implement.timer enabled

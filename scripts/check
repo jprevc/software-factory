@@ -631,7 +631,7 @@ with tempfile.TemporaryDirectory() as tmp:
     queue = f"{tmp}/state/queue"
     env = {**os.environ, "FACTORY_PING_SECRET_FILE": f"{tmp}/secret", "FACTORY_PING_PORT": str(port), "FACTORY_PING_QUEUE": queue}
     env.update(FACTORY_PING_WAKE_DIR=tmp, FACTORY_PING_WAKE_REPOS="O/App")
-    routes = ("triage", "implement", "steward")
+    routes = ("triage", "implement", "steward", "update")
     for route in routes:
         os.mkdir(f"{tmp}/{route}")
     def drain():
@@ -671,7 +671,7 @@ with tempfile.TemporaryDirectory() as tmp:
         expect(files() == ["o__app__issue__7"], f"issue file: {files()}")
         expect(post("pull_request", {"repository": repo, "pull_request": {"number": 8}}) == 204 and "o__app__issue__8" in files(), "PR gives an issue file")
         expect(post("workflow_run", {"repository": repo, "workflow_run": {"id": 99, "number": 3}}) == 204 and "o__app__run__99" in files(), "workflow_run gives a run file by id")
-        expect(drain() == list(routes), "missing route wake")
+        expect(drain() == ["triage", "implement", "steward"], "missing route wake")
         before = files()
         expect(post("issues", {"repository": repo, "issue": {"number": 50}}, sign="bad") == 403, "bad signature not 403")
         expect(post("issues", {"repository": repo, "issue": {"number": 51}}, sign=False) == 403, "missing signature not 403")
@@ -684,7 +684,7 @@ with tempfile.TemporaryDirectory() as tmp:
         post("workflow_run", {"repository": repo, "workflow_run": {"id": 99}, "action": "completed"})
         expect(drain() == ["steward"], "completed CI did not wake steward")
         post("push", {"repository": dict(repo, default_branch="main"), "ref": "refs/heads/main"})
-        expect(drain() == ["steward"], "default branch push did not wake conflict check")
+        expect(drain() == ["steward", "update"], "default branch push did not wake conflict check and the branch updater")
         expect(post("issues", {"repository": repo, "issue": {"number": 60}}, delivery="dup") == 204, "first delivery")
         expect(drain() == ["triage", "implement"], "issue wake")
         os.remove(f"{queue}/o__app__issue__60")

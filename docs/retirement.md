@@ -53,7 +53,7 @@ Local replacement: `host/factory-steward`, with `host/factory-review` for review
 
 <!-- rollout: update -->
 
-Local replacement: none wired; the local steward answers conflicts and CI, not "update branch". Status: **to transfer**. Depends on it: every app repo's agent PRs that fall behind.
+Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wake@update` on a push to the default branch and by the poll timer in case a wake was missed. The local steward answers conflicts and CI. Status: **to transfer**. Depends on it: every app repo's agent PRs that fall behind.
 
 | Hosted job | Role |
 |---|---|
@@ -64,7 +64,7 @@ Local replacement: none wired; the local steward answers conflicts and CI, not "
 
 <!-- rollout: sweep -->
 
-Local replacement: none yet; the scheduler (`factory-scheduler.service`) is where a nightly run would live. Status: **to transfer**. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
+Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) for the pitch sweep, which reports each run as `sweep:<hour>`. The security sweep has no local run: its findings never leave Actions, so `security-sweep.yml` keeps running whatever `FACTORY_LOCAL_ROUTES` says. Status: **to transfer**. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
 
 | Hosted job or schedule | Role |
 |---|---|
