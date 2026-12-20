@@ -166,6 +166,32 @@ out=$(bs); expect '[[ $out == *"changed /etc/tmpfiles.d/factory-wake.conf"* ]] &
 expect 'grep -qx "$(id -un) ALL=(factory-exec) NOPASSWD: /usr/local/libexec/factory-install-units \*" "$BR/etc/sudoers.d/factory-deploy"' "sudoers line wrong: $(cat "$BR"/etc/sudoers.d/factory-deploy)"
 expect 'grep -q "d /run/factory-wake/triage 0770 $(id -un) factory-exec" "$BR/etc/tmpfiles.d/factory-wake.conf"' "tmpfiles not rendered"
 out=$(bs); expect '[[ $out == "factory-bootstrap: nothing to change" ]]' "second run changed something: $out"
+SF=$BR/etc/sudoers.d/factory-deploy
+expect '[[ $(grep -c "NOPASSWD" "$SF") == 2 ]] && ! grep -E "NOPASSWD: *ALL|ALL *$" "$SF" >/dev/null' "sudoers has more than the helper line and the run line: $(cat "$SF")"
+expect 'grep -qx "$(id -un) ALL=(factory-exec) NOPASSWD: /usr/local/libexec/factory-exec-run worker, /usr/local/libexec/factory-exec-run cutover \*, /usr/local/libexec/factory-exec-run rollback \*, /usr/local/libexec/factory-exec-run poll \*, /usr/local/libexec/factory-exec-run wake \*, /usr/local/libexec/factory-exec-run release \*" "$SF"' "run line wrong: $(cat "$SF")"
+expect 'grep -qx "Defaults:$(id -un) env_keep += \"FACTORY_TASK_ID FACTORY_TASK_REPO FACTORY_TASK_NUMBER\"" "$SF"' "env_keep wrong: $(cat "$SF")"
+expect '[[ -x $BR/usr/local/libexec/factory-exec-run ]] && grep -qx "d /var/lib/factory-outcomes 2750 factory-exec $(id -gn) -" "$BR/etc/tmpfiles.d/factory-outcomes.conf"' "exec-run or outcomes dir missing"
+expect 'grep -q "User=$(id -un)" "$BR/etc/systemd/system/factory-scheduler-report@.service" && [[ -f $BR/etc/systemd/system/factory-scheduler-report.socket ]]' "report socket missing"
+echo "-- factory-exec-run: each command checked, a clean environment"
+XR=$ROOT/host/factory-exec-run
+printf '#!/bin/sh\necho "args=$*"\nenv | grep -E "^(FACTORY_|HOME|DOCKER_HOST|SECRET)" | sort\n' >"$T/target"; chmod +x "$T/target"
+# The installed script has no override: the test runs a copy whose target is the stub.
+sed "s|\"\$home/.local/bin/factory-execute\"|\"$T/target\"|" "$XR" >"$T/exec-run"; chmod +x "$T/exec-run"; XR=$T/exec-run
+xr() { env -i PATH="$PATH" SECRET=owner-token "$@" 2>&1; }
+out=$(xr FACTORY_TASK_ID=5 FACTORY_TASK_REPO=a/b FACTORY_TASK_NUMBER=0 "$XR" worker)
+expect '[[ $out == *"args=worker"* && $out == *FACTORY_TASK_ID=5* && $out == *FACTORY_EXECUTE_OUTCOMES=/var/lib/factory-outcomes/outcomes.jsonl* && $out == *FACTORY_EXECUTE_SCHEDULER_SOCKET=* && $out != *SECRET* ]]' "worker env: $out"
+out=$(xr "$XR" cutover a/b triage); expect '[[ $out == *"args=cutover a/b triage"* && $out != *FACTORY_TASK* ]]' "cutover: $out"
+out=$(xr "$XR" release a/b 12); expect '[[ $out == *"args=release a/b 12"* ]]' "release: $out"
+out=$(xr "$XR" poll steward); expect '[[ $out == *"args=poll steward"* ]]' "poll: $out"
+for args in "cutover a/b nope" "cutover a/b;id triage" "poll triage extra" "release a/b x" "wake ../x" "run a/b 1" "" "worker extra"; do
+  # shellcheck disable=SC2086 # the words are the arguments
+  out=$(xr FACTORY_TASK_ID=5 FACTORY_TASK_REPO=a/b FACTORY_TASK_NUMBER=0 "$XR" $args) && rc=0 || rc=$?
+  expect '[[ $rc == 2 && $out != *args=* ]]' "accepted: $args -> $out"
+done
+out=$(xr FACTORY_TASK_ID=5x FACTORY_TASK_REPO=a/b FACTORY_TASK_NUMBER=0 "$XR" worker) && rc=0 || rc=$?
+expect '[[ $rc == 2 ]]' "a task id that is not digits was accepted: $out"
+out=$(xr "$XR" worker) && rc=0 || rc=$?
+expect '[[ $rc == 2 ]]' "a worker with no task was accepted: $out"
 
 echo "-- the real manifest: every listed unit exists in host/systemd"
 RS=$T/real; mkdir -p "$RS"; cp "$ROOT"/host/systemd/*.* "$RS/"; cp "$ROOT/host/units.manifest" "$RS/manifest"

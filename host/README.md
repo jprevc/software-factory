@@ -30,7 +30,7 @@ The Owner does these steps; an agent can't:
 
 ## factory-scheduler: starts queued Tasks
 
-`factory-scheduler.service` runs `manage.py scheduler run` from the deployed checkout, with `FACTORY_WORKER_COMMAND=%h/.local/bin/factory-execute worker` set in the unit (a line in `host.env` overrides it). `host/units.manifest` lists it, so `deploy-factory-host` installs, enables and restarts it like the other units; `deploy-factory-dashboard` stops it while the database migrates and starts it again after, also on a rollback. The unit has `KillMode=process`: a restart ends only the scheduler, never a running worker, and the new scheduler finds that worker by its ref and honours the claim it made, so no Task starts twice.
+`factory-scheduler.service` runs `manage.py scheduler run` from the deployed checkout, with `FACTORY_WORKER_COMMAND`, `FACTORY_EXECUTE_COMMAND` and `FACTORY_EXECUTE_OUTCOMES` set in the unit (a line in `host.env` overrides them). The first two run `factory-execute` as `factory-exec` through `sudo -n -u factory-exec /usr/local/libexec/factory-exec-run`; that is the bridge `host/factory-bootstrap` installs (below). `host/units.manifest` lists it, so `deploy-factory-host` installs, enables and restarts it like the other units; `deploy-factory-dashboard` stops it while the database migrates and starts it again after, also on a rollback. The unit has `KillMode=process`: a restart ends only the scheduler, never a running worker, and the new scheduler finds that worker by its ref and honours the claim it made, so no Task starts twice.
 
 Journal: `journalctl --user -u factory-scheduler -f`. Pause it with `cd ~/Documents/git/software-factory/dashboard && uv run --no-sync python manage.py scheduler pause "reason"`; `scheduler resume` lifts it. A pause lives in the database and survives a restart: it stops new starts, not running work.
 
@@ -321,7 +321,7 @@ Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
 4. Keep the 10-minute poll timer enabled for reconciliation after missed deliveries or reboots. Check that `host/factory-execute poll ROUTE` finds no duplicate work.
 5. **Rollback:** `host/factory-execute rollback OWNER/REPO ROUTE` stops both event and timer dispatch for the repo (disable the path and timer if no repo is left), then unset `FACTORY_LOCAL_ROUTES` or drop the route from it. The hosted router takes the route back at once. Owner feedback no local round consumed stays unconsumed, so the hosted steward answers it on its next event; `rollback` lists those PRs.
 
-**By itself.** The dashboard's rollout (ADR 0028) does the steps above for every repo and route once the Owner turns it on in the Tasks tab, and rolls a route back on a failed, stuck or duplicated run. It uses `factory-execute release REPO N` to clear a stale `agent-working` label (only a plain one: nothing posted, no PR, not claimed locally). Each run's outcome is one line in `~/.local/state/factory-execute/outcomes.jsonl` (ids, route, ledger key, outcome, wake seconds; no text from GitHub), which the dashboard reads.
+**By itself.** The dashboard's rollout (ADR 0028) does the steps above for every repo and route once the Owner turns it on in the Tasks tab, and rolls a route back on a failed, stuck or duplicated run. It uses `factory-execute release REPO N` to clear a stale `agent-working` label (only a plain one: nothing posted, no PR, not claimed locally). Each run's outcome is one line in `/var/lib/factory-outcomes/outcomes.jsonl` (`~/.local/state/factory-execute/outcomes.jsonl` before the bootstrap) (ids, route, ledger key, outcome, wake seconds; no text from GitHub), which the dashboard reads.
 
 ### Wake the executor on signed events
 
@@ -354,7 +354,11 @@ To add a host service, add its file to `host/systemd/` and a line to the manifes
 - `/etc/tmpfiles.d/factory-wake.conf`, and the queues under `/run/factory-wake`;
 - `/usr/local/libexec/factory-install-units`, a root-owned copy of the helper (`factory-exec` cannot read the Owner's home);
 - `/etc/sudoers.d/factory-deploy`: one line that lets the Owner run that helper as `factory-exec` without a password, validated with `visudo` first;
-- the poll-failure socket and receiver in `/etc/systemd/system`, enabled.
+- the poll-failure socket and receiver in `/etc/systemd/system`, enabled;
+- the bridge the dashboard's scheduler uses to run `factory-execute` as `factory-exec`:
+  - `/usr/local/libexec/factory-exec-run` (root-owned) and its lines in `/etc/sudoers.d/factory-deploy`: exactly `worker`, `cutover *`, `rollback *`, `poll *`, `wake *` and `release *`. The script checks every argument against a fixed pattern (repo, route, issue number) and runs `factory-execute` with a clean environment. Only `FACTORY_TASK_ID`, `_REPO` and `_NUMBER` pass from the Owner, through `env_keep`, and the script checks them too;
+  - `/var/lib/factory-outcomes` (mode 2750, `factory-exec:<your group>`): `factory-execute` writes `outcomes.jsonl` there when it can, so the dashboard reads the outcome lines and nothing else of that account's home. Lines written earlier to `~/.local/state/factory-execute/outcomes.jsonl` are not moved;
+  - `factory-scheduler-report.socket` (`/run/factory-scheduler-report/report.sock`, group `factory-exec`, mode 0660) and its receiver `factory-scheduler-report --receive`, which runs as the Owner. The worker sends one JSON report (`heartbeat`, `progress`, `complete` or `fail`, a task id and bounded text) and gets `+` only when `manage.py scheduler` applied it. The receiver checks the peer uid, so `factory-exec` never reaches the Owner's home or database, and a report nobody applied raises in the worker: a run that didn't finish is never an empty success.
 
 Until it has run, a deploy installs the Owner's units, warns that `factory-exec`'s were not installed, and succeeds.
 

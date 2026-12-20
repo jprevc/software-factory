@@ -192,15 +192,63 @@ echo "== factory-scheduler.service: restarts, keeps workers across a restart, se
 u=host/systemd/factory-scheduler.service
 grep -q '^Restart=' "$u" || { echo "$u: no Restart="; bad=1; }
 grep -qx 'KillMode=process' "$u" || { echo "$u: a restart would kill the running worker (needs KillMode=process)"; bad=1; }
-grep -qE '^Environment="FACTORY_WORKER_COMMAND=%h/\.local/bin/factory-execute worker"$' "$u" || { echo "$u: FACTORY_WORKER_COMMAND is not the repo-managed worker"; bad=1; }
+grep -qxF 'Environment="FACTORY_WORKER_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run worker"' "$u" || { echo "$u: FACTORY_WORKER_COMMAND is not the worker run as factory-exec"; bad=1; }
+grep -qxF 'Environment="FACTORY_EXECUTE_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run"' "$u" || { echo "$u: FACTORY_EXECUTE_COMMAND is not factory-execute run as factory-exec"; bad=1; }
+grep -qxF 'Environment="FACTORY_EXECUTE_OUTCOMES=/var/lib/factory-outcomes/outcomes.jsonl"' "$u" || { echo "$u: FACTORY_EXECUTE_OUTCOMES is not the group-readable outcome file"; bad=1; }
 grep -q 'manage.py scheduler run' "$u" || { echo "$u: does not run manage.py scheduler run"; bad=1; }
 grep -qx 'owner factory-scheduler.service enabled' host/units.manifest || { echo "host/units.manifest does not enable factory-scheduler.service"; bad=1; }
 grep -q 'SCHEDULER' host/deploy-factory-dashboard || { echo "deploy-factory-dashboard does not restart the scheduler"; bad=1; }
 [ "$bad" = 0 ]
 
+echo "== factory-scheduler-report: one bounded report from factory-exec, applied or refused"
+python3 -I - <<'PY'
+import importlib.machinery, importlib.util, json, os, socket, sys, tempfile, threading
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("fsr", "host/factory-scheduler-report")
+spec = importlib.util.spec_from_loader("fsr", loader); fsr = importlib.util.module_from_spec(spec); loader.exec_module(fsr)
+exe = importlib.machinery.SourceFileLoader("fx", "host/factory-execute")
+spec = importlib.util.spec_from_loader("fx", exe); fx = importlib.util.module_from_spec(spec); exe.exec_module(fx)
+bad = 0
+def expect(ok, what):
+    global bad
+    if not ok: print("FAIL", what); bad = 1
+def refused(r):
+    try: fsr.build_args(r)
+    except ValueError: return True
+    return False
+expect(fsr.build_args({"verb": "heartbeat", "task": "5"}) == ["heartbeat", "5"], "heartbeat")
+expect(fsr.build_args({"verb": "fail", "task": "5", "text": "--why"}) == ["fail", "5", "--reason=--why"], "a reason never becomes an option")
+expect(fsr.build_args({"verb": "complete", "task": "5", "text": "{}"}) == ["complete", "5", "--result={}"], "complete")
+expect(refused({"verb": "cancel", "task": "5"}) and refused({"verb": "fail", "task": "5 6", "text": "x"}) and refused({"verb": "fail", "task": "5", "text": ""})
+       and refused({"verb": "progress", "task": "5", "text": "--x"}) and refused({"verb": "complete", "task": "5", "text": "x" * 200000})
+       and refused({"verb": "heartbeat", "task": "5", "extra": 1}) and refused([]), "anything else is refused")
+d = Path(tempfile.mkdtemp())
+(d / "sched").write_text('#!/bin/sh\necho "$@" >> "$0.log"\n[ "$2" = 9 ] && exit 1\nexit 0\n'); (d / "sched").chmod(0o755)
+def through(args, uid=None):
+    """Sends a report through a real socket to receive(); returns (sent ok, receiver ok)."""
+    path = str(d / "s.sock"); Path(path).unlink(missing_ok=True)
+    out = {}
+    with socket.socket(socket.AF_UNIX) as srv:
+        srv.bind(path); srv.listen(); srv.settimeout(5)
+        def serve():
+            with srv.accept()[0] as c:
+                try: out["ok"] = fsr.receive(c, os.getuid() if uid is None else uid, [str(d / "sched")])
+                except PermissionError: out["ok"] = "denied"
+        t = threading.Thread(target=serve); t.start()
+        try: fx.send_scheduler_report(path, args); sent = True
+        except (RuntimeError, OSError): sent = False
+        t.join()
+    return sent, out.get("ok")
+expect(through(["fail", "5", "--reason", "boom"]) == (True, True) and (d / "sched.log").read_text() == "fail 5 --reason=boom\n", "a fail reaches the scheduler command")
+expect(through(["complete", "9", "--result", "{}"]) == (False, False), "a report the scheduler refused is never acknowledged")
+expect(through(["fail", "5", "--reason", "x"], uid=os.getuid() + 1)[0] is False, "another account's report is refused")
+expect(through(["heartbeat", "5"]) == (True, True), "heartbeat")
+sys.exit(bad)
+PY
+
 echo "== shellcheck: the deploy scripts"
 if command -v shellcheck >/dev/null; then
-  shellcheck host/deploy-factory-dashboard host/deploy-factory-host host/factory-bootstrap host/factory-install-units
+  shellcheck host/deploy-factory-dashboard host/deploy-factory-host host/factory-bootstrap host/factory-install-units host/factory-exec-run
 else
   echo "shellcheck not installed: skipped here"
 fi

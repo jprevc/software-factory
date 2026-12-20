@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# factory-exec-run: run factory-execute as factory-exec for the Owner's dashboard, and nothing else.
+# host/factory-bootstrap copies it to /usr/local/libexec (root-owned) and puts one sudoers line per
+# command below in /etc/sudoers.d, so the Owner's scheduler can cross the account boundary without
+# a shell, an environment or a free-form argument:
+#
+#   factory-exec-run worker                 the Task named by FACTORY_TASK_ID/REPO/NUMBER in the environment
+#   factory-exec-run cutover|rollback REPO ROUTE
+#   factory-exec-run poll|wake ROUTE
+#   factory-exec-run release REPO ISSUE
+#
+# Every argument is checked against a fixed pattern. The command runs with a clean environment: the
+# account's own home and Docker, the outcome directory the Owner can read, and the socket the worker
+# reports to the scheduler through. Nothing of the Owner's environment passes except the three FACTORY_TASK_* values.
+set -euo pipefail
+
+repo_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+route_re='^(triage|implement|steward)$'
+num_re='^[0-9]+$'
+bad() { echo "factory-exec-run: refused: $*" >&2; exit 2; }
+check() { [[ $1 =~ $2 ]] || bad "$3"; }
+
+verb=${1:-}
+args=()
+case "$verb:$#" in
+  worker:1)
+    check "${FACTORY_TASK_ID:-}" "$num_re" "task id"
+    check "${FACTORY_TASK_NUMBER:-}" "$num_re" "task number"
+    check "${FACTORY_TASK_REPO:-}" "$repo_re" "task repo"
+    args=(worker) ;;
+  cutover:3 | rollback:3) check "$2" "$repo_re" repo; check "$3" "$route_re" route; args=("$verb" "$2" "$3") ;;
+  poll:2 | wake:2) check "$2" "$route_re" route; args=("$verb" "$2") ;;
+  release:3) check "$2" "$repo_re" repo; check "$3" "$num_re" issue; args=("$verb" "$2" "$3") ;;
+  *) bad "usage: worker | cutover|rollback REPO ROUTE | poll|wake ROUTE | release REPO ISSUE" ;;
+esac
+
+home=$(getent passwd "$(id -un)" | cut -d: -f6)
+uid=$(id -u)
+env=(HOME="$home" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8
+  XDG_RUNTIME_DIR="/run/user/$uid" DOCKER_HOST="unix:///run/user/$uid/docker.sock"
+  FACTORY_EXECUTE_OUTCOMES="/var/lib/factory-outcomes/outcomes.jsonl"
+  FACTORY_EXECUTE_SCHEDULER_SOCKET=/run/factory-scheduler-report/report.sock)
+[[ $verb == worker ]] && env+=(FACTORY_TASK_ID="$FACTORY_TASK_ID" FACTORY_TASK_NUMBER="$FACTORY_TASK_NUMBER" FACTORY_TASK_REPO="$FACTORY_TASK_REPO")
+cd "$home"
+exec env -i "${env[@]}" "$home/.local/bin/factory-execute" "${args[@]}"

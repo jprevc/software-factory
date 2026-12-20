@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""factory-scheduler-report --receive: the Owner's end of the socket a worker running as factory-exec reports through.
+
+factory-scheduler-report.socket (host/systemd/system, installed by host/factory-bootstrap) starts one of these per
+connection, as the Owner. The worker sends one JSON object, {"verb": heartbeat|progress|complete|fail, "task": N,
+"text": ...}, and waits for one byte: "+" when `manage.py scheduler` applied it, "-" when it did not. Nothing else is
+accepted: the peer must be factory-exec (kernel-reported), the verb is one of four, the task is digits, and the
+text is bounded and passed as one value, never as an option. The worker never touches the Owner's home or database.
+
+  FACTORY_SCHEDULER_COMMAND  the `manage.py scheduler` command (default: uv run in the checkout's dashboard)
+  FACTORY_CHECKOUT           the deployed checkout (default: ~/Documents/git/software-factory)
+"""
+import json
+import os
+import pwd
+import shlex
+import socket
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+VERBS = ("heartbeat", "progress", "complete", "fail")
+LIMITS = {"progress": 500, "fail": 500, "complete": 100 * 1024, "heartbeat": 0}
+OPTION = {"complete": "--result", "fail": "--reason"}
+
+
+def build_args(request: object) -> list[str]:
+    """The `scheduler` arguments for a report, or ValueError when it is not exactly one the worker may send."""
+    if not isinstance(request, dict) or set(request) - {"verb", "task", "text"}:
+        raise ValueError("not a report")
+    verb, task, text = request.get("verb"), request.get("task"), request.get("text", "")
+    if verb not in VERBS or not isinstance(task, str) or not task.isdigit() or not isinstance(text, str):
+        raise ValueError("not a report")
+    if len(text.encode()) > LIMITS[verb] or (verb == "fail" and not text):
+        raise ValueError("text out of bounds")
+    if verb == "heartbeat":
+        return [verb, task]
+    if verb == "progress":
+        if text.startswith("-") or not text:
+            raise ValueError("note out of bounds")
+        return [verb, task, text]
+    return [verb, task, f"{OPTION[verb]}={text}"]
+
+
+def scheduler_base() -> list[str]:
+    """The command that runs `manage.py scheduler` against the Owner's database."""
+    if os.environ.get("FACTORY_SCHEDULER_COMMAND"):
+        return shlex.split(os.environ["FACTORY_SCHEDULER_COMMAND"])
+    checkout = Path(os.environ.get("FACTORY_CHECKOUT") or Path.home() / "Documents/git/software-factory")
+    return [str(Path.home() / ".local/bin/uv"), "run", "--no-sync", "--project", str(checkout / "dashboard"),
+            "python", str(checkout / "dashboard/manage.py"), "scheduler"]
+
+
+def receive(connection: socket.socket, uid: int, base: list[str] | None = None) -> bool:
+    """Applies one report from the peer with this uid; answers "+" or "-". Returns whether it was applied."""
+    connection.settimeout(10)
+    _, peer, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    if peer != uid:
+        raise PermissionError("unexpected reporter")
+    try:
+        with connection.makefile("rb") as stream:
+            payload = stream.read(LIMITS["complete"] * 2 + 1024)
+        args = build_args(json.loads(payload))
+        ok = subprocess.run([*(base or scheduler_base()), *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=100).returncode == 0
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        ok = False
+    connection.settimeout(10)
+    connection.sendall(b"+" if ok else b"-")
+    return ok
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--receive"]:
+        sys.exit("usage: factory-scheduler-report --receive (from factory-scheduler-report.socket)")
+    with socket.socket(fileno=os.dup(0)) as incoming:
+        sys.exit(0 if receive(incoming, pwd.getpwnam("factory-exec").pw_uid) else 1)
