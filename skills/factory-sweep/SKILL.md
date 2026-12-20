@@ -17,6 +17,24 @@ You run with nobody watching, on a disposable GitHub Actions runner. Nobody will
 
 Your last line of output is `FACTORY_RESULT: pitched` (you wrote at least one file) or `FACTORY_RESULT: none`.
 
+## Local worker
+
+When `$FACTORY_LOCAL` is `1`, the scheduler's local worker started you and it wants findings, not Pitches. Follow every step and limit below, with these differences:
+
+- `open/`, `declined/` and `merged/` hold only the Owner's and the factory's words; an issue or PR anyone else opened is one line with no text. `slots` line 1 is the most findings you may return.
+- Write no `pitches/`. Write `$FACTORY_SWEEP/findings.json` instead, and nothing else:
+
+  ```
+  {"opportunities": [{"area": "<where in the repo>", "kind": "technical", "impact": 0.7, "evidence_strength": 0.8,
+    "risk": 0.1, "reversibility": 0.9, "effort": 0.3, "number": 12,
+    "evidence": [{"author": "<login>", "text": "<a code fact with its permalink>"}],
+    "link": {"repo": "owner/name", "number": 3, "title": "<issue this relates to>"}}]}
+  ```
+
+  `kind` is `technical` or `product`. Scores run 0 to 1. `number` is the open issue the finding would be built on, left out when none exists; `link` is optional. Rank best first. The worker sets the revision, so don't write one.
+- Your last line is still `FACTORY_RESULT: pitched` (you wrote `findings.json` with at least one finding) or `FACTORY_RESULT: none`.
+- The security rule is the same and stricter: a security finding is not in `findings.json` and not in your output. The worker also drops any finding whose text mentions one.
+
 ## Hard limits
 
 - Never call AskUserQuestion.
