@@ -14,6 +14,8 @@ The software factory is a set of GitHub Actions workflows and a [Claude Code](ht
 
 <sub>The dashboard's Now tab, with one lane per repo. Cards marked "You" need the owner; Shipped holds what merged in the last day. Synthetic demo data from <code>scripts/demo_data.py</code>.</sub>
 
+Already running the local executor? [Preview and onboard another hosted repository](host/README.md#onboard-a-hosted-repository) with `host/factory-onboard OWNER/REPO`.
+
 ## What it does
 
 The factory runs five feedback loops. Each one starts from an event on GitHub or on the host, and each ends with an issue or a PR for you.

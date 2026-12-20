@@ -253,9 +253,42 @@ Runs `factory-triage-issue` on bosgame the way `run` runs implementation: the sa
 2. Writes `$FACTORY_TRIAGE` for the agent: `issue.md` (the issue and only your comments and the factory's; every other comment is one line with no text) and `history/` (your issues, and PRs by you or the factory's app). It is rebuilt on every attempt, so a rerun never carries anything over. The agent ends with `FACTORY_RESULT: ready|large|needs-info|grill|close` and writes `comment.md` (and `blocked-by`) next to them.
 3. Posts `comment.md` once, with a hidden marker, and sets the labels the hosted triage sets: claiming adds `agent-working` and clears the earlier verdict's labels; the end removes `agent-working` and `needs-triage` and adds `ready-for-agent` (`ready`), `ready-for-human` (`large`, `close`, or no result), `needs-info` or `needs-grilling` (`grill`, created if missing). A verdict with no comment counts as no result.
 4. With `ready` or `large` it pushes the red test on `agent/<n>` once (the agent's commits come out as a bundle, as in `run`) and links `blocked-by` issues, the open ones only, as GitHub's "blocked by" before the label. Other results publish nothing.
-5. `ready` in a repo listed in `~/.config/factory-relay/local-implement` (`FACTORY_EXECUTE_LOCAL_IMPLEMENT`, one `owner/name` per line) also adds `local-executor`, so the hosted router leaves the issue alone. You then run `factory-execute run`. Elsewhere the hosted router picks up `ready-for-agent`.
+5. `ready` in a repo listed in `~/.config/factory-relay/local-implement` (`FACTORY_EXECUTE_LOCAL_IMPLEMENT`, one `owner/name` per line) also adds `local-executor`, so the hosted router leaves the issue alone. With implementation cut over, the signed wake or timer picks it up. During manual trials use `factory-execute run`. Elsewhere the hosted router picks up `ready-for-agent`.
 
 Rerun the same command after a crash: it finds the posted comment, the pushed branch, the links and the labels and does nothing twice, without running the agent again. A finished triage does nothing on a rerun until you comment after its verdict: then it starts a fresh attempt, with its own comment. A reply to a `needs-info` or `grill` verdict also reaches the hosted router, since only `ready` in a local repo carries `local-executor`; run the command rather than wait for it.
+
+### Onboard a hosted repository
+
+Use `host/factory-onboard` for one Owner-controlled repository with the standard factory caller and no existing local setup. It transfers stewardship, implementation and triage together. For a partially transferred repository use the per-route steps below.
+
+Preview from a checkout with the Owner's authenticated `gh`. This reads GitHub and leaves both accounts and the repository unchanged.
+
+```sh
+host/factory-onboard OWNER/REPO
+```
+
+Check the proposed command against the project's CI. Detection recognizes a limited set of single-line `uv run` steps in a locked Python project with one main, ci or check workflow. It skips standard Python installation and sync steps. It cannot infer custom dependencies, services, matrix settings or every YAML construct. Supply the complete offline command with `--checks 'uv run pytest && uv run ruff check .'` when needed. Use only a command you have reviewed. Keep secrets out of it.
+
+**Before the first transfer** install the minter, receiver, failure reporter and executor on the host. Complete the isolation trial and provider logins. Enable the three wake paths and poll timers as described below. Keep the executor checkout and Owner's installed `factory-execute` in sync. Ensure the App installation covers the repository and review pending issues and PRs. Applying can start eligible work immediately.
+
+Run as the Owner on the host with the standard account paths. The command uses sudo to launch a temporary service as `factory-exec` in its existing user session. It sends the helper and the plan through that boundary. The Owner keeps the GitHub administration session and the App key.
+
+```sh
+host/factory-onboard OWNER/REPO --apply
+```
+
+1. Check the caller and current routing, shared systemd units, executor version, recorded isolation results, rootless Docker and local configuration.
+2. Add the target to both accounts and save its check command. Under the executor lock, mint a scoped token, clone the default branch and compare its tree with the plan computed at apply time. Build the usual image and run the checks offline. No model is invoked during this check. On failure inspect `~/.local/state/factory-execute/onboard-OWNER__REPO.log` as the executor. A failed initial baseline withdraws the new Owner mint permission.
+3. Enable signed notifications for this repository and restart the receiver. Set and verify `FACTORY_LOCAL_ROUTES` before local cutover. Drain, reconcile and replay each route using the existing executor. Verify each cutover record.
+4. Test an eligible GitHub event and verify one dispatch in the executor journal. Record latency privately. The command does not create test issues or verify a live webhook delivery.
+
+The Owner's private plan lives under `~/.local/state/factory-onboard/`. Repeating a completed apply verifies configuration without replaying work. If interrupted, inspect the reported step and retry with the saved plan. A changed tree or check command during an incomplete transfer calls for rollback and a fresh plan. Incomplete cutovers can leave hosted routes paused. There is no automatic failover.
+
+```sh
+host/factory-onboard OWNER/REPO --rollback
+```
+
+Rollback is limited to transfers with a saved plan. It stops local routes in reverse order before restoring hosted routing. It removes this repository's added configuration and keeps the shared services running. Review any reported pending feedback and open `local-executor` issues. Those labels still exclude hosted execution. Reconcile prior effects before removing labels or retriggering work. Rollback preserves published changes and execution history.
 
 ### Cutting a route over: `host/factory-execute cutover OWNER/REPO ROUTE` (#394)
 

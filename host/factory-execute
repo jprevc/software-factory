@@ -12,6 +12,7 @@ stubs, a local bare repo as the remote, and no docker or network.
 
   factory-execute run REPO ISSUE   claim, implement, check, publish, open the PR once, review it with Codex
   factory-execute triage REPO ISSUE  claim, triage the issue, post the verdict once and set the labels the hosted triage sets
+  factory-execute verify REPO TREE  run the offline checks on the planned default branch tree before cutover
   factory-execute wake ROUTE  consume event hints for cut-over repos
   factory-execute cutover REPO ROUTE  after the Owner set FACTORY_LOCAL_ROUTES: drain, reconcile, replay the waiting work once
   factory-execute rollback REPO ROUTE stop the route's poll for the repo; unconsumed Owner feedback stays pending
@@ -275,6 +276,32 @@ def fresh_dir(path: Path, box: Box, mode: int = 0o700) -> Path:
     path.mkdir(parents=True, mode=mode)
     path.chmod(mode)
     return path
+
+
+def verify_target(repo: str, tree: str, ports: Ports, state: Path, targets: set[str], checks: Mapping[str, str]) -> str:
+    """Check the default branch in the normal offline box without opening an issue, invoking a model or publishing."""
+    command = checks.get(repo.lower())
+    if not command:
+        raise Stop("missing offline check command")
+    request = run.token_request(repo, "onboard", "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+    token = run.mint(request, ports.minter, ports.now())
+    with tempfile.TemporaryDirectory(dir=state) as directory:
+        work = Path(directory) / "check"
+        ports.clone(repo, token, work)
+        if run.git(work, "rev-parse", "HEAD^{tree}").strip() != tree:
+            raise Stop("default branch changed since preview, roll back and plan again")
+        image = ports.box.prepare(work)
+        try:
+            ports.box.own(work, agent=True)
+            passed, tail = ports.box.check(image, work, command)
+        finally:
+            if work.exists():
+                ports.box.own(work, agent=False)
+        log = state / f"onboard-{repo.replace('/', '__')}.log"
+        private_text(log, tail)
+        if not passed:
+            raise Stop(f"default branch checks failed, see {log}")
+    return f"{repo}: offline default branch checks passed"
 
 
 def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str], checks: Mapping[str, str]) -> str:
@@ -1641,6 +1668,14 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
+        verification = World(tmp / "verify")
+        tree = g(verification.bare, "rev-parse", "HEAD^{tree}").strip()
+        check("onboarding refuses a changed default tree before running checks",
+              stops(lambda: verify_target(repo, "changed", verification.ports(), tmp, targets, checks), "changed") and not verification.containers)
+        check("onboarding runs only the offline check",
+              "passed" in verify_target(repo, tree, verification.ports(), tmp, targets, checks) and verification.containers == ["check"])
+        verification.check_passes = False
+        check("a failing baseline blocks onboarding", stops(lambda: verify_target(repo, tree, verification.ports(), tmp, targets, checks), "checks failed"))
 
         w = World(tmp / "a")
         out = go(w, tmp / "sa")
@@ -2343,7 +2378,7 @@ def dispatch(argv: list[str]) -> int:
     """Serialize manual commands, wake services and timers before reading shared state."""
     if (len(argv) == 3 and argv[0] in ("cutover", "rollback")) or (len(argv) == 2 and argv[0] in ("poll", "wake")):  # pragma: no cover - live
         return cutover_main(argv)
-    if len(argv) == 3 and argv[0] in ("run", "triage", "steward"):
+    if len(argv) == 3 and argv[0] in ("run", "triage", "steward", "verify"):
         state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
         tf = Path(os.environ.get("FACTORY_RUN_TARGETS", str(Path.home() / ".config/factory-relay/run-targets")))
         cf = config_file("FACTORY_EXECUTE_CHECKS", "checks.json")
@@ -2352,7 +2387,9 @@ def dispatch(argv: list[str]) -> int:
             checks = {k.lower(): v for k, v in json.loads(cf.read_text()).items()} if cf.exists() else {}
             execution = f"{argv[1].split('/')[-1]}-{argv[2]}"
             targets = run.parse_targets(tf.read_text())
-            if argv[0] == "steward":
+            if argv[0] == "verify":
+                print(verify_target(argv[1], argv[2], real_ports("onboard"), state, targets, checks))
+            elif argv[0] == "steward":
                 budget = float(os.environ.get("FACTORY_EXECUTE_STEWARD_BUDGET", "10"))
                 print(steward(argv[1], int(argv[2]), real_ports(f"{execution.rsplit('-', 1)[0]}-pr{argv[2]}"), state, targets, checks, budget))
             elif argv[0] == "triage":

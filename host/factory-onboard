@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Preview or transfer one hosted repository to an existing local executor."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+ROUTES = ("steward", "implement", "triage")
+VARIABLE = "FACTORY_LOCAL_ROUTES"
+WAKE = "FACTORY_PING_WAKE_REPOS"
+CONFIG = Path.home() / ".config/factory-relay"
+STATE = Path.home() / ".local/state"
+REPOSITORY = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+")
+CHECK = re.compile(r"uv run (pytest|ruff check \.|ruff format --check \.|black --check \.|mypy(?: \.)?|pylint [a-zA-Z_][a-zA-Z_0-9]* tests)")
+SETUP = re.compile(r"uv (sync(?: --python 3\.\d+)?|python install 3\.\d+)")
+
+
+@dataclass(frozen=True)
+class Plan:
+    """The settings approved for one repository, retained for retries and rollback."""
+
+    repo: str
+    checks: str
+    revision: str
+    complete: bool = False
+
+
+def _output(*command: str) -> str:
+    """Return stdout on success, inheriting diagnostics but never invoking a shell."""
+    return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+def _detect_checks(workflow: str) -> str:
+    """Recognize simple locked Python workflows. Never copy arbitrary CI shell text."""
+    checks = []
+    for line in workflow.splitlines():
+        step = re.fullmatch(r"\s*(?:-\s+)?run:\s*(.*)", line)
+        if not step:
+            continue
+        command = step[1].strip()
+        if SETUP.fullmatch(command):
+            continue
+        if not CHECK.fullmatch(command):
+            return ""
+        checks.append(command)
+    return " && ".join(checks) if "uv run pytest" in checks else ""
+
+
+def _blob(repo: str, revision: str) -> str:
+    """Read a workflow at the exact revision listed in the repository tree."""
+    data = json.loads(_output("gh", "api", f"repos/{repo}/git/blobs/{revision}"))
+    return base64.b64decode(data["content"]).decode()
+
+
+def _plan(repo: str, *, checks: str) -> Plan:
+    """Verify ownership and the hosted router and suggest checks from the default branch."""
+    metadata = json.loads(_output("gh", "api", f"repos/{repo}"))
+    if metadata["full_name"].lower() != repo or metadata["archived"] or not metadata["permissions"]["admin"]:
+        raise ValueError("expected an active repository with admin access and its canonical name")
+    if _output("gh", "api", "user", "--jq", ".login").lower() != repo.split("/")[0]:
+        raise ValueError("run as the GitHub repository owner")
+    tree = json.loads(_output("gh", "api", f"repos/{repo}/git/trees/HEAD?recursive=1"))
+    if tree["truncated"]:
+        raise ValueError("incomplete repository tree")
+    files = {item["path"]: item["sha"] for item in tree["tree"] if item["type"] == "blob"}
+    caller = files.get(".github/workflows/factory.yml")
+    owner = re.escape(repo.split("/")[0])
+    if not caller or not re.search(rf"(?m)^ +uses: {owner}/software-factory/\.github/workflows/factory\.yml@main *$", _blob(repo, caller)):
+        raise ValueError("expected the factory caller tracking the main router")
+    workflows = [name for name in files if re.fullmatch(r"\.github/workflows/(main|ci|check)\.ya?ml", name)]
+    if not checks and "uv.lock" in files and len(workflows) == 1 and ".github/factory-setup.sh" not in files:
+        checks = _detect_checks(_blob(repo, files[workflows[0]]))
+    return Plan(repo, checks, tree["sha"])
+
+
+def _routes(repo: str) -> str | None:
+    """Read the exact variable, distinguishing absence from an API failure."""
+    values = _output("gh", "api", "--paginate", f"repos/{repo}/actions/variables?per_page=100",
+                     "--jq", f'.variables[] | select(.name=="{VARIABLE}") | .value | @json')
+    return str(json.loads(values)) if values else None
+
+
+def _set_routes(repo: str, *, local: bool) -> None:
+    """Create or remove only the full route set managed by this command and verify it."""
+    current = _routes(repo)
+    expected = ",".join(ROUTES) if local else None
+    if current == expected:
+        return
+    endpoint = f"repos/{repo}/actions/variables"
+    if local and current is None:
+        _output("gh", "api", "-X", "POST", endpoint, "-f", f"name={VARIABLE}", "-f", f"value={expected}")
+    elif not local and current == ",".join(ROUTES):
+        _output("gh", "api", "-X", "DELETE", f"{endpoint}/{VARIABLE}")
+    else:
+        raise ValueError("routing changed independently, inspect it before proceeding")
+    if _routes(repo) != expected:
+        raise ValueError("could not verify the routing change")
+
+
+def _read(path: Path) -> str:
+    """Read optional configuration, treating only a missing file as empty."""
+    return path.read_text() if path.exists() else ""
+
+
+def _write(path: Path, content: str) -> None:
+    """Replace one private file atomically without exposing its contents."""
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temporary:
+        temporary.write(content)
+    os.replace(temporary.name, path)
+
+
+def _listed(name: str, repo: str) -> bool:
+    """Check a target list using the executor's comment and case conventions."""
+    return any(line.partition("#")[0].strip().lower() == repo for line in _read(CONFIG / name).splitlines())
+
+
+def _target(name: str, repo: str, *, add: bool) -> None:
+    """Change one plain target entry and retain unrelated comments and targets."""
+    path = CONFIG / name
+    if _listed(name, repo) == add:
+        return
+    content = _read(path)
+    if add:
+        content += ("" if not content or content.endswith("\n") else "\n") + repo + "\n"
+    else:
+        content = "".join(line for line in content.splitlines(keepends=True) if line.strip() != repo)
+        if any(line.partition("#")[0].strip().lower() == repo for line in content.splitlines()):
+            raise ValueError(f"{name} entry changed independently")
+    _write(path, content)
+
+
+def _wake_config(repo: str, *, add: bool) -> str:
+    """Return host.env with only this repository's wake membership changed."""
+    content = (CONFIG / "host.env").read_text()
+    entries = [line for line in content.splitlines() if re.match(rf"^\s*(?:export\s+)?{WAKE}\s*=", line)]
+    if len(entries) > 1 or (entries and not entries[0].startswith(WAKE + "=")):
+        raise ValueError(f"expected a single plain {WAKE}= line")
+    names = entries[0].split("=", 1)[1].split(",") if entries else []
+    names = [name for name in names if name]
+    if any(not REPOSITORY.fullmatch(name.lower()) for name in names):
+        raise ValueError(f"inspect {WAKE} in host.env")
+    if add == any(name.lower() == repo for name in names):
+        return content
+    names = [*names, repo] if add else [name for name in names if name.lower() != repo]
+    replacement = WAKE + "=" + ",".join(names)
+    if entries:
+        return re.sub(rf"(?m)^{WAKE}=.*$", replacement, content)
+    return content.rstrip("\n") + "\n" + replacement + "\n"
+
+
+def _receiver(repo: str, *, add: bool) -> None:
+    """Reload the Owner receiver and check that it started."""
+    path = CONFIG / "host.env"
+    updated = _wake_config(repo, add=add)
+    if updated != path.read_text():
+        _write(path, updated)
+    _output("systemctl", "--user", "restart", "factory-ping.service")
+    _output("systemctl", "--user", "is-active", "factory-ping.service")
+
+
+def _executor_configuration(plan: Plan, *, add: bool) -> None:
+    """Update the executor's check map and local lists for this repo only."""
+    path = CONFIG / "checks.json"
+    commands = json.loads(path.read_text())
+    if not isinstance(commands, dict):
+        raise ValueError("expected a checks.json object")
+    for name in commands:
+        if name.lower() == plan.repo and (name != plan.repo or commands[name] != plan.checks):
+            raise ValueError("existing check differs, inspect checks.json")
+    if add:
+        commands[plan.repo] = plan.checks
+    else:
+        commands.pop(plan.repo, None)
+    _write(path, json.dumps(commands, indent=2) + "\n")
+    for name in ("run-targets", "local-implement"):
+        _target(name, plan.repo, add=add)
+
+
+def _worker(action: str, plan: Plan, digest: str) -> None:
+    """Perform executor-only steps with no access to the Owner's home or GitHub login."""
+    if pwd.getpwuid(os.getuid()).pw_name != "factory-exec":
+        raise ValueError("executor steps require factory-exec")
+    execute = Path.home() / ".local/bin/factory-execute"
+    records = STATE / "factory-execute/cutover" / plan.repo.replace("/", "__")
+    if action == "fresh":
+        commands = json.loads((CONFIG / "checks.json").read_text())
+        if (any(_listed(name, plan.repo) for name in ("run-targets", "local-implement"))
+                or any(name.lower() == plan.repo for name in commands) or any(records.glob("*.json"))):
+            raise ValueError("existing executor configuration, use the per-route runbook")
+    if action in ("fresh", "prepare", "status"):
+        if hashlib.sha256(execute.read_bytes()).hexdigest() != digest:
+            raise ValueError("update the executor checkout to match the Owner factory-execute")
+        trial = _read(STATE / "factory-isolation/results.txt").splitlines()
+        if not trial or not all(line.startswith("PASS ") for line in trial):
+            raise ValueError("run the isolation trial before onboarding")
+        if not (CONFIG / "claude-token").stat().st_size or (CONFIG / "claude-token").stat().st_mode & 0o077 or not (Path.home() / ".codex").is_dir():
+            raise ValueError("check Claude and Codex logins")
+        if "rootless" not in _output("docker", "info", "--format", "{{.SecurityOptions}}"):
+            raise ValueError("expected rootless Docker")
+        for route in ROUTES:
+            for unit in (f"factory-execute-wake@{route}.path", f"factory-execute-poll@{route}.timer"):
+                _output("systemctl", "--user", "is-enabled", unit)
+                _output("systemctl", "--user", "is-active", unit)
+            if not os.access(Path("/run/factory-wake") / route, os.W_OK | os.X_OK):
+                raise ValueError(f"cannot access {route} queue")
+        if action == "status":
+            if (not all((records / f"{route}.json").is_file() for route in ROUTES)
+                    or not all(_listed(name, plan.repo) for name in ("run-targets", "local-implement"))
+                    or json.loads((CONFIG / "checks.json").read_text()).get(plan.repo) != plan.checks):
+                raise ValueError("executor configuration drift, inspect the per-route runbook")
+            return
+        if action == "fresh":
+            return
+        _executor_configuration(plan, add=True)
+        print(_output(str(execute), "verify", plan.repo, plan.revision), flush=True)
+        return
+    if action == "remove":
+        _executor_configuration(plan, add=False)
+        return
+    if action not in ("cutover", "rollback"):
+        raise ValueError("unknown executor action")
+    for route in ROUTES if action == "cutover" else reversed(ROUTES):
+        record = records / f"{route}.json"
+        if action == "rollback" and not record.exists():
+            continue
+        result = _output(str(execute), action, plan.repo, route)
+        print(result, flush=True)
+        if record.exists() != (action == "cutover"):
+            raise ValueError(f"could not verify {route} record")
+        if action == "cutover" and ("not run (" in result or "was left on" in result or "branch with no PR" in result):
+            raise ValueError(f"inspect {route} reconciliation before continuing")
+
+
+def _executor(action: str, plan: Plan) -> None:
+    """Send only this program and its plan to a clean executor process through sudo."""
+    account = pwd.getpwnam("factory-exec")
+    runtime = f"/run/user/{account.pw_uid}"
+    source = Path(__file__).resolve()
+    digest = hashlib.sha256(source.with_name("factory-execute").read_bytes()).hexdigest()
+    encoded = base64.b64encode(json.dumps(asdict(plan)).encode()).decode()
+    subprocess.run(["sudo", "-H", "-u", "factory-exec", "--", "/usr/bin/env", "-i", f"HOME={account.pw_dir}",
+                    f"XDG_RUNTIME_DIR={runtime}", "/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--collect",
+                    "--quiet", f"--setenv=DOCKER_HOST=unix://{runtime}/docker.sock",
+                    "/usr/bin/python3", "-I", "-", "--worker", action, encoded, digest],
+                   cwd="/", input=source.read_bytes(), check=True)
+
+
+def _transfer(plan: Plan, journal: Path, *, rollback: bool) -> None:
+    """Pause hosted writers before cutover, and stop local dispatch before restoring hosted routes."""
+    repo = plan.repo
+    current = _routes(repo)
+    if current is not None and (not journal.exists() or current != ",".join(ROUTES)):
+        raise ValueError("unmanaged routes, use the per-route runbook")
+    if rollback:
+        if not journal.exists():
+            raise ValueError("no managed transfer to roll back")
+        outstanding = _output("gh", "issue", "list", "-R", repo, "--state", "open", "--label", "local-executor",
+                              "--limit", "100", "--json", "number", "--jq", ".[].number")
+        if outstanding:
+            print("Local-only issues need Owner reconciliation before hosted work can resume:", *outstanding.split())
+        _executor("rollback", plan)
+        _set_routes(repo, local=False)
+        _receiver(repo, add=False)
+        _executor("remove", plan)
+        _target("run-targets", repo, add=False)
+        journal.unlink()
+        print(f"{repo}: hosted routes restored")
+        return
+    if not plan.checks.strip():
+        raise ValueError("no simple CI match, supply --checks with the full offline check command")
+    _output("systemctl", "--user", "is-active", "factory-ping.service")
+    for route in ROUTES:
+        if not os.access(Path("/run/factory-wake") / route, os.W_OK | os.X_OK):
+            raise ValueError(f"cannot signal {route}")
+    if plan.complete:
+        if current is None or not _listed("run-targets", repo) or _wake_config(repo, add=True) != (CONFIG / "host.env").read_text():
+            raise ValueError("routing or Owner configuration drift, inspect the per-route runbook")
+        _executor("status", plan)
+        print(f"{repo}: already onboarded, configuration verified")
+        return
+    if not journal.exists():
+        if _listed("run-targets", repo) or _wake_config(repo, add=True) == (CONFIG / "host.env").read_text():
+            raise ValueError("existing Owner configuration, use the per-route runbook")
+        _executor("fresh", plan)
+        _write(journal, json.dumps(asdict(plan)))
+    _target("run-targets", repo, add=True)
+    try:
+        _executor("prepare", plan)
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+        if current is None:
+            _target("run-targets", repo, add=False)
+        raise
+    _receiver(repo, add=True)
+    _set_routes(repo, local=True)
+    _executor("cutover", plan)
+    _write(journal, json.dumps(asdict(replace(plan, complete=True))))
+    print(f"{repo}: three local routes verified. Test a signed event and check the executor journal.")
+
+
+def _owner() -> None:
+    """Preview by default. Serialize mutations and keep the original plan until rollback."""
+    parser = argparse.ArgumentParser(description="Preview one hosted repository for local execution. No changes without --apply or --rollback.")
+    parser.add_argument("repo", help="GitHub owner/name of the managed repository")
+    parser.add_argument("--checks", default="", help="full offline container check command (default: infer from simple locked uv CI)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--apply", action="store_true", help="configure both accounts and transfer all three routes, replaying eligible work")
+    modes.add_argument("--rollback", action="store_true", help="stop managed local routes and restore hosted routing")
+    arguments = parser.parse_args()
+    repo = arguments.repo.lower()
+    if not REPOSITORY.fullmatch(repo) or repo.split("/")[1] in (".", ".."):
+        parser.error("expected owner/name")
+    if arguments.rollback and arguments.checks:
+        parser.error("--checks does not apply to rollback")
+    if not arguments.apply and not arguments.rollback:
+        plan = _plan(repo, checks=arguments.checks)
+        current = _routes(repo)
+        print(f"{repo} at tree {plan.revision}\nCurrent routes: {current or 'hosted'}")
+        if current is None:
+            print(f"Proposed local routes: {','.join(ROUTES)}")
+        else:
+            print("Already routed. Only transfers managed by this command can be resumed or rolled back.")
+        print(f"Container checks: {plan.checks or 'manual --checks required'}")
+        print("Preview only. Host, account and App access checks run on apply.")
+        return
+    directory = STATE / "factory-onboard"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    journal = directory / (repo.replace("/", "__") + ".json")
+    with (directory / "owner.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if journal.exists():
+            plan = Plan(**json.loads(journal.read_text()))
+            if plan.repo != repo or (arguments.checks and arguments.checks != plan.checks):
+                raise ValueError("saved plan differs, inspect the onboarding journal")
+        elif arguments.rollback:
+            raise ValueError("no managed transfer to roll back")
+        else:
+            plan = _plan(repo, checks=arguments.checks)
+        print(f"{repo}: {'restoring hosted routes' if arguments.rollback else plan.checks}", flush=True)
+        try:
+            _transfer(plan, journal, rollback=arguments.rollback)
+        except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+            if journal.exists():
+                print("Transfer incomplete. Inspect the error, then retry the same command or run --rollback.", file=sys.stderr)
+            raise
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["--worker"]:
+            _worker(sys.argv[2], Plan(**json.loads(base64.b64decode(sys.argv[3]))), sys.argv[4])
+        else:
+            _owner()
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"factory-onboard: {error}")
