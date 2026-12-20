@@ -10,7 +10,7 @@ from datetime import datetime
 
 from django.utils import timezone
 
-from . import delegation, dispatch, dispatcher, worker
+from . import delegation, dispatch, dispatcher, sweeps, worker
 from .models import SchedulerControl, Task
 
 LIVE = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED]
@@ -105,7 +105,8 @@ def confirm_remote_write(task_id: int, note: str) -> None:
 
 def complete(task_id: int, *, note: str = "", result: str = "") -> None:
     """Marks a running Task done: the worker said it finished. `result` is what delegated work hands back to its requester."""
-    if Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(status=Task.Status.DONE, reason=note or "Done.", recovery=Task.Recovery.NONE, yielded=False):
+    sweep_findings = {"result": result} if result and Task.objects.filter(pk=task_id, role="research", number=0, requested_by="").exists() else {}  # a Sweep's findings, routed by `sweeps`
+    if Task.objects.filter(pk=task_id, status=Task.Status.RUNNING).update(status=Task.Status.DONE, reason=note or "Done.", recovery=Task.Recovery.NONE, yielded=False, **sweep_findings):
         delegation.settled(task_id, "done", result or note)
     dispatcher.release(task_id)
 
@@ -181,6 +182,7 @@ def tick(scheduler_id: str) -> Task | None:
     """One scheduler pass: settle workers, resume what is safe, then claim and start the next Task. Returns the Task it started, if any."""
     reconcile_workers()
     resume_waiting()
+    sweeps.step()
     task = claim_next(scheduler_id)
     if task is None:
         return None

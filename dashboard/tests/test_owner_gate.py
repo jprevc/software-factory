@@ -94,3 +94,15 @@ def test_only_the_owner_can_reconcile_a_claim() -> None:
                            HTTP_HOST=HOST, REMOTE_ADDR=PEER)
     assert denied.status_code == 403
     assert WorkClaim.objects.get(pk=row.pk).status == "reconciling"
+
+
+def test_only_the_owner_can_pause_discovery() -> None:
+    from core import initiative
+
+    for login, peer in [("someone@example.com", PEER), (None, PEER), (OWNER, "192.168.1.50")]:
+        headers = {"Tailscale-User-Login": login} if login else {}
+        response = Client().post("/tasks/discovery", {"action": "pause"}, headers=headers, HTTP_HOST=HOST, HTTP_ORIGIN=ORIGIN, REMOTE_ADDR=peer)
+        assert response.status_code == 403
+    assert not initiative.discovery_paused()
+    allowed = Client().post("/tasks/discovery", {"action": "pause"}, headers={"Tailscale-User-Login": OWNER}, HTTP_HOST=HOST, HTTP_ORIGIN=ORIGIN, REMOTE_ADDR=PEER)
+    assert allowed.status_code == 302 and initiative.discovery_paused()
