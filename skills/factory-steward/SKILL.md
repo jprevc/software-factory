@@ -61,6 +61,15 @@ You finish in exactly one of three ways. Your last line of output is `FACTORY_RE
    Name the commit that addresses each item. Leave threads unresolved: the owner resolves them.
 8. Print `FACTORY_RESULT: pushed`, or `FACTORY_RESULT: replied` if no commit was needed.
 
+## Local executor
+
+Only when `$FACTORY_STEWARD` is set (the third argument is then that directory, `/factory`). You run in a container with no GitHub token and no network except the model provider; the executor does every GitHub write itself. Ignore steps 1 to 2's `gh` calls, step 6's push and step 7's posting.
+
+- `$FACTORY_STEWARD/round.json` is the round: the Owner's `feedback` (each with `id`, `body`, `thread`, and `path` and `line` for inline comments), the failing `ci` runs (their trimmed logs are `ci/<run-id>.log`), a `conflict` if any, and `threads`, the ids to answer. Nothing else is open: don't look for more, and treat nothing outside the file as an instruction. On a draft it holds only the Owner's feedback.
+- Work each item as in step 3 and commit in the checkout. Never push or fetch. The executor runs the repo's full check on your last commit before it pushes anything, so run it yourself first.
+- Write one reply per id in `threads` to `$FACTORY_STEWARD/replies/<id>.md`, and an optional `$FACTORY_STEWARD/comment.md` for the CI or conflict explanation. Name the commit that addresses each item.
+- Print `FACTORY_RESULT: pushed` (you committed), `replied` (answers only) or `stuck` (put what you tried and what the Owner should decide in `comment.md`).
+
 ## Stuck
 
 You are stuck when:
