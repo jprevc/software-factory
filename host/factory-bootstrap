@@ -32,6 +32,7 @@ put() {
   local dest=$ROOT$2
   # The sudoers file is mode 440 root:root, so the Owner can't read it: compare as root on the real host.
   local cmp=(cmp -s)
+  # shellcheck disable=SC2206 # $SUDO is a command prefix, split on purpose
   real && cmp=($SUDO cmp -s)
   if [[ -e $dest ]] && "${cmp[@]}" "$1" "$dest"; then return 0; fi
   changes+=("$2")

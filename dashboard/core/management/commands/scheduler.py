@@ -13,7 +13,7 @@ from core import dispatch, initiative, scheduler
 class Command(BaseCommand):
     """Runs the scheduler, or pauses, resumes, cancels or reprioritizes work, or reports a worker's heartbeat, progress and end."""
 
-    help = "Run the scheduler (`run`), or `pause`, `resume`, `pause-discovery`, `resume-discovery`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`."
+    help = "Run the scheduler (`run`), or `pause`, `resume`, `pause-discovery`, `resume-discovery`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`, `fail`."
 
     def add_arguments(self, parser: CommandParser) -> None:
         """Declares one subcommand per action."""
@@ -45,6 +45,9 @@ class Command(BaseCommand):
         done = sub.add_parser("complete", help="worker: report the Task finished", description="Called by a worker when its Task has finished.")
         done.add_argument("task", type=int, help="id of the Task that finished")
         done.add_argument("--result", default="", help="what the Task hands back; a Sweep's findings as JSON")
+        fail = sub.add_parser("fail", help="worker: report the Task could not finish", description="Called by a worker when its Task ended without finishing. The Task is cancelled with the reason; it is never reported as done.")
+        fail.add_argument("task", type=int, help="id of the Task that failed")
+        fail.add_argument("--reason", required=True, help="why it failed, in words that hold no private data")
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Does the chosen action; `run` first checks surviving workers, then keeps passing until stopped."""
@@ -74,6 +77,8 @@ class Command(BaseCommand):
             scheduler.record_progress(task, options["note"])
         elif action == "complete":
             scheduler.complete(task, result=options["result"])
+        elif action == "fail":
+            scheduler.fail(task, reason=options["reason"])
 
     def _run(self, once: bool, interval: int) -> None:
         """Checks surviving workers before anything replays, then passes every `interval` seconds."""
