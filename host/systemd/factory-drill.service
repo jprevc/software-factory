@@ -1,0 +1,9 @@
+[Unit]
+OnFailure=factory-failed@%n.service
+Description=Factory recovery drill: replay, restore, pause, ambiguous write and rollback on disposable copies
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/factory-relay/host.env
+ExecStart=%h/.local/bin/factory-drill run
+TimeoutStartSec=30min

@@ -174,6 +174,9 @@ host/factory-learn selftest
 echo "== factory-improve: evidence links counted once, protected paths, pause and hostile-comment fixtures"
 host/factory-improve selftest
 
+echo "== factory-drill: replay, restore, pause, ambiguous-write and rollback checks against fixtures"
+host/factory-drill selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service host/systemd/system/*.service; do

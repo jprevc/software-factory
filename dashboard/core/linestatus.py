@@ -39,6 +39,17 @@ def _push(row: HostState | None) -> Line:
     return Line("Push", "Cards update every 60 s", DOWN, "down")
 
 
+def _drill(row: HostState | None) -> Line | None:
+    """The weekly recovery drill: down when a check failed, with the failing checks named; nothing until it has run once."""
+    if row is None:
+        return None
+    checks = row.value.get("checks") or []
+    failed = [str(c.get("name", "")).split(":")[0] for c in checks if not c.get("ok")]
+    if failed or not row.value.get("ok", False):
+        return Line("Recovery drill", "FAIL: " + (", ".join(failed) or "no result"), DOWN, "down")
+    return Line("Recovery drill", f"all {len(checks)} checks PASS, {str(row.value.get('at', ''))[:10]}", GOOD, "good")
+
+
 def _app(name: str, paused: set[str]) -> Line:
     """Returns the line for one app: partial when its autodeploy is paused, down when its last deploy failed, else good with the last deploy named."""
     last = Deploy.objects.filter(app=name).order_by("-at").first()
@@ -56,6 +67,8 @@ def line_status(cfg: dict[str, Any]) -> list[Line]:
     paused = {k.removeprefix("paused:") for k in host if k.startswith("paused:")}
     lines = [_unit(k, h.value, paused) for k, h in sorted(host.items()) if k.startswith("unit:")]
     lines.append(_push(host.get("push")))
+    if (drill := _drill(host.get("drill"))) is not None:
+        lines.append(drill)
     lines += [_app(a["name"], paused) for a in cfg.get("apps", []) if a.get("deploy")]
     incidents = WorkItem.objects.filter(kind=WorkItem.Kind.INCIDENT, state="open").count()
     lines.append(Line("Incidents", "on the Board", f"{incidents} open" if incidents else GOOD, "down" if incidents else "good"))
