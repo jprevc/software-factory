@@ -1,0 +1,286 @@
+# Loop 1's front door: when the repo owner labels one of their own issues needs-triage, run
+# factory-triage-issue on it. It checks the issue is still a problem and its proposed fix is right,
+# and ends with an agent brief (ready-for-agent: the router then starts implement in the same run, since
+# labels set with the workflow's token start no workflow), a brief for work bigger than one PR
+# (ready-for-human: the owner decides), questions (needs-info), an agenda for a live grilling session
+# (needs-grilling: the owner runs /triage) or a case for closing (ready-for-human: the owner closes it).
+# The owner's comment on an issue waiting for them runs it again when triage, or no factory run, spoke last.
+#
+# Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
+# The agent has no GitHub access: the workflow gives it the issue and the repo's recent issues and
+# PRs as files, then posts its comment, sets the labels and pushes the red test it may commit.
+name: factory-triage-issue
+
+on:
+  workflow_call:
+    inputs:
+      budget-usd:
+        description: "Cap on Claude Code's API-price estimate for one run (nothing is charged on a subscription)."
+        type: string
+        default: "5"
+      timeout-minutes:
+        type: number
+        default: 45
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      # The factory's GitHub App: the pieces of a split are filed with its token, so implement's route accepts them.
+      FACTORY_APP_ID:
+        required: false
+      FACTORY_APP_KEY:
+        required: false
+    outputs:
+      result:
+        description: "The triage verdict: ready, large, needs-info, grill, close, or empty when the run failed."
+        value: ${{ jobs.triage.outputs.result }}
+
+jobs:
+  # Starts triage on needs-triage, or on the owner's comment on an issue waiting for them (needs-info or
+  # ready-for-human) when triage, or no factory run, spoke last.
+  # A `later` issue is parked: comments leave it alone, and adding needs-triage unparks it.
+  # Questions implement asked go back to implement (implement.yml): the latest run's claim comment says whose they are.
+  route:
+    # Only the owner's own issues and comments: on a public repo anyone can write one, and its text reaches the agent.
+    # Issues filed by the factory's GitHub App (<owner>-factory, loop 3's retro) count as the owner's.
+    if: >-
+      (github.event.issue.user.login == github.repository_owner
+       || github.event.issue.user.login == format('{0}-factory[bot]', github.repository_owner))
+      && !github.event.issue.pull_request
+      && github.event.issue.state == 'open'
+      && !contains(github.event.issue.labels.*.name, 'agent-working')
+      && !contains(github.event.issue.labels.*.name, 'wontfix')
+      && (
+        (github.event_name == 'issues' && github.event.label.name == 'needs-triage')
+        || (github.event_name == 'issue_comment'
+            && github.event.comment.user.login == github.repository_owner
+            && !startsWith(github.event.comment.body, 'factory:')
+            && !contains(github.event.issue.labels.*.name, 'later')
+            && (contains(github.event.issue.labels.*.name, 'needs-info')
+                || contains(github.event.issue.labels.*.name, 'ready-for-human')))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+    outputs:
+      go: ${{ steps.route.outputs.go }}
+    steps:
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          N: ${{ github.event.issue.number }}
+        run: |
+          go=true
+          if [[ $GITHUB_EVENT_NAME == issue_comment ]]; then
+            last=$(gh issue view "$N" --json comments --jq \
+              '[.comments[].body | capture("<!-- factory-(?<k>triage|implement) -->").k] | last // ""')
+            echo "last factory run: ${last:-none, so triage}"
+            [[ $last == implement ]] && go=false
+          fi
+          echo "go=$go" | tee -a "$GITHUB_OUTPUT"
+
+  triage:
+    name: triage (${{ github.event.issue.number }})
+    needs: route
+    if: needs.route.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: factory-${{ github.repository }}-${{ github.event.issue.number }}
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      result: ${{ steps.publish.outputs.result }}
+    env:
+      N: ${{ github.event.issue.number }}
+      OWNER: ${{ github.repository_owner }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # No token in .git/config: the agent runs in this checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jprevc/software-factory/.github/actions/safe-copy@main
+
+      - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue edit "$N" --add-label agent-working --add-label needs-triage \
+            --remove-label needs-info --remove-label needs-grilling --remove-label ready-for-human \
+            --remove-label ready-for-agent --remove-label later
+          gh issue comment "$N" --body "🏭 The factory is triaging this: $RUN_URL <!-- factory-triage -->"
+
+      - name: Branch agent/<n>
+        run: |
+          # The checkout fetched every branch, so no token is needed to ask.
+          if git rev-parse --verify -q "origin/agent/$N" >/dev/null; then
+            git switch -c "agent/$N" --track "origin/agent/$N"
+          else
+            git switch -c "agent/$N"
+          fi
+          # Where "the agent committed something" starts, read before the agent can touch the clone.
+          echo "START_SHA=$(git rev-parse "origin/$DEFAULT_BRANCH")" >> "$GITHUB_ENV"
+
+      # The issue, and the owner's recent issues and PRs (the factory's own PRs too) for "already solved?".
+      - name: Issue and its comments (the owner's and the factory's only)
+        uses: jprevc/software-factory/.github/actions/issue-context@main
+        with:
+          number: ${{ env.N }}
+          dir: ${{ runner.temp }}/factory-triage
+      - name: Context for the agent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir=$RUNNER_TEMP/factory-triage
+          mkdir -p "$dir/history"
+          echo "FACTORY_TRIAGE=$dir" >> "$GITHUB_ENV"
+          gh issue list --state all --limit 300 --author "$OWNER" --json number,title,body,state,createdAt,closedAt \
+            | jq -c --argjson n "$N" '.[] | select(.number != $n)' \
+            | while IFS= read -r i; do
+                jq -r '"# #\(.number) \(.title)\n\(.state), opened \(.createdAt[:10])\(if .closedAt then ", closed \(.closedAt[:10])" else "" end)\n\n\(.body)"' \
+                  <<<"$i" > "$dir/history/issue-$(jq -r .number <<<"$i").md"
+              done
+          gh pr list --state all --limit 200 --json number,title,body,state,createdAt,mergedAt,closedAt,headRefName,author \
+            | jq -c --arg owner "$OWNER" '.[] | select(.author.login == $owner or .author.is_bot)' \
+            | while IFS= read -r p; do
+                jq -r '"# PR #\(.number) \(.title)\n\(.state), branch \(.headRefName), opened \(.createdAt[:10])\(if .mergedAt then ", merged \(.mergedAt[:10])" elif .closedAt then ", closed \(.closedAt[:10])" else "" end)\n\n\(.body)"' \
+                  <<<"$p" > "$dir/history/pr-$(jq -r .number <<<"$p").md"
+              done
+          echo "history: $(find "$dir/history" -type f | wc -l) files"
+
+      - uses: jprevc/software-factory/.github/actions/run-agent@main
+        id: agent
+        with:
+          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          prompt: /software-factory:factory-triage-issue ${{ github.event.issue.number }}
+          budget-usd: ${{ inputs.budget-usd }}
+          # Loop 3's issues are filed and labelled by the factory's GitHub App; the route lets only its issues and the owner's through.
+          allowed-bots: ${{ format('{0}-factory', github.repository_owner) }}
+
+      # Issues filed with the workflow's token would be GitHub Actions' and implement's route would refuse them.
+      - name: Factory app token
+        id: app
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+
+      # The factory, not the agent, posts and moves the labels: the issue leaves triage whatever happened.
+      - name: Publish the result
+        id: publish
+        if: always()
+        env:
+          EXEC: ${{ steps.agent.outputs.execution-file }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          result=""
+          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
+            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
+          fi
+          echo "result: ${result:-none}"
+          comment=$FACTORY_TRIAGE/comment.md
+          add=ready-for-human
+          case $result in
+            ready) add=ready-for-agent ;;
+            large|close) ;;
+            needs-info) add=needs-info ;;
+            grill)
+              add=needs-grilling
+              gh label create needs-grilling --color D93F0B \
+                --description "Decisions to settle in a live grilling session: run /triage" 2>/dev/null || true ;;
+            *) result="" ;;
+          esac
+          # A verdict without its comment counts as no verdict: nothing starts on a brief nobody can read.
+          [[ -s $comment ]] || { result=""; add=ready-for-human; }
+          if [[ -n $result ]]; then
+            gh issue comment "$N" --body-file "$comment"
+          else
+            gh issue comment "$N" --body "🏭 Triage ended without a result: $RUN_URL"
+          fi
+          # A red test goes up only with a brief; implement starts from this branch.
+          # Pushed from a fresh repo by the copy made before the agent: nothing in the agent's clone runs with the token.
+          if [[ $result == ready || $result == large ]]; then
+            rc=0
+            "$FACTORY_SAFE/board-push" "$GITHUB_REPOSITORY" "$GITHUB_WORKSPACE" "$START_SHA" "" "agent/$N" || rc=$?
+            [[ $rc == 0 || $rc == 3 ]] || { echo "::error::pushing agent/$N failed"; exit 1; }
+          fi
+          # Blockers become GitHub's "blocked by" links before the label: implement's route reads them and waits.
+          if [[ $result == ready || $result == large ]] && [[ -s $FACTORY_TRIAGE/blocked-by ]]; then
+            grep -oE '^[0-9]+' "$FACTORY_TRIAGE/blocked-by" | while read -r b; do
+              id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$b" --jq 'select(.state == "open" and (.pull_request | not)) | .id') || continue
+              [[ -n $id ]] && gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$N/dependencies/blocked_by" -F issue_id="$id" --silent \
+                || echo "::warning::couldn't link #$b as blocking #$N"
+            done
+          fi
+          # A large verdict with clear pieces (split/<name>.md: "# Title", optional "blocked-by: <name>", then the brief):
+          # each piece is filed once as a sub-issue of this one, found by its marker on a rerun. The label goes last,
+          # after the blocked-by links, because implement's route reads the blockers when the label lands.
+          if [[ $result == large && -d $FACTORY_TRIAGE/split ]]; then
+            if [[ -z ${APP_TOKEN:-} ]]; then
+              echo "::warning::no factory app token, so the split is not filed (implement would refuse issues filed by Actions)"
+            else
+              split_dir=$FACTORY_TRIAGE/split
+              declare -A num id dep
+              mine=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/$N/sub_issues" --paginate --jq '.[] | "\(.id) \(.number) \(.body // "" | capture("factory-split [0-9]+ (?<k>[a-z0-9-]+)").k // "")"' || true)
+              for f in "$split_dir"/*.md; do
+                [[ -f $f ]] || continue
+                name=$(basename "$f" .md)
+                [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || continue
+                title=$(grep -m1 '^# ' "$f" | cut -c3-)
+                [[ -n $title ]] || continue
+                dep[$name]=$(grep -m1 '^blocked-by:' "$f" | cut -d: -f2 | tr -d ' ' || true)
+                found=$(awk -v k="$name" '$3 == k {print $1, $2}' <<<"$mine" | head -1)
+                if [[ -z $found ]]; then
+                  body=$(printf '%s\n\nPart of #%s.\n\n<!-- factory-split %s %s -->' \
+                    "$(sed '0,/^# /d' "$f" | grep -v '^blocked-by:')" "$N" "$N" "$name")
+                  found=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --jq '"\(.id) \(.number)"') || continue
+                  GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$N/sub_issues" -F sub_issue_id="${found% *}" --silent \
+                    || echo "::warning::couldn't make #${found#* } a sub-issue of #$N"
+                fi
+                id[$name]=${found% *}
+                num[$name]=${found#* }
+              done
+              for name in "${!num[@]}"; do
+                b=${dep[$name]:-}
+                [[ -n $b && $b != "$name" && -n ${id[$b]:-} ]] || continue
+                have=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/dependencies/blocked_by" --jq '.[].number' || true)
+                grep -qx "${num[$b]}" <<<"$have" && continue
+                GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/dependencies/blocked_by" -F issue_id="${id[$b]}" --silent \
+                  || echo "::warning::couldn't link #${num[$b]} as blocking #${num[$name]}"
+              done
+              for name in "${!num[@]}"; do
+                GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/labels" -f 'labels[]=ready-for-agent' --silent \
+                  || echo "::warning::couldn't label #${num[$name]}"
+              done
+            fi
+          fi
+          gh issue edit "$N" --remove-label agent-working --remove-label needs-triage --add-label "$add"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
+      - uses: jprevc/software-factory/.github/actions/run-metrics@main
+        if: always()
+        with:
+          execution-file: ${{ steps.agent.outputs.execution-file }}
+          issue: ${{ env.N }}
+          kind: triage
+
+  # A failed run says why: the error lines of its log go into the "ended without a result" comment.
+  explain:
+    needs: triage
+    if: always() && needs.triage.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only what the router grants this workflow's caller job: asking for more fails the whole run at startup.
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - uses: jprevc/software-factory/.github/actions/explain-no-result@main
