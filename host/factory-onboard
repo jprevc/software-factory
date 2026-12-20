@@ -61,6 +61,32 @@ def _blob(repo: str, revision: str) -> str:
     return base64.b64decode(data["content"]).decode()
 
 
+@dataclass(frozen=True)
+class Head:
+    """The default branch commit and its root tree from a single GitHub response."""
+
+    commit: str
+    tree: str
+
+
+def _head(repo: str) -> Head:
+    """Resolve HEAD once so workflow discovery and offline verification use the same tree."""
+    data = json.loads(_output("gh", "api", f"repos/{repo}/commits/HEAD"))
+    return Head(data["sha"], data["commit"]["tree"]["sha"])
+
+
+def _resume(plan: Plan, journal: Path) -> Plan:
+    """Repair an old commit-based plan only while that exact commit is still HEAD."""
+    head = _head(plan.repo)
+    if plan.revision == head.tree:
+        return plan
+    if plan.revision != head.commit:
+        raise ValueError("default branch changed since planning, roll back and plan again")
+    repaired = replace(plan, revision=head.tree)
+    _write(journal, json.dumps(asdict(repaired)))
+    return repaired
+
+
 def _plan(repo: str, *, checks: str) -> Plan:
     """Verify ownership and the hosted router and suggest checks from the default branch."""
     metadata = json.loads(_output("gh", "api", f"repos/{repo}"))
@@ -68,7 +94,10 @@ def _plan(repo: str, *, checks: str) -> Plan:
         raise ValueError("expected an active repository with admin access and its canonical name")
     if _output("gh", "api", "user", "--jq", ".login").lower() != repo.split("/")[0]:
         raise ValueError("run as the GitHub repository owner")
-    tree = json.loads(_output("gh", "api", f"repos/{repo}/git/trees/HEAD?recursive=1"))
+    head = _head(repo)
+    tree = json.loads(_output("gh", "api", f"repos/{repo}/git/trees/{head.tree}?recursive=1"))
+    if tree["sha"] != head.tree:
+        raise ValueError("unexpected tree returned by GitHub")
     if tree["truncated"]:
         raise ValueError("incomplete repository tree")
     files = {item["path"]: item["sha"] for item in tree["tree"] if item["type"] == "blob"}
@@ -79,7 +108,7 @@ def _plan(repo: str, *, checks: str) -> Plan:
     workflows = [name for name in files if re.fullmatch(r"\.github/workflows/(main|ci|check)\.ya?ml", name)]
     if not checks and "uv.lock" in files and len(workflows) == 1 and ".github/factory-setup.sh" not in files:
         checks = _detect_checks(_blob(repo, files[workflows[0]]))
-    return Plan(repo, checks, tree["sha"])
+    return Plan(repo, checks, head.tree)
 
 
 def _routes(repo: str) -> str | None:
@@ -340,6 +369,8 @@ def _owner() -> None:
             plan = Plan(**json.loads(journal.read_text()))
             if plan.repo != repo or (arguments.checks and arguments.checks != plan.checks):
                 raise ValueError("saved plan differs, inspect the onboarding journal")
+            if not arguments.rollback and not plan.complete:
+                plan = _resume(plan, journal)
         elif arguments.rollback:
             raise ValueError("no managed transfer to roll back")
         else:
@@ -359,5 +390,7 @@ if __name__ == "__main__":
             _worker(sys.argv[2], Plan(**json.loads(base64.b64decode(sys.argv[3]))), sys.argv[4])
         else:
             _owner()
-    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"factory-onboard: {error.cmd[0]} exited with status {error.returncode}")
+    except (OSError, KeyError, ValueError) as error:
         sys.exit(f"factory-onboard: {error}")

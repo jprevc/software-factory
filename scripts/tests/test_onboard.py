@@ -156,6 +156,32 @@ class Onboarding(unittest.TestCase):
         self.assertEqual(self.actions, [])
         self.assertFalse(self.journal.exists())
 
+    def test_plan_requests_the_root_tree_by_id(self) -> None:
+        responses = [
+            json.dumps({"full_name": "acme/new", "archived": False, "permissions": {"admin": True}}),
+            "acme",
+            json.dumps({"sha": "commit-id", "commit": {"tree": {"sha": "tree-id"}}}),
+            json.dumps({"sha": "tree-id", "truncated": False, "tree": [
+                {"type": "blob", "path": ".github/workflows/factory.yml", "sha": "caller"}]}),
+        ]
+        with (patch.object(onboard, "_output", side_effect=responses) as output,
+              patch.object(onboard, "_blob", return_value="    uses: acme/software-factory/.github/workflows/factory.yml@main")):
+            plan = onboard._plan("acme/new", checks="uv run pytest")
+        output.assert_called_with("gh", "api", "repos/acme/new/git/trees/tree-id?recursive=1")
+        self.assertEqual(plan.revision, "tree-id")
+
+    def test_resume_repairs_only_matching_commit_and_preserves_checks(self) -> None:
+        self.journal.write_text(json.dumps(onboard.asdict(self.plan)))
+        with patch.object(onboard, "_head", return_value=onboard.Head("new", "other-tree")), self.assertRaisesRegex(ValueError, "changed"):
+            onboard._resume(self.plan, self.journal)
+        self.assertEqual(json.loads(self.journal.read_text()), onboard.asdict(self.plan))
+        with patch.object(onboard, "_head", return_value=onboard.Head("rev", "tree-id")):
+            repaired = onboard._resume(self.plan, self.journal)
+            self.assertEqual(onboard._resume(repaired, self.journal), repaired)
+        self.assertEqual(repaired.revision, "tree-id")
+        self.assertEqual(repaired.checks, self.plan.checks)
+        self.assertEqual(json.loads(self.journal.read_text()), onboard.asdict(repaired))
+
     def test_check_detection(self) -> None:
         workflow = " - run: uv sync --python 3.12\n - run: uv run pytest\n   run: uv run mypy ."
         self.assertEqual(onboard._detect_checks(workflow), "uv run pytest && uv run mypy .")
