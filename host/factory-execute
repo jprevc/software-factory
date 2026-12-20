@@ -511,7 +511,7 @@ def reviewed(repo: str, pr: str, default: str, ports: Ports, sdir: Path, repo_di
     post(rv)
     run.add_validation(rec, "review", True, rv["status"])
     save(sdir, rec)
-    return f"pr {pr}; review {rv['status']}; handed to hosted stewardship"
+    return f"pr {pr}; review {rv['status']}"
 
 
 # ---- one stewardship round ----
@@ -1411,6 +1411,8 @@ def selftest() -> int:
                 raise RuntimeError("codex unavailable")
             self.w.review_saw = sorted(p.name for p in work.iterdir() if p.name != ".git")
             self.w.review_base = g(work, "rev-parse", "--verify", "-q", "origin/main").strip()
+            if self.w.codex_clean:
+                return '{"reviewed": true, "findings": []}'
             if self.w.codex_blocked:
                 return '{"reviewed": false, "findings": [{"severity": "high", "location": "", "rationale": "sandbox failed"}]}'
             return 'thinking... {"reviewed": true, "findings": [{"severity": "low", "location": "a.txt:1", "rationale": "typo"}]}'
@@ -1431,6 +1433,7 @@ def selftest() -> int:
     class World:
         """A local bare repo plus a recording GitHub stub."""
         def __init__(self, tmp: Path, hosted: bool = False, codex_fails: bool = False, prior_workflow: bool = False) -> None:
+            self.codex_clean = False
             self.hosted, self.codex_fails, self.check_passes, self.codex_blocked = hosted, codex_fails, True, False
             self.bare = tmp / "remote.git"
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
@@ -1580,7 +1583,8 @@ def selftest() -> int:
         out = go(w, tmp / "sa")
         sd = state_path(tmp / "sa", repo, 7)
         rec = json.loads((sd / "record.json").read_text())
-        check("happy path opens one PR and reviews it", len(w.prs) == 1 and "review findings" in out)
+        check("the result reports the PR and findings without claiming a stewardship handoff",
+              len(w.prs) == 1 and out == f"pr {w.prs[0][0]}; review findings")
         check("implementation, the executor's check and the review run in that order", w.containers == ["claude", "check", "codex"])
         check("agent/<n> is published, nothing else", w.pushed() == ["refs/heads/agent/7", "refs/heads/main"])
         check("the pushed commit is the agent's, and the check ran on it",
@@ -1607,6 +1611,12 @@ def selftest() -> int:
         check("the review is recorded", json.loads((sd / "review.json").read_text())["status"] == "findings")
         go(w, tmp / "sa")
         check("a rerun after the end posts and opens nothing new", len(w.prs) == 1 and len(w.comments) == 2 and w.containers.count("claude") == 1)
+
+        w = World(tmp / "clean-review")
+        w.codex_clean = True
+        out = go(w, tmp / "clean-review-state")
+        check("a clean review reports only the PR and review result",
+              len(w.prs) == 1 and out == f"pr {w.prs[0][0]}; review clean")
 
         w = World(tmp / "b", hosted=True)
         check("a claim is refused while a hosted implement run is active", stops(lambda: go(w, tmp / "sb"), "hosted") and not w.containers and not w.claimed)
