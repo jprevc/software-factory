@@ -656,7 +656,7 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
                 log = gh("run", "view", str(failing["id"]), "-R", repo, "--log-failed")
                 (ctx / "ci" / f"{failing['id']}.log").write_text("\n".join(log.splitlines()[-150:]))
             ws = fresh_dir(sdir / "workspace", box)
-            run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+            run.git(ws, "clone", "-q", "--no-local", str(repo_dir), ".")
             run.git(ws, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
             run.git(ws, "remote", "set-head", "origin", default)
             bot = f"{owner}-factory[bot]"
@@ -691,7 +691,7 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
             elif ahead:
                 # Each fix is checked on the new head, in a fresh container with no network, before anything is pushed.
                 work = fresh_dir(sdir / "check", box)
-                run.git(work, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+                run.git(work, "clone", "-q", "--no-local", str(repo_dir), ".")
                 # The host can read the fresh clone only until the container takes ownership.
                 checked_head = run.git(work, "rev-parse", "HEAD").strip()
                 box.own(work, agent=True)
