@@ -34,6 +34,7 @@ DEFAULT_TTL = 1800
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 EXECUTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 BRANCH_RE = re.compile(r"^agent/[0-9]+$")
+REPORT_BRANCH_RE = re.compile(r"^agent/report-[0-9]+$")  # the Board's audit of a weekly report; the steward never takes these
 CHECKPOINT_FIELDS = ("objectives", "constraints", "decisions", "completed", "remaining", "files", "commits", "checks", "problems")
 TERMINAL = ("pr-opened", "triaged", "needs-info", "stuck", "failed", "cancelled")
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
@@ -120,7 +121,7 @@ def check_push(branch: str, default_branch: str, changed: list[str], force: bool
     """Raises Denied unless this is a plain push of agent/<n> carrying no workflow change."""
     if force:
         raise Denied("force-push is not allowed")
-    if branch == default_branch or not BRANCH_RE.match(branch):
+    if branch == default_branch or not (BRANCH_RE.match(branch) or REPORT_BRANCH_RE.match(branch)):
         raise Denied(f"only agent/<n> branches are published, not {branch!r}")
     bad = [f for f in changed if f.startswith(".github/workflows/")]
     if bad:

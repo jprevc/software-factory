@@ -78,6 +78,7 @@ recover: Any = _load("factory_recover")
 review: Any = _load("factory_review")
 trial: Any = _load("factory_isolation_trial")
 stew: Any = _load("factory_steward")
+audit_check: Any = _load("factory_audit_check")
 
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 CLAIM_LABEL = "agent-working"
@@ -827,7 +828,7 @@ UNPOLLED = ("update", "sweep", "board")
 ITEMS = (*ROUTES, *UNPOLLED)
 # What `items` offers the rollout: only items with a local run, so a cutover never stops the hosted job with nothing local to replace it.
 # An UNPOLLED item joins once its local run writes outcomes under `<item>:<YYYY-MM-DDTHH>`; until then the controller leaves it waiting.
-# `update` runs from a push wake (and each poll tick, in case a wake was missed) and `sweep` reports when a Sweep Task ends. `board` has no local run yet.
+# `update` runs from a push wake (and each poll tick, in case a wake was missed) and `sweep` reports when a Sweep Task ends. `board` is a local audit of each `report` issue (`local_audits`), but stays out of OFFERED until the cutover piece adds it.
 OFFERED = (*ROUTES, "update", "sweep")
 # `sweep` is the pitch sweep only: the security sweep has no local run (its findings never leave Actions), so it stays hosted whatever the variable says.
 ROUTE_JOB = {"triage": r"triage \(\d+\)", "implement": r"(implement \(\d+\)|unblocked)", "steward": r"steward \(\d+[,)]",
@@ -1178,6 +1179,9 @@ def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Ca
             out += [f"{repo}: {x}" for x in local_update(gh, repo, state, now or dt.datetime.now(dt.UTC), observe or (lambda *a: None), sleep)]
         if route in UNPOLLED:
             out += [f"{repo}: {x}" for x in report_hosted(gh, repo, route, state, now or dt.datetime.now(dt.UTC), observe)]
+            if route == "board":  # the Board's reports waiting for an audit, then the hosted runs still draining
+                out += [f"{repo}: {x}" for x in local_audits(gh, repo, runner_for(repo), state, lambda: now or dt.datetime.now(dt.UTC),
+                                                             observe or (lambda *a: None))]
             continue
         busy = route_active(gh, repo, route)
         if busy and hints is not None:
@@ -1188,6 +1192,30 @@ def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Ca
             out.append(f"{repo}: a hosted {route} job is still running; skipped")
             continue
         out += [f"{repo}: {x}" for x in replay(repo, route, gh, runner_for(repo), state, observe=observe)]
+    return out
+
+
+def local_audits(gh: Callable[..., str], repo: str, runner: Callable[[str, int], str], state: Path, clock: Callable[[], dt.datetime],
+                 observe: "Observe") -> list[str]:
+    """Audits each `report` waiting on the Board's repo, once the hosted `board` jobs are done, and reports each run under `board:<hour>`.
+    A `done` is reported once an hour (see report_local), so two audits in one hour are never a duplicate to the rollout; a crash is always reported."""
+    waiting_reports = audit_reports(gh, repo)
+    if not waiting_reports:
+        return []
+    if route_active(gh, repo, "board"):
+        return ["a hosted board job is still running; skipped"]
+    out = []
+    for n in waiting_reports:
+        try:
+            res = runner("audit", n)
+        except (Stop, run.Denied) as e:
+            out.append(f"audit #{n}: not run ({e})")
+            continue
+        except Exception:
+            report_local(state, repo, "board", "failed", clock(), observe)
+            raise
+        report_local(state, repo, "board", "done", clock(), observe)
+        out.append(res)
     return out
 
 
@@ -1636,6 +1664,144 @@ def sweep_attempt(repo: str, task: int, ports: Ports, state: Path, token: str) -
         return None
 
 
+AUDIT_RESULT_RE = re.compile(r"FACTORY_RESULT: ([a-z-]+)")
+AUDIT_NO_RESULT = "🏭 The audit ended without a result. Its record stays private on the executor host."
+ATTRIBUTION_RE = re.compile(r"Generated with \[Claude Code\]|^Co-Authored-By: ", re.I)
+
+
+def audit_reports(gh: Callable[..., str], repo: str) -> list[int]:
+    """The open `report` issues the hosted `audit` job would take: opened by the Owner or the factory's app, without `agent-working`."""
+    trusted = trusted_logins(repo.split("/")[0])
+    listed = json.loads(gh("issue", "list", "-R", repo, "--state", "open", "--label", "report", "--limit", "100", "--json", "number,author,labels"))
+    return sorted(int(i["number"]) for i in listed
+                  if str((i.get("author") or {}).get("login", "")).lower() in trusted
+                  and CLAIM_LABEL not in {str(x["name"]) for x in i.get("labels", [])})
+
+
+def audit(board: str, issue: int, ports: Ports, state: Path, targets: set[str]) -> str:
+    """The Board's audit (board.yml's `audit` job) run locally on one `report` issue: claim it, run factory-audit on the factory repo in the
+    sandbox, check audit.json, open the PR on the factory repo, answer on the report, release it, and close it when the agent gave a result.
+    The report is private: only the answer comment goes back to the Board, and the PR holds what the agent wrote for it."""
+    owner = board.split("/")[0]
+    factory, branch = f"{owner}/software-factory", f"agent/report-{issue}"
+    execution = f"{board.split('/')[1]}-report-{issue}"
+    for r in (board, factory):
+        run.token_request(r, execution, "implementation", targets, ports.now())  # refuses a non-target before the claim
+    held: dict[str, dict[str, Any]] = {}
+
+    def token(r: str) -> str:
+        if r not in held or ports.now() - held[r]["at"] > dt.timedelta(minutes=45):
+            req = run.token_request(r, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+            held[r] = {"token": run.mint(req, ports.minter, ports.now()), "at": ports.now()}
+        return str(held[r]["token"])
+
+    def gh(*a: str, repo: str = board) -> str:
+        return ports.gh(token(repo), *a)
+
+    if not ports.claim(board, issue):
+        raise Stop(f"refused: report #{issue} is already claimed")
+    try:
+        gh("issue", "edit", str(issue), "-R", board, "--add-label", CLAIM_LABEL)
+        gh("issue", "comment", str(issue), "-R", board, "--body", "🏭 The factory is auditing this report (local run).")
+        try:
+            answered = audit_attempt(board, factory, issue, branch, ports, state, gh, token, execution)
+        except Exception as e:  # noqa: BLE001 - the report must not stay claimed; only the type is kept, its text may hold private data
+            gh("issue", "edit", str(issue), "-R", board, "--remove-label", CLAIM_LABEL)
+            gh("issue", "comment", str(issue), "-R", board, "--body", f"{AUDIT_NO_RESULT} ({type(e).__name__})")
+            raise
+        gh("issue", "edit", str(issue), "-R", board, "--remove-label", CLAIM_LABEL)
+        if answered:
+            gh("issue", "close", str(issue), "-R", board, "--reason", "completed")
+            return f"audit #{issue}: answered"
+        gh("issue", "comment", str(issue), "-R", board, "--body", AUDIT_NO_RESULT)  # left open: the dashboard shows the audit needs a look
+        return f"audit #{issue}: ended without a result"
+    finally:
+        ports.release(board, issue)
+
+
+def audit_attempt(board: str, factory: str, issue: int, branch: str, ports: Ports, state: Path, gh: Callable[..., str],
+                  token: Callable[[str], str], execution: str) -> bool:
+    """The agent run and what is published from it. Returns whether the agent gave a result."""
+    box, owner = ports.box, board.split("/")[0]
+    sdir = state / board.replace("/", "__") / f"audit-{issue}"
+    sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    repo_dir = fresh_dir(sdir / "repo", box)
+    ports.clone(factory, token(factory), repo_dir)
+    remote_has = run.git(repo_dir, "branch", "-r", "--list", f"origin/{branch}").strip()
+    run.git(repo_dir, "switch", "-q", *([branch] if remote_has else ["-c", branch]))
+    default = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
+    start = run.git(repo_dir, "rev-parse", "HEAD").strip()
+    image = box.prepare(repo_dir)
+    ctx = fresh_dir(sdir / "context", box)
+    (ctx / "pr" / "software-factory").mkdir(parents=True)
+    raw = gh("issue", "view", str(issue), "-R", board, "--json", "title,body,author,createdAt,labels,comments")
+    (ctx / "issue.md").write_text(subprocess.run([str(RENDER), str(issue), owner], input=raw, capture_output=True, text=True, check=True).stdout)
+    ws = fresh_dir(sdir / "workspace", box)
+    run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+    run.git(ws, "remote", "set-url", "origin", f"https://github.com/{factory}.git")
+    run.git(ws, "remote", "set-head", "origin", default)
+    bot = f"{owner}-factory[bot]"
+    env = {"FACTORY_BOARD": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(),
+           "GIT_AUTHOR_NAME": bot, "GIT_COMMITTER_NAME": bot,
+           "GIT_AUTHOR_EMAIL": f"{bot}@users.noreply.github.com", "GIT_COMMITTER_EMAIL": f"{bot}@users.noreply.github.com"}
+    box.own(ws, agent=True)
+    box.own(ctx, agent=True)
+    try:
+        out = box.implement(image, ws, ctx, f"/software-factory:factory-audit {issue}", env)
+    except subprocess.TimeoutExpired:
+        out = ""
+    private_text(sdir / "audit.log", "\n".join(out.splitlines()[-200:]))
+    exp = fresh_dir(sdir / "export", box, mode=0o777)
+    box.export(image, ws, exp)
+    box.own(ws, agent=False)
+    box.own(ctx, agent=False)
+    if (exp / "agent.bundle").exists():
+        run.git(repo_dir, "fetch", "-q", "--no-tags", str(exp / "agent.bundle"), "HEAD")
+        run.git(repo_dir, "reset", "-q", "--hard", "FETCH_HEAD")
+    found = AUDIT_RESULT_RE.findall(out)
+
+    def plain(p: Path) -> str:
+        """A file the agent wrote, read only when it is a regular file inside the context (never a link to something on this host)."""
+        if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(ctx.resolve()):
+            return ""
+        return p.read_text(errors="replace").strip()
+
+    for name in ("audit.json", "comment.md"):  # the checker and the comment read these by path
+        if (ctx / name).is_symlink():
+            (ctx / name).unlink()
+    # audit-check: the problems, as audit-check writes them (the first 1500 characters); empty means it passed.
+    problem = "\n".join(audit_check.check_board_audit(ctx))[:1500]
+    # board-publish: push the agent's commits and open the PR on the factory repo, then post the answer on the report.
+    links, prs = "", []
+    ahead = int(run.git(repo_dir, "rev-list", "--count", f"{start}..HEAD").strip())
+    if ahead:
+        try:
+            remote = os.environ.get("FACTORY_EXECUTE_REMOTE") or str(run.git(repo_dir, "remote", "get-url", "origin").strip())
+            run.publish(repo_dir, remote, branch, default, token(factory), since=start)
+            title, body = plain(ctx / "pr" / "software-factory" / "title.txt"), plain(ctx / "pr" / "software-factory" / "body.md")
+            if title and body:
+                body = "\n".join(line for line in body.splitlines() if not ATTRIBUTION_RE.search(line)) + f"\n\nCloses {board}#{issue}\n"
+                url = find_pr(lambda *a: gh(*a, repo=factory), factory, branch) or gh(
+                    "pr", "create", "-R", factory, "--head", branch, "--base", default, "--title", title.splitlines()[0], "--body", body,
+                    repo=factory).strip()
+                prs.append(url)
+                links += f"PR: {url}\n"
+        except (run.Denied, subprocess.CalledProcessError) as e:  # a workflow change or a refused push: the commits stay in the private record
+            links += f"⚠️ The push failed, so this run's commits are lost: {type(e).__name__}\n"
+    comment = plain(ctx / "comment.md")
+    if comment:
+        if problem:
+            comment += f"\n\n🏭 audit.json failed its check, so this answer has no structured data: {problem.splitlines()[0]}"
+        else:
+            comment += "\n\n" + audit_check.render_embed_block(json.loads((ctx / "audit.json").read_text()), prs[0] if prs else "")
+        if links:
+            comment += f"\n\n{links}"
+        gh("issue", "comment", str(issue), "-R", board, "--body", comment)
+    elif links:
+        gh("issue", "comment", str(issue), "-R", board, "--body", f"🏭 {links}")
+    return bool(found)
+
+
 def worker_argv(env: Mapping[str, str]) -> list[str]:
     """The command for the Task the scheduler started this worker for: `sweep REPO TASK` for a Sweep (number 0), else `fail TASK`."""
     task = env.get("FACTORY_TASK_ID", "")
@@ -1882,6 +2048,8 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
                 return steward(repo, n, real_ports(f"{name}-pr{n}"), state, targets, checks, budget)
             if kind == "triage":
                 return triage(repo, n, real_ports(f"{name}-{n}"), state, targets, local)
+            if kind == "audit":
+                return audit(repo, n, real_ports(f"{name}-report-{n}"), state, targets)
             if kind != "implement":
                 raise Stop(f"refused: the executor has no local run of {kind}")
             return execute(repo, n, real_ports(f"{name}-{n}"), state, targets, checks)
@@ -3097,6 +3265,159 @@ def selftest() -> int:
                 answer = subprocess.run([sys.executable, __file__, "items"], capture_output=True, text=True, timeout=30,
                                         env={**os.environ, "FACTORY_EXECUTE_STATE": lockdir})
             check("`items` answers while a run holds the executor lock", answer.returncode == 0 and answer.stdout.split() == list(OFFERED))
+
+        # ---- the Board's audit, run locally: the same publish as board.yml's `audit` job ----
+        board_repo, fac_repo = "acme/board", "acme/software-factory"
+        audit_targets = {board_repo, fac_repo}
+
+        class BoardGh:
+            """The Board's issues and the factory repo's PRs, recording what the executor wrote and where."""
+            def __init__(self) -> None:
+                self.listed: list[dict[str, Any]] = []
+                self.edits: list[list[str]] = []
+                self.comments: list[str] = []
+                self.closed: list[int] = []
+                self.prs: list[tuple[str, str]] = []
+                self.targets: set[str] = set()
+
+            def __call__(self, token: str, *a: str) -> str:
+                if "-R" in a:
+                    self.targets.add(a[a.index("-R") + 1])
+                if a[:2] == ("issue", "list"):
+                    return json.dumps(self.listed)
+                if a[:2] == ("issue", "view"):
+                    return json.dumps({"title": "Weekly report", "body": "PRIVATE-BODY", "author": {"login": "acme-factory[bot]"},
+                                       "createdAt": "2026-01-01T00:00:00Z", "labels": [{"name": "report"}], "comments": []})
+                if a[:2] == ("issue", "edit"):
+                    self.edits.append(list(a[5:]))
+                elif a[:2] == ("issue", "comment"):
+                    self.comments.append(a[a.index("--body") + 1])
+                elif a[:2] == ("issue", "close"):
+                    self.closed.append(int(a[2]))
+                elif a[:2] == ("pr", "list"):
+                    return json.dumps([{"url": u} for u, _ in self.prs[:1]])
+                elif a[:2] == ("pr", "create"):
+                    self.prs.append(("https://github.com/acme/software-factory/pull/31", a[a.index("--body") + 1]))
+                    return self.prs[-1][0] + "\n"
+                return ""
+
+        def audit_world(name: str, agent: Callable[[Path, Path], str]) -> tuple[World, BoardGh, Ports]:
+            aw = World(tmp / name)
+            aw.agent = agent
+            bg, ap = BoardGh(), aw.ports()
+            ap.gh = bg
+            ap.minter = lambda req: {"token": "ghs_minted", "repositories": [{"full_name": req["repository"]}],
+                                     "permissions": req["permissions"], "expires_at": req["expires_at"]}
+            return aw, bg, ap
+
+        good_audit = {"summary": "Cost fell", "changed": [{"what": "Trimmed a prompt", "why": "It cost most", "metric": "cost", "from": 5, "to": 4}]}
+
+        def audit_agent(files: bool = True, comment: str | None = "Cost fell\n\nYour sessions: PRIVATE-PROJECT", data: Any = good_audit,
+                        result: str = "FACTORY_RESULT: pr") -> Callable[[Path, Path], str]:
+            def agent(ws: Path, ctx: Path) -> str:
+                if files:
+                    (ws / "skill.md").write_text("trimmed")
+                    g(ws, "add", "skill.md")
+                    g(ws, "-c", "user.name=agent", "-c", "user.email=agent@local", "commit", "-q", "-m", "audit")
+                    (ctx / "pr" / "software-factory" / "title.txt").write_text("Trim a prompt")
+                    (ctx / "pr" / "software-factory" / "body.md").write_text("Report 7 cost line.\nGenerated with [Claude Code]\n")
+                if comment is not None:
+                    (ctx / "comment.md").write_text(comment)
+                if data is not None:
+                    (ctx / "audit.json").write_text(json.dumps(data))
+                return json.dumps({"type": "result", "result": f"done\n{result}", "usage": {}})
+            return agent
+        aw, bg, ap = audit_world("audit-pr", audit_agent())
+        ares = audit(board_repo, 7, ap, tmp / "audit-pr-state", audit_targets)
+        audit_pr_body = bg.prs[0][1] if bg.prs else ""
+        check("an audit claims the report, runs factory-audit with FACTORY_BOARD on the factory repo, opens the PR there and closes the report",
+              ares == "audit #7: answered" and aw.pushed() == ["refs/heads/agent/report-7", "refs/heads/main"] and len(bg.prs) == 1
+              and bg.edits == [["--add-label", "agent-working"], ["--remove-label", "agent-working"]] and bg.closed == [7]
+              and aw.agent_env["FACTORY_BOARD"] == "/factory" and aw.agent_env["FACTORY_LOCAL"] == "1" and "PRIVATE-BODY" in aw.issue_md)
+        check("the PR body links the report and drops tool attribution, and holds nothing from the private report",
+              "Closes acme/board#7" in audit_pr_body and "Generated with" not in audit_pr_body and "PRIVATE" not in audit_pr_body)
+        answer_text = bg.comments[-1]
+        check("the answer_text on the report embeds the checked audit with the PR set, and links the PR; only that comment holds the private text",
+              "PRIVATE-PROJECT" in answer_text and "factory-audit:v1" in answer_text and "pull/31" in answer_text and "PRIVATE" not in "".join(p for _, p in bg.prs)
+              and audit_check.extract_embedded_audit(answer_text)["changed"][0]["pr"].endswith("/pull/31"))
+        check("the audit's claim is released and only the Board and the factory repo are touched", 7 not in aw.claimed and bg.targets <= audit_targets)
+        aw, bg, ap = audit_world("audit-bad", audit_agent(data={"summary": "x", "changed": []}))
+        ares = audit(board_repo, 8, ap, tmp / "audit-bad-state", audit_targets)
+        check("a failing audit-check goes to the publish step as the hosted job passes it: the answer says so and has no embedded data; the PR still opens",
+              "audit.json failed its check, so this answer has no structured data: a PR was written but changed is empty" in bg.comments[-1]
+              and "factory-audit:v1" not in bg.comments[-1] and len(bg.prs) == 1 and bg.closed == [8])
+        aw, bg, ap = audit_world("audit-none", audit_agent(files=False, comment=None, data=None, result=""))
+        ares = audit(board_repo, 9, ap, tmp / "audit-none-state", audit_targets)
+        check("an audit with no result stays open, says so on the report and opens no PR",
+              ares == "audit #9: ended without a result" and bg.closed == [] and bg.comments[-1] == AUDIT_NO_RESULT and not bg.prs
+              and bg.edits[-1] == ["--remove-label", "agent-working"] and aw.pushed() == ["refs/heads/main"])
+        aw, bg, ap = audit_world("audit-wf", audit_agent())
+        wf_agent = aw.agent
+
+        def with_workflow(ws: Path, ctx: Path) -> str:
+            (ws / ".github" / "workflows").mkdir(parents=True)
+            (ws / ".github" / "workflows" / "x.yml").write_text("on: push")
+            g(ws, "add", ".")
+            return wf_agent(ws, ctx)
+        aw.agent = with_workflow
+        audit(board_repo, 10, ap, tmp / "audit-wf-state", audit_targets)
+        check("a branch that changes a workflow is not pushed; the answer says the push failed and the report is still answered",
+              not bg.prs and aw.pushed() == ["refs/heads/main"] and "The push failed" in bg.comments[-1] and bg.closed == [10])
+        aw, bg, ap = audit_world("audit-crash", audit_agent())
+        ap.box.prepare = lambda repo_dir: (_ for _ in ()).throw(OSError("docker down"))  # type: ignore[method-assign]
+        crashed = False
+        try:
+            audit(board_repo, 11, ap, tmp / "audit-crash-state", audit_targets)
+        except OSError:
+            crashed = True
+        check("a crash releases the report with a comment naming only the error's type", crashed and bg.edits[-1] == ["--remove-label", "agent-working"]
+              and "OSError" in bg.comments[-1] and "docker" not in bg.comments[-1] and bg.closed == [])
+        try:
+            audit("acme/other", 1, ap, tmp / "x", audit_targets)
+            denied = False
+        except run.Denied:
+            denied = True
+        check("an audit refuses a Board that is not a target", denied)
+        bg.listed = [{"number": 3, "author": {"login": "acme"}, "labels": [{"name": "report"}]},
+                     {"number": 4, "author": {"login": "app/acme-factory"}, "labels": [{"name": "report"}]},
+                     {"number": 5, "author": {"login": "stranger"}, "labels": [{"name": "report"}]},
+                     {"number": 6, "author": {"login": "acme"}, "labels": [{"name": "report"}, {"name": "agent-working"}]}]
+        check("the poll takes the reports the hosted job would: the Owner's and the factory's, not claimed", audit_reports(lambda *a: bg("", *a), board_repo) == [3, 4])
+        astate, aseen, ran = cg_state("audits"), [], []
+        acut = cutover_file(astate, board_repo, "board")
+        acut.parent.mkdir(parents=True)
+        run.write_private(acut, {"repo": board_repo, "route": "board", "since": "x", "replayed": []})
+        busy = Hosted()
+        busy.runs = [(1, "2026-12-20T18:10:00Z", "in_progress", [("audit (2)", "")])]
+        busy.__class__ = type("BusyHosted", (Hosted,), {"__call__": lambda self, *a: (
+            json.dumps([{"databaseId": 1, "status": "in_progress", "createdAt": "2026-12-20T18:10:00Z"}]) if a[:2] == ("run", "list") else
+            json.dumps({"jobs": [{"name": "audit (2)", "status": "in_progress", "conclusion": None}]}) if a[:2] == ("run", "view") else
+            json.dumps(bg.listed))})
+        def runs_audit(kind: str, n: int) -> str:
+            ran.append(n)
+            return f"audit #{n}: answered"
+        skipped = local_audits(busy, board_repo, runs_audit, astate, lambda: hour, lambda *a: aseen.append(a))
+        check("a hosted board job still running holds the local audits", ran == [] and "still running" in skipped[0])
+
+        class IdleGh(Hosted):
+            def __call__(self, *a: str) -> str:
+                return json.dumps(bg.listed) if a[:2] == ("issue", "list") else super().__call__(*a)
+        audit_lines = local_audits(IdleGh(), board_repo, runs_audit, astate, lambda: hour,
+                                 lambda *a: aseen.append(a))
+        check("two audits in one hour are two runs but one `board:<hour>` done, never a duplicate", ran == [3, 4] and len(audit_lines) == 2
+              and aseen == [(board_repo, "board", 0, "board:2026-12-20T18", "done")])
+
+        def boom(kind: str, n: int) -> str:
+            raise OSError("no")
+        crashed = False
+        try:
+            local_audits(IdleGh(), board_repo, boom, astate, lambda: hour, lambda *a: aseen.append(a))
+        except OSError:
+            crashed = True
+        check("a crashed audit is reported failed even after the hour's done run", crashed and aseen[-1] == (board_repo, "board", 0, "board:2026-12-20T18", "failed"))
+        check("a repo the Board was not cut over on reports nothing, and an audit refused is not a run",
+              local_audits(IdleGh(), board_repo, lambda k, n: (_ for _ in ()).throw(Stop("refused")), cg_state("nocut"), lambda: hour, lambda *a: aseen.append(a))[0].endswith("not run (refused)")
+              and len(aseen) == 2)
 
         # ---- sweep: the scheduler's worker runs factory-sweep and reports its findings once ----
         def swept(tag: str, agent: Callable[[Path, Path], str]) -> tuple[World, str, list[tuple[str, ...]], dict[str, Any]]:
