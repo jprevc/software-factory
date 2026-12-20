@@ -112,3 +112,12 @@ def test_unreadable_findings_route_nothing() -> None:
     assert sweeps.route_finished(settings(), now=timezone.now()) == 0
     task.refresh_from_db()
     assert task.delivered_to == sweeps.ROUTED
+
+
+def test_a_worker_that_fails_cancels_the_sweep_and_nothing_is_routed() -> None:
+    from django.core.management import call_command
+
+    task = Task.objects.create(repo=REPO, number=0, request_id="sweep:f", role="research", lane="routine", status=Task.Status.RUNNING)
+    call_command("scheduler", "fail", str(task.pk), "--reason", "The Sweep ended without a result.")
+    task.refresh_from_db()
+    assert task.status == Task.Status.CANCELLED and task.result == "" and sweeps.route_finished(settings(), now=timezone.now()) == 0

@@ -18,6 +18,7 @@ urlpatterns = [
     path("tasks/rollout", views.rollout_control, name="rollout-control"),
     path("tasks/discovery", views.discovery_control, name="discovery-control"),
     path("evaluation", views.evaluation_page, name="evaluation"),
+    path("investigations", views.investigations, name="investigations"),
     path("tasks/<int:task_id>/settings", views.task_settings, name="task-settings"),
     path("tasks/<int:task_id>/answer", views.task_answer, name="task-answer"),
     path("github/notify", views.notify, name="notify"),
