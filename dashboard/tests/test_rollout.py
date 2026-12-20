@@ -6,6 +6,7 @@ from django.test import Client as WebClient
 from django.utils import timezone
 
 from core import inbox, rollout
+from core.local import FACTORY_REPO
 from core.models import DisplaySettings, InboxEntry, RolloutRoute, RolloutRun
 from core.rollout import Result
 
@@ -26,6 +27,10 @@ class FakePorts:
         self.rollback_lines: list[str] = []
         self.fail: set[str] = set()  # actions that fail ("cutover", "rollback") or raise ("write")
         self.records: list[dict[str, Any]] = []
+        self.items: list[str] = list(rollout.ITEMS)
+
+    def supported(self) -> list[str]:
+        return list(self.items)
 
     def repos(self) -> list[str]:
         return self.repo_list
@@ -209,6 +214,7 @@ def test_a_held_route_starts_on_no_repo() -> None:
     RolloutRoute.objects.create(repo=LEAD, route="triage", state=State.PROVEN)
     RolloutRoute.objects.create(repo=LEAD, route="steward", state=State.PROVEN)
     RolloutRoute.objects.create(repo=LEAD, route="implement", state=State.PROVEN)
+    RolloutRoute.objects.create(repo=LEAD, route="update", state=State.PROVEN)
     c = rollout.control()
     c.held = {"triage": "stuck"}
     c.save()
@@ -356,3 +362,109 @@ def test_the_wake_to_dispatch_time_is_stored_with_the_run() -> None:
     rollout.step(ports=p)
     assert RolloutRun.objects.get().wake_seconds == 1.25
     assert RolloutRun.objects.get().at > timezone.now() - timedelta(minutes=1)
+
+
+# ---- the remaining hosted responsibilities (#437): every kind of item the inventory lists ----
+
+
+def settle_routes(p: FakePorts, repo: str = LEAD) -> None:
+    """Moves each per-repo route of the repo through cutover and proving, one pass at a time."""
+    for route in rollout.ROUTES:
+        for _ in range(3):
+            rollout.step(ports=p)
+            if state(repo, route) == State.PROVING:
+                prove(p, repo, route)
+            if state(repo, route) in (State.PROVEN, State.ROLLED_BACK):
+                break
+
+
+def test_a_per_repo_trigger_moves_after_the_three_routes_with_the_same_steps() -> None:
+    p = FakePorts([LEAD])
+    on()
+    settle_routes(p)
+    assert state(LEAD, "update") == State.PROVEN
+    assert ("variable", LEAD, "triage,steward,implement,update") in p.actions() and ("cutover", LEAD, "update") in p.actions()
+
+
+def test_a_schedule_and_the_board_move_once_after_every_repo_and_each_has_one_authority() -> None:
+    p = FakePorts([LEAD, OTHER])
+    on()
+    settle_routes(p)
+    assert state(FACTORY_REPO, "sweep") == State.WAITING  # other-app's routes are not settled yet
+    for repo in (OTHER,):
+        settle_routes(p, repo)
+    rollout.step(ports=p)
+    assert state(FACTORY_REPO, "sweep") == State.PROVING and state(FACTORY_REPO, "board") == State.WAITING
+    assert p.variables[FACTORY_REPO] == ["sweep"]
+    assert rollout.authority("sweep") == "hosted"  # not proven yet: still one authority, the hosted one
+    prove(p, FACTORY_REPO, "sweep")
+    assert rollout.authority("sweep") == "local"
+    rollout.step(ports=p)
+    assert state(FACTORY_REPO, "board") == State.PROVING
+    assert p.variables[FACTORY_REPO] == ["sweep", "board"]
+
+
+def test_a_schedule_does_not_run_twice_in_the_hour_it_moves() -> None:
+    p = FakePorts([LEAD])
+    on()
+    settle_routes(p)
+    rollout.step(ports=p)
+    assert state(FACTORY_REPO, "sweep") == State.PROVING
+    hour = timezone.now().strftime("%Y-%m-%dT%H")
+    p.ran(FACTORY_REPO, "sweep", 0, key=f"sweep:{hour}")  # the run the hosted cron made, reported while it drained
+    p.ran(FACTORY_REPO, "sweep", 0, key=f"sweep:{hour}")  # the local claim ran it again in the same hour
+    p.records[-1]["id"] = "second"
+    rollout.step(ports=p)
+    assert state(FACTORY_REPO, "sweep") == State.ROLLED_BACK
+    assert "dispatched twice" in RolloutRoute.objects.get(repo=FACTORY_REPO, route="sweep").reason
+    assert "sweep" not in p.variables[FACTORY_REPO]  # the hosted trigger has it back
+
+
+def test_a_schedule_with_one_run_in_each_hour_is_proven() -> None:
+    p = FakePorts([LEAD])
+    on()
+    settle_routes(p)
+    rollout.step(ports=p)
+    now = timezone.now()
+    for i in range(3):
+        p.ran(FACTORY_REPO, "sweep", i, key=f"sweep:{(now + timedelta(hours=i)).strftime('%Y-%m-%dT%H')}")
+    rollout.step(ports=p)
+    assert state(FACTORY_REPO, "sweep") == State.PROVEN
+
+
+def test_a_failed_board_cutover_rolls_back_by_itself_and_holds_it() -> None:
+    p = FakePorts([LEAD])
+    on()
+    settle_routes(p)
+    rollout.step(ports=p)
+    p.fail.add("cutover")  # the board's cutover is refused once the sweep is proven; the sweep itself is already cut over
+    prove(p, FACTORY_REPO, "sweep")
+    assert state(FACTORY_REPO, "board") == State.ROLLED_BACK
+    assert "board" in rollout.control().held and "sweep" not in rollout.control().held
+    assert p.variables[FACTORY_REPO] == ["sweep"]
+
+
+def test_an_item_the_executor_cannot_take_yet_waits_instead_of_being_cut_over_and_refused() -> None:
+    p = FakePorts([LEAD])
+    p.items = ["triage", "steward", "implement"]
+    on()
+    settle_routes(p)
+    for _ in range(3):
+        rollout.step(ports=p)
+    assert state(LEAD, "update") == State.WAITING and ("cutover", LEAD, "update") not in p.actions()
+    assert not rollout.control().held
+
+
+def test_the_inventory_status_follows_the_rollout_and_leaves_other_text_alone() -> None:
+    doc = "### Sweeps\n\n<!-- rollout: sweep -->\n\nLocal: none. Status: **to transfer**. Depends on it: x.\n\n### Kept\n\nStatus: **to transfer**.\n"
+    assert rollout.sync_inventory(doc) == doc  # no rollout row yet
+    p = FakePorts([LEAD])
+    on()
+    settle_routes(p)
+    rollout.step(ports=p)
+    assert rollout.sync_inventory(doc) == doc  # proving is not transferred
+    prove(p, FACTORY_REPO, "sweep")
+    new = rollout.sync_inventory(doc)
+    assert "Status: **transferred**. Depends" in new and new.endswith("Status: **to transfer**.\n")
+    RolloutRoute.objects.filter(route="sweep").update(state=State.ROLLED_BACK)
+    assert rollout.sync_inventory(new) == doc

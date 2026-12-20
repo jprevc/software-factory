@@ -530,7 +530,7 @@ def rollout_control(request: HttpRequest) -> HttpResponse:
     action, target = request.POST.get("action", ""), request.POST.get("target", "")
     if action in ("start", "pause"):
         rollout.set_enabled(action == "start")
-    elif action == "resume-route" and target in rollout.ROUTES:
+    elif action == "resume-route" and target in rollout.ITEMS:
         rollout.resume_route(target)
     elif action == "resume-repo" and target:
         rollout.resume_repo(target)

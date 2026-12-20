@@ -4,11 +4,13 @@ The inventory behind Stage 8 (#321): for each hosted piece, its local replacemen
 
 Status is one of **transferred** (the local replacement does the work; the hosted job only runs for a repo whose route is not yet local), **to transfer** (no local replacement is wired yet) or **keep** (stays hosted by design).
 
-A route's jobs cannot move one by one: `FACTORY_LOCAL_ROUTES` switches a whole route per repo (ADR 0028), so the jobs of a route are one group. Rows in a group share a status.
+A route's jobs cannot move one by one: `FACTORY_LOCAL_ROUTES` switches a whole route per repo (ADR 0028), so the jobs of a route are one group. Rows in a group share a status. A group marked `<!-- rollout: item -->` gets its status from the rollout's state (`rollout.sync_inventory`, run by `manage.py rollout_inventory --write`), so a group reads **transferred** only once the rollout proved it on every repo; the sweeps and the Board are items of the same rollout (#437).
 
 ## Jobs, grouped by trigger
 
 ### Route `triage`: an issue labelled `needs-triage`, or a comment on an issue
+
+<!-- rollout: triage -->
 
 Local replacement: `host/factory-execute` (`triage` route), woken by `factory-execute-poll@` and `factory-execute-wake@`. Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: any app repo that has not listed `triage` and the Board's own triage.
 
@@ -20,6 +22,8 @@ Local replacement: `host/factory-execute` (`triage` route), woken by `factory-ex
 | `triage.yml#explain` | Comments when the run produced no result. |
 
 ### Route `implement`: an issue labelled `ready-for-agent`, or its blockers closing
+
+<!-- rollout: implement -->
 
 Local replacement: `host/factory-execute` (`implement` route). Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: app repos that have not listed `implement`.
 
@@ -34,6 +38,8 @@ Local replacement: `host/factory-execute` (`implement` route). Status: **transfe
 
 ### Route `steward`: reviews, CI results and pushes on an agent PR
 
+<!-- rollout: steward -->
+
 Local replacement: `host/factory-steward`, with `host/factory-review` for review. Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: app repos that have not listed `steward`.
 
 | Hosted job | Role |
@@ -45,6 +51,8 @@ Local replacement: `host/factory-steward`, with `host/factory-review` for review
 
 ### Branch updates: a push to the default branch
 
+<!-- rollout: update -->
+
 Local replacement: none wired; the local steward answers conflicts and CI, not "update branch". Status: **to transfer**. Depends on it: every app repo's agent PRs that fall behind.
 
 | Hosted job | Role |
@@ -53,6 +61,8 @@ Local replacement: none wired; the local steward answers conflicts and CI, not "
 | `update.yml#update` | Updates agent PR branches that are only behind. |
 
 ### Sweeps: the nightly pitch and security passes
+
+<!-- rollout: sweep -->
 
 Local replacement: none yet; the scheduler (`factory-scheduler.service`) is where a nightly run would live. Status: **to transfer**. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
 
@@ -65,6 +75,8 @@ Local replacement: none yet; the scheduler (`factory-scheduler.service`) is wher
 | `security-sweep.yml#security-sweep` | Sweeps one repo for security findings. |
 
 ### The Board: incidents, audits and retrospectives on the private board
+
+<!-- rollout: board -->
 
 Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation have no local replacement. Status: **to transfer**. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
 
