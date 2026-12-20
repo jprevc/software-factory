@@ -417,6 +417,8 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
                 if effect["id"] == "pr":
                     effect["state"] = "confirmed"
             save(sdir, rec)
+        if pr:
+            file_followups(gh, repo, issue, result.get("followups", []), rec, sdir)
         # 5. The issue hears what happened, once, and the labels move as the hosted run moves them.
         text = result.get("comment") or ("" if kind == "pr" else NO_RESULT)
         comment_once(issue, attempt_kind(kind, rec), f"{pr}\n\n{text}".strip() if pr else text)
@@ -429,6 +431,38 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
         return reviewed(repo, pr, default, ports, sdir, repo_dir, image, rec, gh, comment_once)
     finally:
         ports.release(repo, issue)
+
+
+def followups(ctx: Path) -> list[dict[str, str]]:
+    """The follow-up issues the agent wrote to followups/<name>.md: a `# Title` line, then the body. The factory files them, not the Owner."""
+    out = []
+    for f in sorted((ctx / "followups").glob("*.md")) if (ctx / "followups").is_dir() else []:
+        head, _, body = f.read_text(errors="replace").strip().partition("\n")
+        title = head.lstrip("#").strip()
+        if title and re.fullmatch(r"[\w.-]+", f.stem):
+            out.append({"name": f.stem, "title": title[:200], "body": body.strip()})
+    return out
+
+
+def file_followups(gh: Callable[..., str], repo: str, issue: int, items: list[dict[str, str]], rec: dict[str, Any], sdir: Path) -> None:
+    """Files each follow-up once. The intent is written first; after a restart the marker in the body shows whether it landed."""
+    for f in items:
+        eid = f"followup:{f['name']}"
+        effect = next((e for e in rec["effects"] if e["id"] == eid), None)
+        if effect and effect["state"] == "confirmed":
+            continue
+        mark = f"factory-followup {issue}:{f['name']}"
+        if effect and gh("issue", "list", "-R", repo, "--state", "all", "--search", f'"{mark}" in:body',
+                         "--json", "number", "--jq", "length").strip() not in ("", "0"):
+            recover.confirm_effect(rec, eid)
+            save(sdir, rec)
+            continue
+        if not effect:
+            recover.add_effect(rec, eid, "issue", mark)
+            save(sdir, rec)
+        gh("issue", "create", "-R", repo, "--title", f["title"], "--body", f"{f['body']}\n\nFollow-up from #{issue} ({mark}).".strip())
+        recover.confirm_effect(rec, eid)
+        save(sdir, rec)
 
 
 def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, default: str, image: str,
@@ -474,7 +508,7 @@ def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, d
     def read(p: Path) -> str:
         return p.read_text(errors="replace").strip() if p.is_file() else ""
     result = {"kind": kind, "start": start, "title": read(ctx / "pr" / "title.txt"), "body": read(ctx / "pr" / "body.md"),
-              "comment": read(ctx / "comment.md")}
+              "comment": read(ctx / "comment.md"), "followups": followups(ctx)}
     if kind == "pr" and not (result["title"] and result["body"]):
         result["kind"], result["comment"] = "stuck", "The agent reported a PR but left no PR title or body."
     checkpoint(sdir, ports.now(), objectives=[f"implement #{issue}"], completed=["implementation attempt"],
@@ -1570,6 +1604,7 @@ def selftest() -> int:
                              {"number": 6, "title": "Bump", "body": "BOT PR", "state": "OPEN", "createdAt": "2025-12-01T00:00:00Z",
                               "mergedAt": None, "closedAt": None, "headRefName": "dependabot/x", "author": {"login": "app/dependabot"}}]
             self.review_saw: list[str] = []
+            self.filed: list[tuple[str, str]] = []
             self.agent: Callable[[Path, Path], str] = lambda ws, ctx: commit_work(ws, ctx, {"a.txt": "a"}, "FACTORY_RESULT: pr")
             self.box = StubBox(self)
 
@@ -1616,6 +1651,12 @@ def selftest() -> int:
                 if a[0] == "api" and re.search(r"/issues/\d+$", a[1]):
                     num = int(a[1].rsplit("/", 1)[1])
                     return f"{1000 + num}\n" if num < 900 else ""
+                if a[:2] == ("issue", "create"):
+                    w.filed.append((a[a.index("--title") + 1], a[a.index("--body") + 1]))
+                    return f"https://github.com/acme/sandbox/issues/{50 + len(w.filed)}\n"
+                if a[:2] == ("issue", "list") and "--search" in a:
+                    mark = a[a.index("--search") + 1].split('"')[1]
+                    return str(sum(mark in b for _, b in w.filed))
                 if a[:2] == ("pr", "list"):
                     return json.dumps([{"url": u} for u, _ in w.prs[:1]])
                 if a[:2] == ("pr", "create"):
@@ -1801,6 +1842,26 @@ def selftest() -> int:
               and [k for k, _ in w.comments].count("issue 7") == 2)
         rec = json.loads((state_path(tmp / "sg", repo, 7) / "record.json").read_text())
         check("the fresh attempt is counted against the budget", len(rec["attempts"]) == 2 and rec["state"] == "pr-opened")
+
+        # Follow-ups the agent wrote are filed by the factory, once, and never handed to the Owner.
+        w = World(tmp / "fu")
+
+        def with_followup(ws: Path, ctx: Path) -> str:
+            (ctx / "followups").mkdir()
+            (ctx / "followups" / "observe.md").write_text("# Remove the timing log\n\nAfter 2027-01-31, drop it.")
+            (ctx / "followups" / "bad name.md").write_text("# Bad\n")
+            return commit_work(ws, ctx, {"a.txt": "a"}, "FACTORY_RESULT: pr")
+        w.agent = with_followup
+        go(w, tmp / "sfu")
+        check("a follow-up the agent wrote is filed as an issue that names its origin",
+              len(w.filed) == 1 and w.filed[0][0] == "Remove the timing log" and "Follow-up from #7" in w.filed[0][1])
+        rec = json.loads((state_path(tmp / "sfu", repo, 7) / "record.json").read_text())
+        for e in rec["effects"]:
+            if e["id"].startswith("followup:"):
+                e["state"] = "pending"
+        (state_path(tmp / "sfu", repo, 7) / "record.json").write_text(json.dumps(rec))
+        file_followups(w.ports().gh, repo, 7, followups(state_path(tmp / "sfu", repo, 7) / "context"), rec, state_path(tmp / "sfu", repo, 7))
+        check("after a restart a follow-up that landed is not filed twice", len(w.filed) == 1)
 
         # Stuck with work: the partial commit is pushed for the Owner.
         w = World(tmp / "h")
