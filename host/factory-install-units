@@ -80,9 +80,9 @@ if [[ $DRY != --dry-run ]]; then
     [[ -n $u ]] || continue
     sc enable --now "$u"
   done
-  # A timer or path whose file changed keeps its old definition until restarted.
+  # A timer, path or enabled service whose file changed keeps its old definition until restarted.
   for f in "${changed[@]:-}"; do
-    [[ $f == *.timer || $f == *.path ]] || continue
+    [[ $f == *.timer || $f == *.path || $f == *.service ]] || continue
     for u in "${enabled[@]:-}"; do
       [[ -n $u && $(file_of "$u") == "$f" ]] && sc try-restart "$u"
     done

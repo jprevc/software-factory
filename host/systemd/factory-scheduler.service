@@ -1,0 +1,19 @@
+[Unit]
+Description=Factory scheduler: starts queued Tasks one at a time, each in a disposable local worker
+After=network-online.target factory-dashboard.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-%h/.config/factory-relay/host.env
+# Repo-managed, so no hand edit on the host. A line in host.env overrides it (EnvironmentFile wins).
+Environment="FACTORY_WORKER_COMMAND=%h/.local/bin/factory-execute worker"
+ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec %h/.local/bin/uv run --no-sync python manage.py scheduler run'
+# A restart (every deploy) ends only the scheduler. A worker is a detached process in this unit's cgroup:
+# the default KillMode=control-group would kill it with the scheduler, and its Task would be lost or run twice.
+# The restarted scheduler finds each worker by its ref (pid and start time) and honours the claim it made.
+KillMode=process
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
