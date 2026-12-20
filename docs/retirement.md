@@ -1,0 +1,112 @@
+# What still runs hosted, and what replaces it locally
+
+The inventory behind Stage 8 (#321): for each hosted piece, its local replacement, its status and what still depends on it. Names only, never values, hosts or credentials. `scripts/test-retirement` (run by `scripts/check`) fails when a job, schedule, variable or secret in the workflows or the composite actions has no backticked entry here, so adding one means adding a row.
+
+Status is one of **transferred** (the local replacement does the work; the hosted job only runs for a repo whose route is not yet local), **to transfer** (no local replacement is wired yet) or **keep** (stays hosted by design).
+
+A route's jobs cannot move one by one: `FACTORY_LOCAL_ROUTES` switches a whole route per repo (ADR 0028), so the jobs of a route are one group. Rows in a group share a status.
+
+## Jobs, grouped by trigger
+
+### Route `triage`: an issue labelled `needs-triage`, or a comment on an issue
+
+Local replacement: `host/factory-execute` (`triage` route), woken by `factory-execute-poll@` and `factory-execute-wake@`. Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: any app repo that has not listed `triage` and the Board's own triage.
+
+| Hosted job | Role |
+|---|---|
+| `factory.yml#triage` | Skips when the route is local; calls `triage.yml`. |
+| `triage.yml#route` | Decides whether a comment or label is for triage. |
+| `triage.yml#triage` | Runs the triage agent. |
+| `triage.yml#explain` | Comments when the run produced no result. |
+
+### Route `implement`: an issue labelled `ready-for-agent`, or its blockers closing
+
+Local replacement: `host/factory-execute` (`implement` route). Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: app repos that have not listed `implement`.
+
+| Hosted job | Role |
+|---|---|
+| `factory.yml#implement` | Calls `implement.yml` for a ready issue. |
+| `factory.yml#implement-after-triage` | Same, straight after a hosted triage. |
+| `factory.yml#unblocked` | Starts issues whose blockers closed. |
+| `implement.yml#route` | Picks the issue and checks its labels. |
+| `implement.yml#implement` | Runs the implementation agent and opens the PR. |
+| `implement.yml#explain` | Comments when the run produced no result. |
+
+### Route `steward`: reviews, CI results and pushes on an agent PR
+
+Local replacement: `host/factory-steward`, with `host/factory-review` for review. Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: app repos that have not listed `steward`.
+
+| Hosted job | Role |
+|---|---|
+| `factory.yml#steward` | Skips when the route is local; calls `steward.yml`. |
+| `steward.yml#gate` | Decides whether the event concerns an agent PR. |
+| `steward.yml#steward` | Runs the steward agent. |
+| `steward.yml#explain` | Comments when the run produced no result. |
+
+### Branch updates: a push to the default branch
+
+Local replacement: none wired; the local steward answers conflicts and CI, not "update branch". Status: **to transfer**. Depends on it: every app repo's agent PRs that fall behind.
+
+| Hosted job | Role |
+|---|---|
+| `factory.yml#update` | Calls `update.yml` on a push to the default branch. |
+| `update.yml#update` | Updates agent PR branches that are only behind. |
+
+### Sweeps: the nightly pitch and security passes
+
+Local replacement: none yet; the scheduler (`factory-scheduler.service`) is where a nightly run would live. Status: **to transfer**. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
+
+| Hosted job or schedule | Role |
+|---|---|
+| `sweep.yml cron 0 3 * * *` | Nightly trigger (also `workflow_dispatch`). |
+| `sweep.yml#list` | Lists the App repos to visit. |
+| `sweep.yml#sweep` | Sweeps one repo for pitches. |
+| `security-sweep.yml#list` | Lists the App repos for the security Sweep. |
+| `security-sweep.yml#security-sweep` | Sweeps one repo for security findings. |
+
+### The Board: incidents, audits and retrospectives on the private board
+
+Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation have no local replacement. Status: **to transfer**. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
+
+| Hosted job | Role |
+|---|---|
+| `board.yml#route` | Routes a Board issue to a mode. |
+| `board.yml#triage` | Reproduces an incident and commits a red test. |
+| `board.yml#implement` | Fixes it; the workflow pushes and opens the PRs. |
+| `board.yml#audit` | Audits a weekly report. |
+| `board.yml#retro` | Writes a retrospective. |
+
+### Entry points in repos
+
+| Hosted job | What it is | Status |
+|---|---|---|
+| `self.yml#factory` | This repo's own caller of `factory.yml`; follows the route groups above. | follows its routes |
+| `factory.yml` in each app repo | The caller every app repo carries (`skills/setup-software-factory/factory.yml`); it never changes and forwards events to the router. Retired per repo once all three routes are local. | to transfer |
+
+### CI: kept
+
+| Hosted job | Role | Status |
+|---|---|---|
+| `check.yml#check` | Runs `scripts/check` and `actionlint` on every push and PR. | **keep** |
+
+Also kept, by design and not as workflows: deployment (`factory-autodeploy` from the Owner's merge), and signed notifications (`factory-ping`, `factory-failed@`).
+
+## Variables
+
+| Name | Used by | Replacement | Status |
+|---|---|---|---|
+| `FACTORY_LOCAL_ROUTES` | `factory.yml`, per repo | It is the switch itself; written by the dashboard's rollout (ADR 0028). Goes away when no hosted route is left. | **keep** until retirement |
+| `FACTORY_MODEL` | `sweep.yml`, `security-sweep.yml`, `.github/actions/run-agent` | The dashboard's Config tab and the executor's own model setting. | to transfer with the sweeps |
+
+## Secrets and credentials
+
+| Name | Used by | Replacement | Status |
+|---|---|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | every agent job | The executor's own login on the host. | to transfer with its jobs |
+| `FACTORY_APP_ID` | agent jobs, `update.yml`, sweeps, Board | `host/factory-mint` mints tokens on the host. | to transfer with its jobs |
+| `FACTORY_APP_KEY` | same as `FACTORY_APP_ID` | The key stays with the Owner's `factory-mint` (ADR 0014). | to transfer with its jobs |
+| `FACTORY_APP_TOKEN` | `board.yml` fallback when the App is not set | A fine-grained personal token; no local use. | to transfer; drop it first |
+
+## What blocks retirement
+
+A hosted job can be removed when every repo that calls it has the route local (or no longer calls it) and the row's status is **transferred**. Today that leaves the branch updates, sweeps and Board rows without a local replacement, so each needs its own ticket before the hosted workflows go.
