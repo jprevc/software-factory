@@ -182,6 +182,41 @@ class Onboarding(unittest.TestCase):
         self.assertEqual(repaired.checks, self.plan.checks)
         self.assertEqual(json.loads(self.journal.read_text()), onboard.asdict(repaired))
 
+    def test_split_suggestions(self) -> None:
+        trigger = "on:\n  pull_request:\njobs:\n"
+        refresh = "  - run: uv lock --upgrade-package package\n  - run: uv run pytest\n  - run: uv run mypy ."
+        extra = "\n  - run: uv run pytest && echo unexpected\n  - run: docker build ."
+        checks, hosted = onboard._split_checks(trigger + refresh + extra, {})
+        self.assertEqual(checks, "uv run pytest && uv run mypy .")
+        self.assertIn("refresh", hosted)
+        for prefix in ("on:\n  push:\n", "on:\n  pull_request_target:\n"):
+            self.assertEqual(onboard._split_checks(prefix + refresh, {}), ("", ""))
+        web = "on:\n  - pull_request\n  - run: uv sync --python 3.12 --group web --group dev\n  - run: uv run ruff check"
+        self.assertEqual(onboard._split_checks(web, {})[0], "uv run ruff check")
+        database = trigger + "    image: postgres:17\n  - run: scripts/check"
+        self.assertEqual(onboard._split_checks(database, {}), ("", ""))
+        self.assertEqual(onboard._split_checks(database, {"scripts/check": "sha"})[0],
+                         "uv run ruff check . && uv run ruff format --check . && uv run mypy .")
+        tools = trigger + "  - run: uvx ruff@0.17.7 check .\n  - run: uv run --with markdown==3.7 --with pytest==9.2.0 pytest tests"
+        self.assertEqual(onboard._split_checks(tools, {}), ("", ""))
+        self.assertIn("compileall", onboard._split_checks(tools, {"skills/a.py": "", "tests/b.py": ""})[0])
+
+    def test_partial_transfer_requires_consent_and_can_roll_back(self) -> None:
+        plan = onboard.replace(self.plan, hosted="database tests")
+        args = ["factory-onboard", plan.repo, "--apply"]
+        with patch.object(onboard, "_plan", return_value=plan), patch.object(sys, "argv", args):
+            with self.assertRaisesRegex(ValueError, "explicit approval"):
+                onboard._owner()
+            self.assertEqual(self.actions, [])
+            args.append("--split-checks")
+            onboard._owner()
+            args.pop()
+            with self.assertRaisesRegex(ValueError, "explicit approval"):
+                onboard._owner()
+            args[-1] = "--rollback"
+            onboard._owner()
+            self.assertIsNone(self.routes)
+
     def test_check_detection(self) -> None:
         workflow = " - run: uv sync --python 3.12\n - run: uv run pytest\n   run: uv run mypy ."
         self.assertEqual(onboard._detect_checks(workflow), "uv run pytest && uv run mypy .")

@@ -32,6 +32,7 @@ class Plan:
     checks: str
     revision: str
     complete: bool = False
+    hosted: str = ""
 
 
 def _output(*command: str) -> str:
@@ -53,6 +54,35 @@ def _detect_checks(workflow: str) -> str:
             return ""
         checks.append(command)
     return " && ".join(checks) if "uv run pytest" in checks else ""
+
+
+def _split_checks(workflow: str, files: dict[str, str]) -> tuple[str, str]:
+    """Suggest a bounded offline subset for recognizable PR workflows. Never run setup scripts."""
+    if not re.search(r"(?m)^on: *\n(?:  [^\n]*\n)*?  (?:- pull_request|pull_request:) *$", workflow):
+        return "", ""
+    steps = [step.strip() for step in re.findall(r"(?m)^ +(?:- +)?run: *(.*)$", workflow)]
+    if "uv run pytest" in steps and any(re.fullmatch(r"uv lock --upgrade-package [\w.-]+", step) for step in steps):
+        local = [step for step in steps if CHECK.fullmatch(step)]
+        return " && ".join(dict.fromkeys(local)), "dependency refresh and full CI including any image tests"
+    if "uv sync --python 3.12 --group web --group dev" in steps and "uv run ruff check" in steps:
+        return "uv run ruff check", "web dependencies, tests, types, plugins, coverage and image checks"
+    if ("scripts/check" in steps and "scripts/check" in files
+            and re.search(r"(?m)^ +image: postgres:", workflow)):
+        return "uv run ruff check . && uv run ruff format --check . && uv run mypy .", (
+            "full scripts/check including runtime imports and database tests")
+    if (any(re.fullmatch(r"uvx ruff@[\d.]+ check \.", step) for step in steps)
+            and any(re.fullmatch(r"uv run --with markdown==[\d.]+ --with pytest==[\d.]+ pytest tests", step) for step in steps)
+            and all(any(path.startswith(root) and path.endswith(".py") for path in files) for root in ("skills/", "tests/"))):
+        return "test -d skills && test -d tests && uv run python -m compileall -q skills tests", (
+            "pinned Ruff and pytest with Markdown (local syntax check only)")
+    return "", ""
+
+
+def _describe_split(plan: Plan) -> None:
+    """Make the limits of the local result visible before approval."""
+    if plan.hosted:
+        print(f"GitHub must pass before merge: {plan.hosted}. Review PR workflow coverage.")
+        print("To accept these partial offline checks, use --apply --split-checks.")
 
 
 def _blob(repo: str, revision: str) -> str:
@@ -106,8 +136,13 @@ def _plan(repo: str, *, checks: str) -> Plan:
     if not caller or not re.search(rf"(?m)^ +uses: {owner}/software-factory/\.github/workflows/factory\.yml@main *$", _blob(repo, caller)):
         raise ValueError("expected the factory caller tracking the main router")
     workflows = [name for name in files if re.fullmatch(r"\.github/workflows/(main|ci|check)\.ya?ml", name)]
-    if not checks and "uv.lock" in files and len(workflows) == 1 and ".github/factory-setup.sh" not in files:
-        checks = _detect_checks(_blob(repo, files[workflows[0]]))
+    if not checks and "uv.lock" in files and len(workflows) == 1:
+        workflow = _blob(repo, files[workflows[0]])
+        if ".github/factory-setup.sh" not in files:
+            checks = _detect_checks(workflow)
+        if not checks:
+            local, hosted = _split_checks(workflow, files)
+            return Plan(repo, local, head.tree, hosted=hosted)
     return Plan(repo, checks, head.tree)
 
 
@@ -340,6 +375,7 @@ def _owner() -> None:
     parser = argparse.ArgumentParser(description="Preview one hosted repository for local execution. No changes without --apply or --rollback.")
     parser.add_argument("repo", help="GitHub owner/name of the managed repository")
     parser.add_argument("--checks", default="", help="full offline container check command (default: infer from simple locked uv CI)")
+    parser.add_argument("--split-checks", action="store_true", help="accept the suggested offline subset on apply, leaving full PR validation to GitHub")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--apply", action="store_true", help="configure both accounts and transfer all three routes, replaying eligible work")
     modes.add_argument("--rollback", action="store_true", help="stop managed local routes and restore hosted routing")
@@ -347,6 +383,8 @@ def _owner() -> None:
     repo = arguments.repo.lower()
     if not REPOSITORY.fullmatch(repo) or repo.split("/")[1] in (".", ".."):
         parser.error("expected owner/name")
+    if arguments.split_checks and (not arguments.apply or arguments.checks):
+        parser.error("--split-checks requires --apply without --checks")
     if arguments.rollback and arguments.checks:
         parser.error("--checks does not apply to rollback")
     if not arguments.apply and not arguments.rollback:
@@ -358,6 +396,7 @@ def _owner() -> None:
         else:
             print("Already routed. Only transfers managed by this command can be resumed or rolled back.")
         print(f"Container checks: {plan.checks or 'manual --checks required'}")
+        _describe_split(plan)
         print("Preview only. Host, account and App access checks run on apply.")
         return
     directory = STATE / "factory-onboard"
@@ -375,6 +414,14 @@ def _owner() -> None:
             raise ValueError("no managed transfer to roll back")
         else:
             plan = _plan(repo, checks=arguments.checks)
+        if arguments.apply:
+            if plan.hosted and not arguments.split_checks:
+                _describe_split(plan)
+                raise ValueError("partial checks require explicit approval")
+            if arguments.split_checks and not plan.hosted:
+                raise ValueError("no split checks detected, preview the repository first")
+            if plan.hosted:
+                print(f"GitHub must pass before merge: {plan.hosted}")
         print(f"{repo}: {'restoring hosted routes' if arguments.rollback else plan.checks}", flush=True)
         try:
             _transfer(plan, journal, rollback=arguments.rollback)
