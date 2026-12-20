@@ -5,6 +5,9 @@
 #
 # account  owner: the account that runs deploy-factory-host;  exec: factory-exec, reached through the sudoers
 #          line host/factory-bootstrap installs.
+# `exec-bin <command>` (no mode): a host script factory-exec runs from ~/.local/bin, kept at the vetted commit
+# with the tree it loads its siblings from (see factory-install-units). Not a unit: an older helper skips it.
+#
 # unit     a file name in host/systemd/, or an instance of a template (factory-execute-wake@triage.path comes
 #          from factory-execute-wake@.path). Instances are enabled; templates themselves are only installed.
 # mode     enabled: installed and `systemctl --user enable --now`;  installed: the file only.
@@ -24,3 +27,5 @@ exec factory-execute-poll@triage.timer enabled
 exec factory-execute-poll@steward.timer enabled
 exec factory-execute-poll@implement.timer enabled
 owner factory-scheduler.service enabled
+exec-bin factory-execute
+exec-bin factory-failed

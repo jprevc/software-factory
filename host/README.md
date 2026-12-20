@@ -280,7 +280,7 @@ Some PR workflows get a split proposal. The preview lists the offline command an
 Use `host/factory-onboard OWNER/REPO --apply --split-checks` to accept a split proposal, including on retries. The offline baseline must pass before transfer. The same offline command gates implementation and steward pushes. No setup script, service or network access is added to the check container. GitHub CI stays unchanged. The Owner must confirm full CI passed on the current PR revision before merging. Missing or skipped required jobs need investigation. This command does not enforce merge protection.
 
 
-**Before the first transfer** install the minter, receiver, failure reporter and executor on the host. Complete the isolation trial and provider logins. Enable the three wake paths and poll timers as described below. Keep the executor checkout and Owner's installed `factory-execute` in sync. Ensure the App installation covers the repository and review pending issues and PRs. Applying can start eligible work immediately.
+**Before the first transfer** install the minter, receiver, failure reporter and executor on the host. Complete the isolation trial and provider logins. Enable the three wake paths and poll timers as described below. The deploy keeps the executor's and the Owner's installed `factory-execute` in sync. Ensure the App installation covers the repository and review pending issues and PRs. Applying can start eligible work immediately.
 
 Run as the Owner on the host with the standard account paths. The command uses sudo to launch a temporary service as `factory-exec` in its existing user session. It sends the helper and the plan through that boundary. The Owner keeps the GitHub administration session and the App key.
 
@@ -374,7 +374,7 @@ test -x ~/.local/bin/factory-failed && test -x ~/.local/bin/factory-github-token
   systemctl is-active factory-poll-failure.socket && echo "Owner helpers present"
 ```
 
-**Executor account.** The deploy installs the reporter template and the poll units; nothing is run by hand except the check. The executor still needs `factory-execute` and `factory-failed` linked from its checkout (`ln -sfn "$PWD/host/factory-execute" ~/.local/bin/factory-execute`, the same for `factory-failed`).
+**Executor account.** The deploy installs the reporter template and the poll units; nothing is run by hand except the check. The deploy also keeps `~/.local/bin/factory-execute` and `factory-failed` at the vetted commit (`exec-bin` lines in `host/units.manifest`): the commit's `host/` and what the executor loads by path go to `~/.local/share/factory-host/<sha>`, `current` and the two command links move by rename, so a run in progress finishes on its own copy and the three newest trees stay. `factory-exec` keeps no checkout for this; `host/factory-bootstrap` once more after this change installs the helper that does it (the deploy says so while the old one is in place).
 
 ```bash
 test -w /run/factory-poll-failure/report.sock && echo "Socket accessible"
