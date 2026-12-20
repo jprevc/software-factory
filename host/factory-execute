@@ -827,9 +827,11 @@ UNPOLLED = ("update", "sweep", "board")
 ITEMS = (*ROUTES, *UNPOLLED)
 # What `items` offers the rollout: only items with a local run, so a cutover never stops the hosted job with nothing local to replace it.
 # An UNPOLLED item joins once its local run writes outcomes under `<item>:<YYYY-MM-DDTHH>`; until then the controller leaves it waiting.
-OFFERED = ROUTES
+# `update` runs from a push wake (and each poll tick, in case a wake was missed) and `sweep` reports when a Sweep Task ends. `board` has no local run yet.
+OFFERED = (*ROUTES, "update", "sweep")
+# `sweep` is the pitch sweep only: the security sweep has no local run (its findings never leave Actions), so it stays hosted whatever the variable says.
 ROUTE_JOB = {"triage": r"triage \(\d+\)", "implement": r"(implement \(\d+\)|unblocked)", "steward": r"steward \(\d+[,)]",
-             "update": r"(?:^|/ )update$", "sweep": r"(?:^|/ )(?:security-)?sweep \(", "board": r"(?:^|/ )(?:route|(?:audit|retro) \(\d+\))$"}  # the Board's own triage and implement belong to those routes
+             "update": r"(?:^|/ )update$", "sweep": r"(?:^|/ )sweep \(", "board": r"(?:^|/ )(?:route|(?:audit|retro) \(\d+\))$"}  # the Board's own triage and implement belong to those routes
 VERDICT_LABELS = {"ready-for-agent", "needs-info", "needs-grilling", "ready-for-human"}
 FACTORY_ACTORS = ("{owner}-factory[bot]", "github-actions[bot]")
 
@@ -866,6 +868,77 @@ def report_hosted(gh: Callable[..., str], repo: str, item: str, state: Path, now
         run.write_private(cutover_file(state, repo, item), ledger)
         out.append(f"hosted {item} run {key}: {outcome}")
     return out
+
+
+def report_local(state: Path, repo: str, item: str, outcome: str, now: dt.datetime, observe: "Observe") -> bool:
+    """Reports one local run of an unpolled item through the observer, with the key a hosted run would carry (`<item>:<hour>`). Only for a repo
+    the item was cut over on. A `done` is reported once an hour, so two pushes or two Sweeps in the hour are one run to the rollout, not a
+    duplicate; a `failed` is always reported. Returns whether it reported."""
+    ledger = cutover_record(state, repo, item)
+    if ledger is None:
+        return False
+    key = f"{item}:{now:%Y-%m-%dT%H}"
+    reported = ledger.setdefault("reported", [])
+    if outcome == "done" and key in reported:
+        return False
+    observe(repo, item, 0, key, outcome)
+    if outcome == "done":
+        reported.append(key)
+        run.write_private(cutover_file(state, repo, item), ledger)
+    return True
+
+
+def cut_over_repos(state: Path, item: str) -> list[str]:
+    """The repos an unpolled item is cut over on."""
+    return [str(json.loads(f.read_text())["repo"]) for f in sorted((state / "cutover").glob(f"*/{item}.json"))]
+
+
+def update_branches(gh: Callable[..., str], repo: str, sleep: Callable[[float], None] = time.sleep) -> list[str]:
+    """The branch updater (update.yml) run locally: after a push to the default branch, each open agent PR that is behind it, has no conflict
+    and either must be up to date or sits behind a changed workflow gets GitHub's `update-branch`. A conflict is the steward's.
+    The lines hold PR numbers and states, never a title or a branch name."""
+    base = gh("repo", "view", "-R", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name").strip()
+    prs: list[dict[str, Any]] = []
+    for _ in range(12):  # GitHub works out a PR's merge state lazily after a push: ask until it stops saying UNKNOWN
+        listed = json.loads(gh("pr", "list", "-R", repo, "--state", "open", "--json", "number,headRefName,isCrossRepository,mergeStateStatus"))
+        prs = [p for p in listed if p["headRefName"].startswith("agent/") and not p["isCrossRepository"]]
+        if not any(p["mergeStateStatus"] == "UNKNOWN" for p in prs):
+            break
+        sleep(10)
+    out = []
+    for p in prs:
+        n, head, status = p["number"], p["headRefName"], p["mergeStateStatus"]
+        if status == "DIRTY":
+            continue
+        if int(gh("api", f"repos/{repo}/compare/{base}...{head}", "-q", ".behind_by")) <= 0:
+            out.append(f"#{n}: up to date")
+            continue
+        changed = gh("api", f"repos/{repo}/compare/{head}...{base}", "-q", ".files[].filename").splitlines()
+        if status not in ("BEHIND", "BLOCKED") and not any(f.startswith(".github/workflows/") for f in changed):
+            out.append(f"#{n}: behind, but no workflow changed and the repo does not require it")
+            continue
+        try:
+            gh("api", "-X", "PUT", f"repos/{repo}/pulls/{n}/update-branch", "-q", ".message")
+            out.append(f"#{n}: update requested")
+        except subprocess.CalledProcessError:
+            out.append(f"#{n}: update-branch was refused")  # usually the default branch changed a workflow, which the factory app may not push
+    return out or ["no agent PR to update"]
+
+
+def local_update(gh: Callable[..., str], repo: str, state: Path, now: dt.datetime, observe: "Observe", sleep: Callable[[float], None] = time.sleep) -> list[str]:
+    """One local branch-updater pass on a repo it was cut over on, reported under `update:<hour>`."""
+    try:
+        lines, outcome = update_branches(gh, repo, sleep), "done"
+    except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as e:
+        lines, outcome = [f"update failed ({type(e).__name__})"], "failed"
+    report_local(state, repo, "update", outcome, now, observe)
+    return lines
+
+
+def report_sweep(state: Path, result: str, now: dt.datetime, observe: "Observe") -> None:
+    """A finished Sweep Task is a local run of the `sweep` item, on every repo the item is cut over on (the factory's own)."""
+    for repo in cut_over_repos(state, "sweep"):
+        report_local(state, repo, "sweep", "done" if result == "sweep done" else "failed", now, observe)
 
 
 def route_active(gh: Callable[..., str], repo: str, route: str) -> bool:
@@ -1101,6 +1174,8 @@ def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Ca
         if hints is not None and repo.lower() not in hints:
             continue
         gh = gh_for(repo)
+        if route == "update":  # a push wake or the tick: update what is behind, then report the hosted runs still draining
+            out += [f"{repo}: {x}" for x in local_update(gh, repo, state, now or dt.datetime.now(dt.UTC), observe or (lambda *a: None), sleep)]
         if route in UNPOLLED:
             out += [f"{repo}: {x}" for x in report_hosted(gh, repo, route, state, now or dt.datetime.now(dt.UTC), observe)]
             continue
@@ -2903,7 +2978,7 @@ def selftest() -> int:
                 raise AssertionError(a)
 
         check("the executor accepts every item the rollout can move", ITEMS == ("implement", "triage", "steward", "update", "sweep", "board"))
-        check("`items` offers only the items with a local run", OFFERED == ("implement", "triage", "steward"))
+        check("`items` offers only the items with a local run", OFFERED == ("implement", "triage", "steward", "update", "sweep"))
         hg = Hosted()
         hg.runs = [(1, "2026-12-20T18:10:00Z", "completed", [("sweep (acme/app)", "success"), ("security-sweep (acme/app)", "success"), ("list", "success")]),
                    (2, "2026-12-20T18:20:00Z", "completed", [("update / update", "success")]),
@@ -2917,6 +2992,87 @@ def selftest() -> int:
               hosted_runs(hg, factory_repo, "sweep", hosted_now) == {"sweep:2026-12-20T18": "done", "sweep:2026-12-20T17": "failed"}
               and hosted_runs(hg, factory_repo, "update", hosted_now) == {"update:2026-12-20T18": "done"}
               and hosted_runs(hg, factory_repo, "board", hosted_now) == {"board:2026-12-20T18": "done"})
+        hg.runs.append((10, "2026-12-20T18:40:00Z", "completed", [("security-sweep (acme/app)", "failure")]))
+        check("the security sweep stays hosted: it is not a run of the `sweep` item", hosted_runs(hg, factory_repo, "sweep", hosted_now)["sweep:2026-12-20T18"] == "done")
+        hg.runs.pop()
+
+        # ---- update and sweep: a local run is reported under the item's hourly key, once an hour ----
+        class Updater:
+            """Stands in for GitHub for the branch updater: PRs by number with their state, how far behind they are and what the base changed."""
+
+            def __init__(self) -> None:
+                self.prs = [(1, "agent/1", False, "BEHIND"), (2, "agent/2", False, "DIRTY"), (3, "agent/3", False, "CLEAN"), (4, "agent/4", False, "CLEAN"),
+                            (5, "agent/5", False, "CLEAN"), (6, "fork-branch", False, "BEHIND"), (7, "agent/7", True, "BEHIND"), (8, "agent/8", False, "UNKNOWN")]
+                self.behind = {1: 2, 3: 1, 4: 1, 5: 0, 8: 1}
+                self.workflow = {3}
+                self.puts: list[str] = []
+                self.refuse: set[int] = set()
+                self.fail = False
+
+            def __call__(self, *a: str) -> str:
+                if a[:2] == ("run", "list"):
+                    return "[]"
+                if self.fail:
+                    raise subprocess.CalledProcessError(1, "gh")
+                if a[:2] == ("repo", "view"):
+                    return "main\n"
+                if a[:2] == ("pr", "list"):
+                    prs = [{"number": n, "headRefName": h, "isCrossRepository": x, "mergeStateStatus": "BEHIND" if st == "UNKNOWN" and self.naps else st} for n, h, x, st in self.prs]
+                    return json.dumps(prs)
+                path = a[1] if a[0] == "api" and a[1] != "-X" else ""
+                if "...main" in path:  # compare head...base: what the base changed
+                    n = int(path.split("agent/")[1].split("...")[0])
+                    return ".github/workflows/x.yml\n" if n in self.workflow else "README.md\n"
+                if "/compare/" in path:
+                    return str(self.behind.get(int(path.rsplit("agent/", 1)[1]), 0))
+                if a[:3] == ("api", "-X", "PUT"):
+                    n = int(a[3].split("/pulls/")[1].split("/")[0])
+                    if n in self.refuse:
+                        raise subprocess.CalledProcessError(1, "gh")
+                    self.puts.append(f"#{n}")
+                    return "Updating pull request branch."
+                raise AssertionError(a)
+
+            naps = 0
+
+        up = Updater()
+
+        def up_nap(_: float) -> None:
+            up.naps += 1
+        ulines = update_branches(up, "acme/app", up_nap)
+        check("the updater updates a behind PR that needs it, a CLEAN one only behind a changed workflow, and leaves a conflict, a fork and a non-agent branch",
+              up.puts == ["#1", "#3", "#8"] and "#4: behind, but no workflow changed and the repo does not require it" in ulines and "#5: up to date" in ulines
+              and not any(x.startswith(("#2", "#6", "#7")) for x in ulines) and up.naps == 1)
+        up.refuse = {1}
+        check("a refused update-branch is a line, not a failure", "#1: update-branch was refused" in update_branches(up, "acme/app", up_nap))
+        up.prs = []
+        check("with no agent PR the updater says so", update_branches(up, "acme/app", up_nap) == ["no agent PR to update"])
+        seen_u: list[tuple[Any, ...]] = []
+        ustate = cg_state("updater")
+        cut_file = cutover_file(ustate, "acme/app", "update")
+        cut_file.parent.mkdir(parents=True)
+        run.write_private(cut_file, {"repo": "acme/app", "route": "update", "since": "x", "replayed": []})
+        up2 = Updater()
+        up2.prs = [(1, "agent/1", False, "BEHIND")]
+        hour = dt.datetime(2026, 12, 20, 18, 5, tzinfo=dt.UTC)
+        ures = poll("update", lambda r: up2, lambda r: rn, ustate, observe=lambda *a: seen_u.append(a), now=hour, sleep=nap)
+        poll("update", lambda r: up2, lambda r: rn, ustate, observe=lambda *a: seen_u.append(a), now=hour + dt.timedelta(minutes=20), sleep=nap)
+        check("a poll tick updates the cut-over repo and reports one `update:<hour>` run, however many ticks the hour has",
+              up2.puts == ["#1", "#1"] and ures == ["acme/app: #1: update requested"] and seen_u == [("acme/app", "update", 0, "update:2026-12-20T18", "done")])
+        up2.fail = True
+        poll("update", lambda r: up2, lambda r: rn, ustate, observe=lambda *a: seen_u.append(a), now=hour + dt.timedelta(minutes=30), sleep=nap)
+        check("a failed update is reported as failed even after the hour's done run", seen_u[-1] == ("acme/app", "update", 0, "update:2026-12-20T18", "failed") and len(seen_u) == 2)
+        check("a repo the item was not cut over on reports nothing",
+              not report_local(ustate, "acme/other", "update", "done", hour, lambda *a: seen_u.append(a)) and len(seen_u) == 2)
+        sstate, seen_s = cg_state("sweepout"), []
+        scut = cutover_file(sstate, factory_repo, "sweep")
+        scut.parent.mkdir(parents=True)
+        run.write_private(scut, {"repo": factory_repo, "route": "sweep", "since": "x", "replayed": []})
+        for result in ("sweep done", "sweep done", "sweep failed"):
+            report_sweep(sstate, result, hour, lambda *a: seen_s.append(a))
+        check("Sweeps of several repos in one hour are one `sweep:<hour>` run on the factory repo; a failed one is still reported",
+              seen_s == [(factory_repo, "sweep", 0, "sweep:2026-12-20T18", "done"), (factory_repo, "sweep", 0, "sweep:2026-12-20T18", "failed")])
+
         item_state, item_seen = cg_state("items"), []
         cres = cutover(factory_repo, "sweep", hg, rn, item_state, nap, hosted_now, observe=lambda *a: item_seen.append(a))
         check("cutover of an unpolled item drains, finds nothing to reconcile or replay, and reports the hosted runs with the local key",
@@ -3098,7 +3254,9 @@ def dispatch(argv: list[str]) -> int:
                 budget = float(os.environ.get("FACTORY_EXECUTE_STEWARD_BUDGET", "10"))
                 print(steward(argv[1], int(argv[2]), real_ports(f"{execution.rsplit('-', 1)[0]}-pr{argv[2]}"), state, targets, checks, budget))
             elif argv[0] == "sweep":
-                print(sweep(argv[1], int(argv[2]), real_ports(f"{argv[1].split('/')[-1]}-sweep{argv[2]}"), state, targets, scheduler_command))
+                swept = sweep(argv[1], int(argv[2]), real_ports(f"{argv[1].split('/')[-1]}-sweep{argv[2]}"), state, targets, scheduler_command)
+                report_sweep(state, swept, dt.datetime.now(dt.UTC), lambda repo, rte, n, key, outcome: record_outcome(state, {"repo": repo, "route": rte, "key": key, "outcome": outcome, "wake": None}))
+                print(swept)
             elif argv[0] == "triage":
                 local = run.parse_targets(lf.read_text()) if lf.exists() else set()
                 print(triage(argv[1], int(argv[2]), real_ports(execution), state, targets, local))

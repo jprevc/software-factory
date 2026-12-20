@@ -65,6 +65,9 @@ class Ports(Protocol):
     def execute(self, action: str, repo: str, route: str) -> Result:
         """Runs `factory-execute cutover` or `rollback`."""
 
+    def variable_repo(self, repo: str, item: str) -> str:
+        """The repo whose `FACTORY_LOCAL_ROUTES` the item's workflow reads."""
+
     def release(self, repo: str, number: int) -> bool:
         """Clears a stale `agent-working` label so the issue is replayed."""
 
@@ -121,7 +124,7 @@ def _is_lead(repo: str) -> bool:
 
 
 def _scope(repo: str, item: str) -> str:
-    """The repo an item's row and variable live on: a per-repo route on its repo, a global item on the factory's own repo."""
+    """The repo an item's row lives on: a per-repo route on its repo, a global item on the factory's own repo. Its variable is `Ports.variable_repo`."""
     return FACTORY_REPO if item in GLOBAL_ITEMS else repo
 
 
@@ -206,7 +209,8 @@ def _finish_rollback(row: RolloutRoute, ports: Ports) -> None:
     note = f"Feedback kept pending on PR {', '.join(f'#{n}' for n in pending)}." if pending else ""
     if not done.ok:
         RolloutRoute.objects.filter(pk=row.pk).update(reason=f"{row.reason} (the executor's rollback failed: stop its poll by hand)"[:300])
-    ports.set_routes(row.repo, _routes_without(ports.get_routes(row.repo), row.route))
+    where = ports.variable_repo(row.repo, row.route)
+    ports.set_routes(where, _routes_without(ports.get_routes(where), row.route))
     RolloutRoute.objects.filter(pk=row.pk).update(step="", note=note)
 
 
@@ -254,9 +258,10 @@ def _cut_over(row: RolloutRoute, ports: Ports) -> None:
     State = RolloutRoute.State
     if row.step in ("", "variable"):
         RolloutRoute.objects.filter(pk=row.pk).update(state=State.CUTTING_OVER, step="variable", reason="")
-        routes = ports.get_routes(row.repo)
+        where = ports.variable_repo(row.repo, row.route)
+        routes = ports.get_routes(where)
         if row.route not in routes:
-            ports.set_routes(row.repo, [*routes, row.route])
+            ports.set_routes(where, [*routes, row.route])
         RolloutRoute.objects.filter(pk=row.pk).update(step="cutover")
         row.step = "cutover"
     done = ports.execute("cutover", row.repo, row.route)
@@ -363,6 +368,16 @@ def sync_inventory(text: str) -> str:
 # ---- the real ports ----
 
 
+def board_repo() -> str:
+    """The Board's repo, from the apps.json the collector reads; empty when it can't be read."""
+    path = Path(os.environ.get("FACTORY_APPS_JSON") or Path.home() / ".config" / "factory-relay" / "apps.json")
+    try:
+        board = json.loads(path.read_text()).get("board", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return board if isinstance(board, str) else ""
+
+
 def _executor() -> list[str]:
     return shlex.split(os.environ.get("FACTORY_EXECUTE_COMMAND") or str(Path(__file__).resolve().parents[2] / "host" / "factory-execute"))
 
@@ -378,6 +393,14 @@ class HostPorts:  # pragma: no cover - the live ports reach GitHub and the execu
         from . import model_setting
 
         return model_setting.make_client()
+
+    def variable_repo(self, repo: str, item: str) -> str:
+        """The repo the item's workflow reads the variable on. `board.yml` is called from the Board's repo, so `vars` there are the Board's; apps.json names it."""
+        if item != "board":
+            return repo
+        if not (board := board_repo()):
+            raise OSError("apps.json names no Board repo")  # the variable would land on a repo the Board never reads
+        return board
 
     def get_routes(self, repo: str) -> list[str]:
         """The routes the variable lists."""

@@ -13,6 +13,7 @@ from core.rollout import Result
 pytestmark = pytest.mark.django_db
 LEAD = "jprevc/lead-finder"
 OTHER = "jprevc/other-app"
+BOARD = "jprevc/the-board"
 State = RolloutRoute.State
 
 
@@ -34,6 +35,9 @@ class FakePorts:
 
     def repos(self) -> list[str]:
         return self.repo_list
+
+    def variable_repo(self, repo: str, item: str) -> str:
+        return BOARD if item == "board" else repo
 
     def get_routes(self, repo: str) -> list[str]:
         return list(self.variables.get(repo, []))
@@ -401,7 +405,9 @@ def test_a_schedule_and_the_board_move_once_after_every_repo_and_each_has_one_au
     assert rollout.authority("sweep") == "local"
     rollout.step(ports=p)
     assert state(FACTORY_REPO, "board") == State.PROVING
-    assert p.variables[FACTORY_REPO] == ["sweep", "board"]
+    assert p.variables[FACTORY_REPO] == ["sweep"]  # the Board's variable is on the Board's repo, the one its reusable workflow reads
+    assert p.variables[BOARD] == ["board"]
+    assert ("variable", BOARD, "board") in p.actions() and ("cutover", FACTORY_REPO, "board") in p.actions()
 
 
 def test_a_schedule_does_not_run_twice_in_the_hour_it_moves() -> None:
@@ -468,3 +474,29 @@ def test_the_inventory_status_follows_the_rollout_and_leaves_other_text_alone() 
     assert "Status: **transferred**. Depends" in new and new.endswith("Status: **to transfer**.\n")
     RolloutRoute.objects.filter(route="sweep").update(state=State.ROLLED_BACK)
     assert rollout.sync_inventory(new) == doc
+
+
+def test_the_boards_rollback_clears_the_variable_the_boards_workflow_reads() -> None:
+    p = FakePorts([LEAD])
+    on()
+    settle_routes(p)
+    rollout.step(ports=p)
+    prove(p, FACTORY_REPO, "sweep")
+    rollout.step(ports=p)
+    assert p.variables[BOARD] == ["board"]
+    p.ran(FACTORY_REPO, "board", 0, outcome="failed", key="board:2026-12-20T10")
+    rollout.step(ports=p)
+    assert state(FACTORY_REPO, "board") == State.ROLLED_BACK
+    assert p.variables[BOARD] == [] and p.variables[FACTORY_REPO] == ["sweep"]  # the hosted Board has it back; the sweep stays local
+    assert ("variable", BOARD, "") in p.actions()
+
+
+def test_the_boards_variable_is_written_where_apps_json_names_the_board(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "apps.json"
+    monkeypatch.setenv("FACTORY_APPS_JSON", str(path))
+    ports = rollout.HostPorts()
+    assert ports.variable_repo(LEAD, "triage") == LEAD
+    with pytest.raises(OSError):
+        ports.variable_repo(FACTORY_REPO, "board")  # no apps.json: never write it onto a repo the Board does not read
+    path.write_text('{"board": "jprevc/the-board", "apps": []}')
+    assert ports.variable_repo(FACTORY_REPO, "board") == BOARD
