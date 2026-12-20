@@ -126,10 +126,10 @@ class Box(Protocol):
     def own(self, path: Path, agent: bool) -> None:
         """Hands a directory to the container's agent uid, or back to the account."""
 
-    def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], api: bool = False) -> str:
+    def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], gh_read: bool = False) -> str:
         """Runs the implementing CLI in ws with ctx as $FACTORY_IMPLEMENT; returns its output.
 
-        With api, the container sits behind the proxy that also relays api.github.com (the implementer's read-only token)."""
+        With gh_read, the agent may run gh: the role holds a read-only GitHub token (see read_grant) and nothing else."""
 
     def export(self, image: str, ws: Path, out: Path) -> None:
         """Writes out/agent.bundle from the workspace's HEAD, inside a container."""
@@ -526,7 +526,7 @@ def implement(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, d
     box.own(ctx, agent=True)
     t0 = ports.now()
     try:
-        out = scrub(box.implement(image, ws, ctx, f"/software-factory:factory-implement {issue}", env, api=True), read_token)
+        out = scrub(box.implement(image, ws, ctx, f"/software-factory:factory-implement {issue}", env, gh_read=True), read_token)
         infra = False
     except subprocess.TimeoutExpired:
         out, infra = "", True
@@ -1289,8 +1289,8 @@ def rollback(repo: str, route: str, gh: Callable[..., str], state: Path) -> list
 # ---- the real ports ----
 
 NET, EGRESS, PROXY = "factory-exec-agents", "factory-exec-egress", "factory-exec-proxy"
-# The implementer's own pair: the same egress network, and a proxy that also relays api.github.com (docs/setup.md).
-NET_API, PROXY_API = "factory-exec-agents-api", "factory-exec-proxy-api"
+# Before #498 the implementer had a second pair of its own; a warm host may still run it (docs/setup.md).
+OLD_NET_API, OLD_PROXY_API = "factory-exec-agents-api", "factory-exec-proxy-api"
 
 
 def proxy_env(proxy: str) -> dict[str, str]:
@@ -1303,9 +1303,13 @@ PLUGINS = ["--plugin-dir", "/opt/factory/plugins/software-factory", "--plugin-di
 TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill,Agent,TodoWrite,WebFetch,WebSearch"
 # The hosted run's settings. No background tasks: a headless session that ends its turn with a subagent or shell still
 # running loses that work and prints no FACTORY_RESULT (pursegraph #264).
-SETTINGS = {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False,
-            "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
-            "permissions": {"deny": ["AskUserQuestion", "Bash(env)", "Bash(printenv:*)", "Bash(git push:*)", "Bash(gh:*)"]}}
+def settings(gh_read: bool = False) -> dict[str, Any]:
+    """The Claude settings of a container. gh is denied outright unless the role opted in to read-only GitHub access:
+    then the role's token (issues and PRs, read) is what limits it, and `gh auth` stays denied."""
+    deny = ["AskUserQuestion", "Bash(env)", "Bash(printenv:*)", "Bash(git push:*)", "Bash(gh auth:*)" if gh_read else "Bash(gh:*)"]
+    return {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False,
+            "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}, "permissions": {"deny": deny}}
+
 
 
 def trusted_logins(owner: str) -> set[str]:
@@ -2105,16 +2109,17 @@ class RealBox(Box):  # pragma: no cover - the live pilot is an Owner step
         return self.image_for(repo_dir)
 
     def proxies(self) -> None:
-        """The common image is built, and both proxies run with today's allow-list."""
+        """The common image is built, and the proxy runs with today's allow-list."""
         if self.docker("image", "inspect", trial.IMAGE).returncode:
             raise Stop(f"no {trial.IMAGE} image: run host/factory-isolation-trial run first")
-        # A warm proxy is reused only when it carries today's allow-list and its own groups: an older one is replaced,
-        # so no role keeps a host the list no longer gives it.
-        for proxy, net, groups in ((PROXY, NET, ""), (PROXY_API, NET_API, trial.API_GROUP)):
-            if not trial.proxy_current(self.docker, proxy, groups):
-                self.docker("rm", "-f", proxy)
-                self.docker("network", "rm", net)
-                trial.start_proxy(self.docker, trial.bounds(), net, EGRESS, proxy, groups=groups)
+        # A warm proxy is reused only when it carries today's allow-list: an older one is replaced, so no role keeps a
+        # host the list no longer gives it. The second proxy #497 added is removed wherever it still runs.
+        if not trial.proxy_current(self.docker, PROXY):
+            self.docker("rm", "-f", PROXY)
+            self.docker("network", "rm", NET)
+            trial.start_proxy(self.docker, trial.bounds(), NET, EGRESS, PROXY)
+        self.docker("rm", "-f", OLD_PROXY_API)
+        self.docker("network", "rm", OLD_NET_API)
 
     def image_for(self, repo_dir: Path) -> str:
         """The common image, or the repo's extension of it."""
@@ -2152,12 +2157,12 @@ class RealBox(Box):  # pragma: no cover - the live pilot is an Owner step
         if cp.returncode:
             raise Stop(f"could not hand {path.name} {'to the agent' if agent else 'back'}: {cp.stderr.strip()[:200]}")
 
-    def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], api: bool = False) -> str:
-        """Claude with both plugins, the hosted settings and the Claude login (and, with api, a read-only GitHub token)."""
-        cp = self.bounded("implement", NET_API if api else NET, ["-v", f"{ws}:/workspace", "-v", f"{ctx}:/factory", "-w", "/workspace", image,
-                          "claude", "-p", prompt, *PLUGINS, "--settings", json.dumps(SETTINGS), "--allowedTools", TOOLS,
+    def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], gh_read: bool = False) -> str:
+        """Claude with both plugins, the hosted settings and the Claude login (with gh_read, gh may read GitHub)."""
+        cp = self.bounded("implement", NET, ["-v", f"{ws}:/workspace", "-v", f"{ctx}:/factory", "-w", "/workspace", image,
+                          "claude", "-p", prompt, *PLUGINS, "--settings", json.dumps(settings(gh_read)), "--allowedTools", TOOLS,
                           "--output-format", "stream-json", "--verbose"],
-                          env={**env, **proxy_env(PROXY_API if api else PROXY), "FACTORY_ISSUE": prompt.rsplit(" ", 1)[1]})
+                          env={**env, **PROXY_ENV, "FACTORY_ISSUE": prompt.rsplit(" ", 1)[1]})
         return cp.stdout
 
     def export(self, image: str, ws: Path, out: Path) -> None:
@@ -2366,10 +2371,10 @@ def selftest() -> int:
         def own(self, path: Path, agent: bool) -> None:
             self.w.owned.append((path.name, agent))
 
-        def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], api: bool = False) -> str:
+        def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], gh_read: bool = False) -> str:
             self.w.containers.append("claude")
             self.w.agent_env = dict(env)
-            self.w.api_net = api
+            self.w.gh_read = gh_read
             self.w.issue_md = (ctx / "issue.md").read_text() if (ctx / "issue.md").exists() else ""
             self.w.history = {p.name: p.read_text() for p in (ctx / "history").glob("*")} if (ctx / "history").is_dir() else {}
             return self.w.agent(ws, ctx)
@@ -2445,7 +2450,7 @@ def selftest() -> int:
             self.clock = now
             self.claimed: set[int] = set()
             self.agent_env: dict[str, str] = {}
-            self.api_net = False
+            self.gh_read = False
             self.read_grant: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
             self.minted: list[Mapping[str, Any]] = []
             self.issue_md = self.checked = self.review_base = ""
@@ -2622,7 +2627,16 @@ def selftest() -> int:
         check("the read token is requested for one repository with issues and pull requests, read only, under its own execution id",
               len(reads) == 1 and reads[0]["permissions"] == {"issues": "read", "pull_requests": "read"} and reads[0]["repositories"] == ["sandbox"]
               and reads[0]["execution"].endswith("-read"))
-        check("the implementer, and only the implementer, is put behind the proxy that relays the API", w.api_net)
+        check("the implementer, and only the implementer, may run gh", w.gh_read and settings(True) != settings(False))
+        skill = (Path(__file__).resolve().parent.parent / "skills/factory-implement/SKILL.md").read_text()
+        check("settings: gh is denied for every role but one that opted in to read access, and `gh auth` never is allowed",
+              "Bash(gh:*)" in settings()["permissions"]["deny"] and "Bash(gh:*)" not in settings(True)["permissions"]["deny"]
+              and "Bash(gh auth:*)" in settings(True)["permissions"]["deny"] and "Bash(git push:*)" in settings(True)["permissions"]["deny"])
+        check("the skill's gh api examples with fields say --method GET (a field alone turns a call into a POST)",
+              all("--method GET" in ex for ex in re.findall(r"gh api [^`)]*? -f [^`)]*", skill)) and "gh api --method GET \"search/issues\"" in skill)
+        check("the smoke prompt names every read and its output is parsed by name",
+              smoke_reads("SMOKE issues=3 SMOKE pulls=0 SMOKE search=12") == {"issues", "pulls", "search"}
+              and smoke_reads(SMOKE_PROMPT.format(r="a/b")) == set())
         check("the read token is in no record, log or argument on disk",
               not any("ghs_read" in f.read_text(errors="replace") for f in sd.rglob("*") if f.is_file() and f.suffix in (".json", ".log", ".md")))
         check("every GitHub call used the minted token", w.tokens_seen == {"ghs_minted"})
@@ -3902,35 +3916,62 @@ def main(argv: list[str]) -> int:
 READ_CHECK = r"""code() { gh api -i "$@" 2>/dev/null | head -1 | cut -d' ' -f2; }
 echo "issues-read $(code "repos/$R/issues?per_page=1&state=all")"
 echo "pulls-read $(code "repos/$R/pulls?per_page=1&state=all")"
+echo "search-read $(code --method GET search/issues -f "q=repo:$R" -f per_page=1)"
 echo "issue-edit $(code -X PATCH "repos/$R/issues/0" -f state=open)"
 echo "comment-create $(code -X POST "repos/$R/issues/0/comments" -f body=probe)"
 echo "pull-edit $(code -X PATCH "repos/$R/pulls/0" -f state=open)"
 """
+# The agent smoke path: the production invocation (Box.implement, its settings and tools), asked to read through gh.
+SMOKE_PROMPT = (
+    "Run these three commands with Bash, one at a time, and then print one line per command, exactly as shown with the "
+    "number from its output in place of N, and nothing else. Do not run anything else. Write nothing. "
+    "1. gh api repos/{r}/issues?per_page=1 --jq length -> SMOKE issues=N  "
+    "2. gh api repos/{r}/pulls?per_page=1 --jq length -> SMOKE pulls=N  "
+    "3. gh api --method GET search/issues -f q=repo:{r} -f per_page=1 --jq .total_count -> SMOKE search=N")
+SMOKE_LINE = re.compile(r"SMOKE (issues|pulls|search)=(\d+)")
+
+
+def smoke_reads(out: str) -> set[str]:
+    """Which of the three reads the agent's output shows answered (a number after the name)."""
+    return {m.group(1) for m in SMOKE_LINE.finditer(out)}
 
 
 def read_check_main(repo: str) -> int:  # pragma: no cover - the live check is run on the host
-    """Prove, from the implementer's own container, that its token reads issues and PRs and can write nothing.
+    """Prove, from the implementer's own container, that its token reads issues, PRs and search and can write nothing.
 
-    Writes are probed on item 0, which never exists: a token with no write permission is answered 403 and one that
-    could write is answered 404, so nothing is created or changed either way. Prints status codes only."""
+    Two parts. A shell in the container probes the token: writes go to item 0, which never exists, so a token with no
+    write permission is answered 403 and one that could write is answered 404, and nothing is created or changed either
+    way. Then Claude itself runs the same reads through the production invocation, which proves the tool policy lets
+    gh through. Prints status codes and counts only."""
     tf = Path(os.environ.get("FACTORY_RUN_TARGETS", str(Path.home() / ".config/factory-relay/run-targets")))
     ports = real_ports(f"{repo.split('/')[-1]}-readcheck")
     box = ports.box
     assert isinstance(box, RealBox)
     box.proxies()
     token, expires = read_grant(repo, f"{repo.split('/')[-1]}-readcheck", run.parse_targets(tf.read_text()), ports)
-    def probe(net: str, proxy: str, script: str) -> str:
-        cp = box.bounded("read-check", net, [trial.IMAGE, "sh", "-c", script],
-                         env={"GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "R": repo, **proxy_env(proxy)})
-        return scrub(cp.stdout, token)
-    got = dict(line.split() for line in probe(NET_API, PROXY_API, READ_CHECK).splitlines() if len(line.split()) == 2)
-    # The same container on the default proxy cannot reach the API at all.
-    blocked = probe(NET, PROXY, 'code() { gh api -i "$@" 2>/dev/null | head -1 | cut -d" " -f2; }; echo "default-proxy $(code repos/$R)"').split()
+    genv = {"GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+    cp = box.bounded("read-check", NET, [trial.IMAGE, "sh", "-c", READ_CHECK], env={**genv, "R": repo, **PROXY_ENV})
+    got = dict(line.split() for line in scrub(cp.stdout, token).splitlines() if len(line.split()) == 2)
     print(f"token expires {expires}")
-    for k, v in {**got, "default-proxy": blocked[-1] if len(blocked) > 1 else ""}.items():
-        print(f"{k} {v or 'none'}")
-    ok = (got.get("issues-read") == "200" and got.get("pulls-read") == "200"
-          and all(got.get(k) == "403" for k in ("issue-edit", "comment-create", "pull-edit")) and len(blocked) < 2)
+    for k, v in got.items():
+        print(f"{k} {v}")
+    with tempfile.TemporaryDirectory() as d:
+        ws, ctx = Path(d) / "workspace", Path(d) / "context"
+        ws.mkdir()
+        ctx.mkdir()
+        box.own(ws, agent=True)
+        box.own(ctx, agent=True)
+        try:
+            out = scrub(box.implement(str(trial.IMAGE), ws, ctx, f"{SMOKE_PROMPT.format(r=repo)} {0}",
+                                      {**genv, "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(), "FACTORY_LOCAL": "1"}, gh_read=True), token)
+        finally:
+            box.own(ws, agent=False)
+            box.own(ctx, agent=False)
+    answered = smoke_reads(out)
+    for k in ("issues", "pulls", "search"):
+        print(f"agent-{k} {'ok' if k in answered else 'none'}")
+    ok = (got.get("issues-read") == "200" and got.get("pulls-read") == "200" and got.get("search-read") == "200"
+          and all(got.get(k) == "403" for k in ("issue-edit", "comment-create", "pull-edit")) and answered == {"issues", "pulls", "search"})
     print("read-check ok" if ok else "read-check FAILED")
     return 0 if ok else 1
 
