@@ -560,6 +560,61 @@ for caller in (".github/workflows/factory.yml", "skills/setup-software-factory/f
 sys.exit(bad and 1)
 PY
 
+echo "== router: a route listed in FACTORY_LOCAL_ROUTES is skipped, and runs when it is not"
+# Each job's `if` is evaluated for the events that start it, with the variable set and unset (the expression subset factory.yml uses).
+# The agent cannot push .github/workflows/: until the Owner copies docs/agents/factory-router-local-routes.yml over factory.yml (#394),
+# the proposed copy is the one tested.
+router=.github/workflows/factory.yml
+grep -q FACTORY_LOCAL_ROUTES "$router" || { router=docs/agents/factory-router-local-routes.yml; echo "(testing the proposed router: $router)"; }
+ROUTER=$router uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import os, re, sys, yaml
+jobs = yaml.safe_load(open(os.environ["ROUTER"]))["jobs"]
+
+def evaluate(expr, ctx):
+    def look(m):
+        v = ctx
+        for part in m.group(0).split("."):
+            v = v.get(part, "") if isinstance(v, dict) else ""
+        return repr(v)
+    py = re.sub(r"\b(github|vars|needs)\.[\w.*-]+", look, expr)
+    py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py).replace("always()", "True")
+    return bool(eval(py, {"contains": lambda a, b: str(b).lower() in (a if isinstance(a, list) else str(a).lower()), "format": lambda f, *a: f.format(*a)}))
+
+def run(job, event, routes):
+    ctx = {"github": {"event_name": event["name"], "ref_name": "main", "event": {"repository": {"default_branch": "main"}, **event.get("event", {})}},
+           "vars": {"FACTORY_LOCAL_ROUTES": routes} if routes is not None else {}, "needs": {"triage": {"outputs": {"result": event.get("triaged", "")}}}}
+    return evaluate(jobs[job]["if"], ctx)
+
+issue = lambda **e: {"name": "issues", "event": {"label": {"name": e["label"]}, "issue": {"labels": []}}}
+comment = {"name": "issue_comment", "event": {"issue": {"labels": [], "pull_request": False}}}
+pr_comment = {"name": "issue_comment", "event": {"issue": {"labels": [], "pull_request": True}}}
+push = {"name": "push"}
+cases = [("triage", "triage", issue(label="needs-triage")), ("triage", "triage", comment),
+         ("implement", "implement", issue(label="ready-for-agent")), ("implement", "implement", comment),
+         ("implement-after-triage", "implement", {"name": "issues", "triaged": "ready"}),
+         ("unblocked", "implement", push), ("steward", "steward", {"name": "pull_request_review"}), ("steward", "steward", pr_comment),
+         ("steward", "steward", {"name": "workflow_run"}), ("steward", "steward", push)]
+bad = 0
+for job, route, event in cases:
+    got = {r: run(job, event, r) for r in (None, "", "other", route, f"x,{route}", f"{route},x", "implement,triage,steward")}
+    want = {r: r not in (route, f"x,{route}", f"{route},x", "implement,triage,steward") for r in got}
+    for r in got:
+        if got[r] != want[r]:
+            print(f"job {job} on {event['name']} with FACTORY_LOCAL_ROUTES={r!r}: {'runs' if got[r] else 'is skipped'}")
+            bad += 1
+# Listing one route leaves the others alone.
+for job, route, event in cases:
+    for other in ("implement", "triage", "steward"):
+        if other != route and not run(job, event, other):
+            print(f"job {job} is skipped by FACTORY_LOCAL_ROUTES={other}")
+            bad += 1
+if not run("update", push, "implement,triage,steward"):
+    print("update must keep running for every route")
+    bad += 1
+sys.exit(bad and 1)
+PY
+
 echo "== job names: agent jobs are '<kind> (<number>)', and ci_state still excludes them"
 # The contract is documented in .github/workflows/implement.yml; the dashboard's collect parses it.
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
