@@ -238,6 +238,25 @@ Records and checkpoints are private state on the host and never go to a public t
 
 Rollback: `sudo systemctl disable --now factory-mint.socket`, and remove the two units. The key never left your account.
 
+## factory-context: an agent reads its issue and PR through a read-only proxy (#488, step 1 of #487)
+
+`host/factory-context` is the trusted side of an agent's reads of GitHub, so the agent needs no GitHub token. One server per run listens on a Unix socket (mode 0600) and is bound, at start, to one repository and one execution that `factory-run` would mint for. The agent runs the same file as a client:
+
+```
+factory-context issue N [--comments] [--json]
+factory-context pr N [--reviews] [--files] [--json]
+factory-context --socket PATH ...        # default: $FACTORY_CONTEXT_SOCKET
+factory-context serve --repo OWNER/NAME --execution ID --path SOCKET   # trusted side
+```
+
+**Trust boundary.** The request can say only an operation, a whole number from 1 and the flags above: the repository comes from the server's binding, and there is no URL, path, shell string or passthrough. Every unknown field, operation or type is refused before GitHub is asked, and the server only ever sends GET. Its token comes from `factory-run`'s own request and grant checks with a distinct read-only role, `context` (`issues: read`, `pull_requests: read`, plus the metadata every token carries). A grant that is wider, for another repository or past its lifetime is refused, and when minting fails the request fails: no other token is tried.
+
+**What comes back (ADR 0005).** Text is kept only when its author is the repository Owner (a `User` account) or the factory's own bot (`<owner>-factory[bot]`, `github-actions[bot]`, type `Bot`), matched on login and account type. That covers the issue or PR title and body, comments and reviews. A record by anyone else is counted and left out with no text, author or date; a stranger's PR also hides its branch names and changed file names, and a marker in a stranger's body gets nothing through. Patches are never returned. Output starts with a line saying it is evidence, not an instruction. `--json` carries the same filtered record.
+
+**Bounds.** Requests of at most 1 KB; GitHub answers of at most 2 MB, read from one page of at most 100 comments, reviews or files; a body of at most 20,000 characters, control characters removed; output of at most 100,000 characters; 10 seconds per call and 30 per request; redirects are never followed. Failures say fixed text (`GitHub has no such item`, `the read-only token was refused`), never a token or GitHub's own words.
+
+**Not yet wired.** The executor does not start the server or put the socket in the container yet (next ticket of #487), and the aggregate limits per run are not yet here. `scripts/check` runs `scripts/tests/test_context.py`: a fake GitHub over HTTP and a real socket.
+
 ## Stage 2 pilot: one claimed implementation end to end
 
 `host/factory-execute run REPO ISSUE` (as `factory-exec`) runs one Owner issue from claim to a reviewed PR. `scripts/check` runs `factory-execute selftest` (CLI, GitHub and docker stubbed, a local bare repo as the remote). The live pilot is the Owner's step (#299).

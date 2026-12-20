@@ -142,6 +142,9 @@ scripts/test-autodeploy
 echo "== factory-mint: the server's policy, the socket exchange and the audit (no network, no key)"
 host/factory-mint selftest >/dev/null
 
+echo "== factory-context: trusted-only reads over the socket, read-only grants, bounds and secret-free failures (fake GitHub)"
+python3 -I scripts/tests/test_context.py
+
 echo "== factory-isolation-trial: allow-list, proxy, extensions, bounds and results fixtures (no container runtime)"
 host/factory-isolation-trial selftest
 

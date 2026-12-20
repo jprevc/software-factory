@@ -27,6 +27,8 @@ from typing import Any
 # What the implementation role may hold (ADR 0014): never workflows, administration or the merge.
 ROLES: dict[str, dict[str, str]] = {
     "implementation": {"contents": "write", "issues": "write", "pull_requests": "write", "actions": "read", "checks": "read"},
+    # A run's read-only view of its issues and pull requests (metadata comes with every token); host/factory-context.
+    "context": {"issues": "read", "pull_requests": "read"},
 }
 LEVELS = {"read": 1, "write": 2}
 MAX_TTL = 3600
