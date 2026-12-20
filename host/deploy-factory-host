@@ -17,6 +17,9 @@
 #     for factory-exec (through the sudoers line host/factory-bootstrap installs): host/factory-install-units
 #     installs, enables and removes them, then runs daemon-reload. Nothing else is enabled, started,
 #     stopped or removed: any other new unit is reported, to enable by hand.
+#   - `exec-bin` lines in the manifest keep factory-exec's ~/.local/bin commands (factory-execute, factory-failed)
+#     at this commit too, from a tree under ~/.local/share/factory-host, through the same helper. factory-exec
+#     needs no checkout of this repo.
 # Autodeploy only runs this for a commit an owner-merged PR produced; by hand it is the Owner.
 #
 # ~/.config/factory-relay/host.env holds this host's names and paths (FACTORY_CANONICAL_HOST, FACTORY_CHECKOUT,
@@ -94,12 +97,23 @@ if git -C "$CHECKOUT" cat-file -e "$rev:host/units.manifest" 2>/dev/null; then
     git -C "$CHECKOUT" show "$rev:$path" >"$stage/${path#host/systemd/}"
   done < <(git -C "$CHECKOUT" ls-tree "$rev" host/systemd/ | grep -E '^100644 ')
   chmod 644 "$stage"/*
+  # The tree factory-exec's commands run from (they load their siblings and the render action by path).
+  mkdir "$stage/tree"
+  mapfile -t tree_paths < <(git -C "$CHECKOUT" ls-tree --name-only "$rev" host .github/actions/issue-context .claude-plugin skills config)
+  git -C "$CHECKOUT" archive "$rev" "${tree_paths[@]}" | tar -x -C "$stage/tree" --exclude=host/systemd
+  printf '%s\n' "$rev" >"$stage/tree/.factory-commit"; chmod -R a+rX "$stage/tree"
   git -C "$CHECKOUT" show "$rev:host/factory-install-units" >"$stage.helper"
   # shellcheck disable=SC2086
   bash "$stage.helper" owner "$stage" $DRY
   # shellcheck disable=SC2086  # FACTORY_EXEC_RUN is a command prefix, split on purpose
-  if ! ${FACTORY_EXEC_RUN:-sudo -n -u factory-exec} "${FACTORY_EXEC_HELPER:-/usr/local/libexec/factory-install-units}" exec "$stage" $DRY; then
+  if ! out=$(${FACTORY_EXEC_RUN:-sudo -n -u factory-exec} "${FACTORY_EXEC_HELPER:-/usr/local/libexec/factory-install-units}" exec "$stage" $DRY); then
     echo "deploy-factory-host: factory-exec's units were not installed: run host/factory-bootstrap once (the sudoers line and the helper)" >&2
+  else
+    echo "$out"
+    # An older root-owned helper installs the units and ignores the commands.
+    if grep -q '^exec-bin ' "$stage/manifest" && [[ $out != *"; tree "* ]]; then
+      echo "deploy-factory-host: factory-exec's commands were not updated: the root-owned helper is old, run host/factory-bootstrap once" >&2
+    fi
   fi
 fi
 

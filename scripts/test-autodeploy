@@ -169,8 +169,27 @@ out=$(bs); expect '[[ $out == "factory-bootstrap: nothing to change" ]]' "second
 
 echo "-- the real manifest: every listed unit exists in host/systemd"
 RS=$T/real; mkdir -p "$RS"; cp "$ROOT"/host/systemd/*.* "$RS/"; cp "$ROOT/host/units.manifest" "$RS/manifest"
+mkdir -p "$RS/tree/host"; cp "$ROOT/host/factory-execute" "$ROOT/host/factory-failed" "$RS/tree/host/"; printf '%040d\n' 1 >"$RS/tree/.factory-commit"
 for a in owner exec; do
   out=$(HOME=$T/rh PATH=$UH/bin:$PATH FACTORY_UNITS=$T/rh-u FACTORY_UNITS_STATE=$T/rh-s "$ROOT/host/factory-install-units" $a "$RS" --dry-run 2>&1) || { echo "autodeploy: manifest ($a): $out"; bad=1; }
 done
+
+echo "-- factory-exec's commands: a tree per commit, links by rename, a run in progress keeps its tree"
+CB=$T/cmds; mkdir -p "$CB/src/tree/host" "$CB/h"
+printf 'exec-bin factory-execute\nexec-bin factory-failed\n' >"$CB/src/manifest"
+printf '#!/bin/sh\necho v1\n' >"$CB/src/tree/host/factory-execute"; cp "$CB/src/tree/host/factory-execute" "$CB/src/tree/host/factory-failed"
+chmod +x "$CB/src/tree/host/"*; printf '%040d\n' 1 >"$CB/src/tree/.factory-commit"
+mkdir -p "$CB/h/.local/bin"; ln -s /nonexistent/old-checkout/host/factory-execute "$CB/h/.local/bin/factory-execute"
+ci() { HOME=$CB/h PATH=$UH/bin:$PATH FACTORY_UNITS=$CB/u FACTORY_UNITS_STATE=$CB/s "$ROOT/host/factory-install-units" exec "$CB/src" "$@" 2>&1; }
+out=$(ci --dry-run); expect '[[ $out == *"tree 0000000"* && ! -e $CB/h/.local/share/factory-host ]]' "dry run wrote or did not report: $out"
+out=$(ci); expect '[[ $out == *"; tree 0000000"* && $("$CB/h/.local/bin/factory-execute") == v1 && -x $CB/h/.local/bin/factory-failed ]]' "not installed: $out"
+out=$(ci); expect '[[ $out == *"tree unchanged"* ]]' "a second run changed something: $out"
+old=$(readlink -f "$CB/h/.local/bin/factory-execute")
+printf '#!/bin/sh\necho v2\n' >"$CB/src/tree/host/factory-execute"; printf '%040d\n' 2 >"$CB/src/tree/.factory-commit"
+out=$(ci)
+expect '[[ $("$CB/h/.local/bin/factory-execute") == v2 && $(sh "$old") == v1 && $out == *"tree 0000000"* ]]' "update broke the old tree or did not move: $out"
+for n in 3 4 5; do printf '%040d\n' $n >"$CB/src/tree/.factory-commit"; sleep 1; ci >/dev/null; done
+expect '[[ $(ls "$CB/h/.local/share/factory-host" | grep -c "^[0-9a-f]\{40\}$") == 3 && ! -e $old ]]' "old trees not pruned: $(ls "$CB/h/.local/share/factory-host")"
+printf 'exec-bin ../evil\n' >"$CB/src/manifest"; out=$(ci) && { echo "autodeploy: a bad command name was accepted"; bad=1; }
 
 exit $bad

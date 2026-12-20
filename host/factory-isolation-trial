@@ -420,7 +420,9 @@ class Trial:
         pins = dict(ln.split("=", 1) for ln in (ISO / "pins.env").read_text().splitlines()
                     if ln and not ln.startswith("#"))
         self.check("base-image-pinned-by-digest", "@sha256:" in pins["BASE_IMAGE"])
-        commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        stamp = REPO / ".factory-commit"  # a deployed tree has no .git: the deploy leaves the sha here
+        commit = stamp.read_text().strip() if stamp.exists() else subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         with tempfile.TemporaryDirectory() as ctx:
             shutil.copy(ISO / "Dockerfile", ctx)
             shutil.copytree(REPO / ".claude-plugin", Path(ctx) / "plugin" / ".claude-plugin")

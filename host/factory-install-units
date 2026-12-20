@@ -10,6 +10,13 @@
 # Only files whose content differs are written, each by rename. Units this script installed earlier
 # (~/.local/state/factory-units/ACCOUNT) and the manifest no longer lists are disabled, stopped and removed.
 # Names are checked: nothing outside the unit directory is ever written or removed.
+#
+# `ACCOUNT-bin NAME` lines (exec-bin factory-execute) also keep the account's commands current. The deploy puts a
+# tree of the vetted commit in SRC_DIR/tree (host/, the render action, the plugin) with its sha in
+# tree/.factory-commit. It is copied whole to ~/.local/share/factory-host/<sha> by rename, the `current` link
+# there moves to it by rename, and ~/.local/bin/NAME links to current/host/NAME. A run in progress keeps its
+# own <sha> directory (the three newest stay); the next run starts on the new one. No checkout is involved.
+# An older copy of this helper ignores those lines and the tree, and says nothing about them.
 set -euo pipefail
 
 ACCOUNT=${1:?usage: factory-install-units ACCOUNT SRC_DIR [--dry-run]}
@@ -17,6 +24,8 @@ SRC=${2:?usage: factory-install-units ACCOUNT SRC_DIR [--dry-run]}
 DRY=${3:-}
 [[ $ACCOUNT == owner || $ACCOUNT == exec ]] || { echo "factory-install-units: account must be owner or exec" >&2; exit 2; }
 UNITS=${FACTORY_UNITS:-$HOME/.config/systemd/user}
+BIN=${FACTORY_BIN_DIR:-$HOME/.local/bin}
+SHARE=${FACTORY_TREE_DIR:-$HOME/.local/share/factory-host}
 STATE=${FACTORY_UNITS_STATE:-$HOME/.local/state/factory-units}/$ACCOUNT
 # A user manager needs this when we arrive through sudo.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -29,9 +38,13 @@ file_of() {
   if [[ $base == *@* ]]; then echo "${base%%@*}@.$ext"; else echo "$1"; fi
 }
 
-enabled=() files=()
+enabled=() files=() cmds=()
 while read -r acct unit mode extra; do
   [[ -z ${acct:-} || $acct == \#* ]] && continue
+  if [[ $acct == "$ACCOUNT-bin" ]]; then
+    [[ $unit =~ ^[a-z][a-z0-9-]*$ && -z ${mode:-} ]] || { echo "factory-install-units: bad command line: $acct $unit ${mode:-}" >&2; exit 1; }
+    cmds+=("$unit"); continue
+  fi
   [[ $acct == "$ACCOUNT" ]] || continue
   [[ -z ${extra:-} && ( $mode == enabled || $mode == installed ) ]] || { echo "factory-install-units: bad manifest line: $acct $unit $mode ${extra:-}" >&2; exit 1; }
   valid "$unit" || { echo "factory-install-units: bad unit name: $unit" >&2; exit 1; }
@@ -94,5 +107,35 @@ if [[ $DRY != --dry-run ]]; then
   mv -f "$STATE.tmp" "$STATE"
 fi
 
+# The commands: a tree per vetted commit, a `current` link, and a link per command.
+tree="tree unchanged"
+if ((${#cmds[@]})); then
+  [[ -f $SRC/tree/.factory-commit ]] || { echo "factory-install-units: the manifest lists commands but SRC_DIR has no tree" >&2; exit 1; }
+  sha=$(<"$SRC/tree/.factory-commit")
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "factory-install-units: bad commit in the tree" >&2; exit 1; }
+  for c in "${cmds[@]}"; do [[ -f $SRC/tree/host/$c ]] || { echo "factory-install-units: $c is not in the tree" >&2; exit 1; }; done
+  want=$([[ $(readlink "$SHARE/current" 2>/dev/null) == "$sha" ]] && echo yes || echo no)
+  for c in "${cmds[@]}"; do [[ $(readlink "$BIN/$c" 2>/dev/null) == "$SHARE/current/host/$c" ]] || want=no; done
+  if [[ $want == no ]]; then
+    tree="tree ${sha:0:7}"
+    if [[ $DRY != --dry-run ]]; then
+      mkdir -p "$SHARE" "$BIN"
+      if [[ ! -d $SHARE/$sha ]]; then
+        new=$(mktemp -d "$SHARE/.new.XXXXXX"); cp -a "$SRC/tree/." "$new/"
+        chmod -R u+rwX,go+rX-w "$new"; touch "$new"; mv -T "$new" "$SHARE/$sha"
+      fi
+      ln -s "$sha" "$SHARE/.current.$$"; mv -T "$SHARE/.current.$$" "$SHARE/current"
+      for c in "${cmds[@]}"; do
+        ln -s "$SHARE/current/host/$c" "$BIN/.$c.$$"; mv -T "$BIN/.$c.$$" "$BIN/$c"
+      done
+      # Older trees go once three newer are there: a run on one of them has long finished.
+      # shellcheck disable=SC2012,SC2010
+      for old in $(ls -t "$SHARE" | grep -E '^[0-9a-f]{40}$' | tail -n +4); do
+        [[ $old != "$sha" ]] && rm -rf "${SHARE:?}/$old"
+      done
+    fi
+  fi
+fi
+
 verb=$([[ $DRY == --dry-run ]] && echo "would change" || echo "changed")
-echo "factory-install-units ($ACCOUNT): $verb ${changed[*]:-nothing}; removed ${removed[*]:-nothing}; enabled ${#enabled[@]}"
+echo "factory-install-units ($ACCOUNT): $verb ${changed[*]:-nothing}; removed ${removed[*]:-nothing}; enabled ${#enabled[@]}; $tree"

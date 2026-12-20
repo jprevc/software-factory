@@ -11,6 +11,7 @@
 #   - /etc/sudoers.d/factory-deploy: the one line that lets you run that helper, and only that, as
 #     factory-exec without a password. Checked with visudo before it is put in place;
 #   - the poll-failure socket and its receiver in /etc/systemd/system, enabled.
+# It also installs the helper that keeps factory-exec's commands current (exec-bin lines of the manifest).
 # Idempotent: a second run changes nothing and says so. Rerun it after a change to the helper, the wake queue
 # file or the system units (it says "changed" when it is needed). FACTORY_BOOTSTRAP_ROOT puts the files under
 # another directory and skips the systemctl and tmpfiles calls: the tests use it.
