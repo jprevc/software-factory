@@ -282,7 +282,7 @@ host/factory-onboard OWNER/REPO --apply
 3. Enable signed notifications for this repository and restart the receiver. Set and verify `FACTORY_LOCAL_ROUTES` before local cutover. Drain, reconcile and replay each route using the existing executor. Verify each cutover record.
 4. Test an eligible GitHub event and verify one dispatch in the executor journal. Record latency privately. The command does not create test issues or verify a live webhook delivery.
 
-The Owner's private plan lives under `~/.local/state/factory-onboard/`. Repeating a completed apply verifies configuration without replaying work. If interrupted, inspect the reported step and retry with the saved plan. A changed tree or check command during an incomplete transfer calls for rollback and a fresh plan. Incomplete cutovers can leave hosted routes paused. There is no automatic failover.
+The Owner's private plan lives under `~/.local/state/factory-onboard/`. Repeating a completed apply verifies configuration without replaying work. If interrupted, inspect the reported step and retry with the saved plan. Retrying `--apply` repairs an older plan that recorded a commit ID if that exact commit is still the default branch head. A changed tree or check command during an incomplete transfer calls for rollback and a fresh plan. Incomplete cutovers can leave hosted routes paused. There is no automatic failover.
 
 ```sh
 host/factory-onboard OWNER/REPO --rollback
