@@ -200,7 +200,7 @@ def _receive_poll_failure(connection: socket.socket) -> None:
     for route in POLL_ROUTES:
         if payload == route.encode():
             unit = f"factory-execute-poll@{route}.service"
-            if not _report(unit, f"Poll failed. As factory-exec run journalctl --user -u {unit} for details."):
+            if not _report(unit, f"Route check failed. As factory-exec run journalctl --user -u {unit} -u factory-execute-wake@{route}.service for details."):
                 raise RuntimeError("could not deliver poll failure")
             connection.sendall(b"+")
             return

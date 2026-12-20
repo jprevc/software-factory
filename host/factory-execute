@@ -12,6 +12,7 @@ stubs, a local bare repo as the remote, and no docker or network.
 
   factory-execute run REPO ISSUE   claim, implement, check, publish, open the PR once, review it with Codex
   factory-execute triage REPO ISSUE  claim, triage the issue, post the verdict once and set the labels the hosted triage sets
+  factory-execute wake ROUTE  consume event hints for cut-over repos
   factory-execute cutover REPO ROUTE  after the Owner set FACTORY_LOCAL_ROUTES: drain, reconcile, replay the waiting work once
   factory-execute rollback REPO ROUTE stop the route's poll for the repo; unconsumed Owner feedback stays pending
   factory-execute poll ROUTE       the timer's tick: the work waiting in every repo cut over to ROUTE (implement, triage or steward)
@@ -35,6 +36,7 @@ Config, from the environment:
 """
 import contextlib
 import datetime as dt
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -44,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
@@ -802,36 +805,75 @@ def answered_keys(events: list[dict[str, Any]], actors: set[str]) -> set[str]:
     return done
 
 
-def pending_feedback(gh: Callable[..., str], repo: str, state: Path) -> list[tuple[int, list[str], set[str]]]:
-    """Open agent PRs with Owner feedback no round consumed and nobody answered: (pr, feedback ids, answered keys)."""
+def pending_rounds(gh: Callable[..., str], repo: str, state: Path, *, feedback_only: bool = False) -> list[tuple[int, list[str], set[str]]]:
+    """Open agent PRs with actionable feedback, CI failures or conflicts and previously answered keys."""
     owner = repo.split("/")[0]
     actors = {a.format(owner=owner).lower() for a in FACTORY_ACTORS}
     found = []
-    for p in json.loads(gh("pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,headRefName,isDraft,headRefOid,mergeable")):
-        if not run.BRANCH_RE.match(p["headRefName"]):
+    for p in json.loads(gh("pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,headRefName,isDraft,headRefOid,mergeable,isCrossRepository")):
+        if p["isCrossRepository"] or not run.BRANCH_RE.match(p["headRefName"]):
             continue
         sf = state / repo.replace("/", "__") / f"pr-{p['number']}" / "steward.json"
         seen = json.loads(sf.read_text())["seen"] if sf.exists() else []
         events = pr_events(gh, repo, p["number"], p["headRefName"], p["headRefOid"], p["mergeable"] == "CONFLICTING")
         old = answered_keys(events, actors)
         rnd = stew.classify(events, head=p["headRefOid"], owner=owner, draft=bool(p["isDraft"]), seen=[*seen, *old], factory_actors=sorted(actors))
-        if rnd["feedback"]:
-            found.append((p["number"], [str(e["id"]) for e in rnd["feedback"]], old))
+        ids = [str(e["id"]) for e in rnd["feedback"]]
+        if not feedback_only:
+            ids.extend(f"ci:{e['id']}" for e in rnd["ci"])
+            if rnd["conflict"]:
+                ids.append(f"conflict:{rnd['conflict']['id']}")
+        if ids:
+            found.append((p["number"], ids, old))
     return found
+
+
+def answered_attempt(gh: Callable[..., str], repo: str, route: str, state: Path, number: int) -> str | None:
+    """Return the local question marker only after the Owner has answered this route's last attempt."""
+    prefix, kind = ("triage", "triage") if route == "triage" else ("issue", "needs-info")
+    record = state / repo.replace("/", "__") / f"{prefix}-{number}" / "record.json"
+    if not record.exists():
+        return None
+    rec = json.loads(record.read_text())
+    if (rec.get("result") or {}).get("kind") != "needs-info":
+        return None
+    owner, name = repo.split("/")
+    attempt = attempt_kind(kind, rec)
+    mark = f"<!-- factory-execute {name}-{number} {attempt} -->"
+    raw = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[] | {u: .user.login, b: .body}")
+    thread = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    return attempt if spoke_after(owner, thread, mark) else None
 
 
 def waiting(gh: Callable[..., str], repo: str, route: str, state: Path) -> list[tuple[str, int, str]]:
     """The work that is waiting for the route: (kind, number, ledger key). Issues for triage and implement, PRs for steward."""
     if route == "steward":
-        return [("steward", n, f"steward:{n}:{','.join(ids)}") for n, ids, _ in pending_feedback(gh, repo, state)]
-    want, skip = ("needs-triage", {CLAIM_LABEL, OWNER_LABEL}) if route == "triage" else ("ready-for-agent", {CLAIM_LABEL, OWNER_LABEL, "needs-triage", "later", "wontfix"})
+        rounds = pending_rounds(gh, repo, state)
+        for n, _, old in rounds:
+            if old:
+                seed_answered(state, repo, n, old)
+        return [("steward", n, f"steward:{n}:{','.join(ids)}") for n, ids, _ in rounds]
+    want = "needs-triage" if route == "triage" else "ready-for-agent"
+    skip = {CLAIM_LABEL, "later", "wontfix", OWNER_LABEL if route == "triage" else "needs-triage"}
     out = []
-    for i in json.loads(gh("issue", "list", "-R", repo, "--state", "open", "--label", want, "--limit", "100", "--json", "number,labels")):
-        if {x["name"] for x in i["labels"]} & skip:
-            continue
-        if route == "implement" and gh("api", f"repos/{repo}/issues/{i['number']}/dependencies/blocked_by", "--jq", '[.[] | select(.state == "open")] | length').strip() != "0":
-            continue
-        out.append((route, i["number"], f"{route}:{i['number']}"))
+    for label in (want, "needs-info"):
+        issues = gh("issue", "list", "-R", repo, "--state", "open", "--label", label, "--limit", "100", "--json", "number,labels,author")
+        for issue in json.loads(issues):
+            if (issue.get("author") or {}).get("login", "").lower() not in trusted_logins(repo.split("/")[0]):
+                continue
+            labels = {x["name"] for x in issue["labels"]}
+            if labels & skip or ("needs-info" in labels) != (label == "needs-info"):
+                continue
+            number = issue["number"]
+            key = f"{route}:{number}"
+            if label == "needs-info":
+                attempt = answered_attempt(gh, repo, route, state, number)
+                if not attempt:
+                    continue
+                key += f":{attempt}"
+            if route == "implement" and gh("api", f"repos/{repo}/issues/{number}/dependencies/blocked_by", "--jq", '[.[] | select(.state == "open")] | length').strip() != "0":
+                continue
+            out.append((route, number, key))
     return out
 
 
@@ -848,10 +890,6 @@ def replay(repo: str, route: str, gh: Callable[..., str], runner: Callable[[str,
            ledger: dict[str, Any] | None = None) -> list[str]:
     """Runs each waiting item once. With a ledger (cutover) an item that succeeded is never run again; a refused one stays for the next run."""
     out = []
-    if route == "steward":
-        for n, _ids, old in pending_feedback(gh, repo, state):
-            if old:
-                seed_answered(state, repo, n, old)
     for kind, n, key in waiting(gh, repo, route, state):
         if ledger is not None and key in ledger["replayed"]:
             continue
@@ -887,11 +925,25 @@ def cutover(repo: str, route: str, gh: Callable[..., str], runner: Callable[[str
     return out
 
 
-def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Callable[[str], Callable[[str, int], str]], state: Path) -> list[str]:
-    """One timer tick for the route: the work waiting in every repo that was cut over to it. No ledger: a finished item's label or seen mark ends it."""
+def drain_wakes(directory: Path) -> dict[str, float]:
+    """Remove hints before scanning so events during a run wake the next pass."""
+    hints = {}
+    for marker in list(directory.iterdir()):
+        with contextlib.suppress(FileNotFoundError):
+            created = marker.lstat().st_mtime
+            marker.unlink()
+            hints[marker.name.replace(":", "/")] = created
+    return hints
+
+
+def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Callable[[str], Callable[[str, int], str]], state: Path,
+         *, hints: dict[str, float] | None = None) -> list[str]:
+    """One event batch or timer tick for the route: the work waiting in every repo that was cut over to it. No ledger: a finished item's label or seen mark ends it."""
     out = []
     for f in sorted((state / "cutover").glob(f"*/{route}.json")):
         repo = str(json.loads(f.read_text())["repo"])
+        if hints is not None and repo.lower() not in hints:
+            continue
         gh = gh_for(repo)
         if route_active(gh, repo, route):
             out.append(f"{repo}: a hosted {route} job is still running; skipped")
@@ -905,7 +957,7 @@ def rollback(repo: str, route: str, gh: Callable[..., str], state: Path) -> list
     cutover_file(state, repo, route).unlink(missing_ok=True)
     out = [f"rollback: {route} polling stopped for {repo}; unset FACTORY_LOCAL_ROUTES (or drop {route} from it) to give the route back to the hosted router"]
     if route == "steward":
-        out += [f"pending: PR #{n} keeps its unanswered Owner feedback ({', '.join(ids)})" for n, ids, _ in pending_feedback(gh, repo, state)]
+        out += [f"pending: PR #{n} keeps its unanswered Owner feedback ({', '.join(ids)})" for n, ids, _ in pending_rounds(gh, repo, state, feedback_only=True)]
     return out
 
 
@@ -1304,6 +1356,7 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
     local = run.parse_targets(lf.read_text()) if lf.exists() else set()
     budget = float(os.environ.get("FACTORY_EXECUTE_STEWARD_BUDGET", "10"))
     route = argv[-1]
+    hints: dict[str, float] | None = None
 
     def gh_for(repo: str) -> Callable[..., str]:
         ports, held = real_ports(f"{repo.split('/')[1]}-{route}-poll"), {}  # type: ignore[var-annotated]
@@ -1317,6 +1370,8 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
 
     def runner_for(repo: str) -> Callable[[str, int], str]:
         def runner(kind: str, n: int) -> str:
+            if hints is not None:
+                print(f"{repo}: {kind} #{n} wake to dispatch {time.time() - hints[repo.lower()]:.2f}s", flush=True)
             name = repo.split("/")[1]
             if kind == "steward":
                 return steward(repo, n, real_ports(f"{name}-pr{n}"), state, targets, checks, budget)
@@ -1325,10 +1380,11 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
             return execute(repo, n, real_ports(f"{name}-{n}"), state, targets, checks)
         return runner
     try:
-        if argv[0] == "poll":
+        if argv[0] in ("poll", "wake"):
             if route not in ROUTES:
                 raise Stop(f"refused: {route} is not a route ({', '.join(ROUTES)})")
-            lines = poll(route, gh_for, runner_for, state)
+            hints = drain_wakes(Path("/run/factory-wake") / route) if argv[0] == "wake" else None
+            lines = poll(route, gh_for, runner_for, state, hints=hints)
         else:
             repo = argv[1]
             run.token_request(repo, "cutover", "implementation", targets, dt.datetime.now(dt.UTC))
@@ -2109,6 +2165,7 @@ def selftest() -> int:
         class CG:
             """A recording GitHub for one repo: hosted jobs that drain after some sleeps, issues, PRs and comments."""
             def __init__(self) -> None:
+                self.branch_runs: list[dict[str, Any]] = []
                 self.jobs: list[str] = []
                 self.drain_after = 0
                 self.issues: list[dict[str, Any]] = []
@@ -2119,12 +2176,12 @@ def selftest() -> int:
             def __call__(self, *a: str) -> str:
                 if a[:2] == ("run", "list"):
                     return json.dumps([{"databaseId": 1, "status": "in_progress" if self.jobs else "completed", "headSha": "s", "conclusion": None}]) \
-                        if "--branch" not in a else "[]"
+                        if "--branch" not in a else json.dumps(self.branch_runs)
                 if a[:2] == ("run", "view"):
                     return json.dumps({"jobs": [{"name": f"factory / x / {n}"} for n in self.jobs]})
                 if a[:2] == ("issue", "list"):
                     want = a[a.index("--label") + 1]
-                    return json.dumps([{"number": i["number"], "labels": [{"name": x} for x in i["labels"]]} for i in self.issues if want in i["labels"]])
+                    return json.dumps([{"number": i["number"], "author": {"login": i.get("author", "acme")}, "labels": [{"name": x} for x in i["labels"]]} for i in self.issues if want in i["labels"]])
                 if a[:2] == ("pr", "list"):
                     return json.dumps(self.prs)
                 if a[0] == "api" and a[1].endswith("/branches"):
@@ -2185,6 +2242,28 @@ def selftest() -> int:
         cres = cutover(repo, "implement", cg, rn, cs, nap, now)
         check("a branch with no PR is reported, and a ready issue is replayed to implement", "reconcile: agent/9: a branch with no PR" in cres
               and not any("agent/3" in x for x in cres) and rn.calls == [("implement", 21)])
+        queue = tmp / "wake"
+        queue.mkdir()
+        marker = queue / repo.replace("/", ":")
+        marker.touch()
+        batch = drain_wakes(queue)
+        marker.touch()
+        cg.issues = [issue(23, "ready-for-agent", OWNER_LABEL), {**issue(24, "ready-for-agent"), "author": "outsider"}]
+        check("only cut-over routes and hinted repos wake", not poll("triage", lambda r: cg, lambda r: rn, cs, hints=batch)
+              and not poll("implement", lambda r: cg, lambda r: rn, cs, hints={"other/app": 0.0}))
+        check("local ready work wakes and a later hint survives", poll("implement", lambda r: cg, lambda r: rn, cs, hints=batch)
+              == [f"{repo}: replay implement #23: done"] and marker.exists())
+        rn.calls.pop()  # isolate the following cutover fixture
+        cg.issues = [issue(7, "needs-info", OWNER_LABEL)]
+        question = {"id": 1, "u": "acme-factory[bot]", "b": "<!-- factory-execute sandbox-7 needs-info -->"}
+        cg.issue_comments = [question, {"id": 2, "u": "outsider", "b": "go"}]
+        path = state_path(cs, repo, 7)
+        path.mkdir(parents=True)
+        run.write_private(path / "record.json", {"result": {"kind": "needs-info"}, "attempts": [{}]})
+        check("outsider cannot resume implementation", not waiting(cg, repo, "implement", cs))
+        cg.issue_comments.append({"id": 3, "u": "acme", "b": "go"})
+        check("Owner answer resumes the correct local attempt", waiting(cg, repo, "implement", cs) == [("implement", 7, "implement:7:needs-info")]
+              and not waiting(cg, repo, "triage", cs))
         cg.issues = [issue(22, "needs-triage")]
         rn.refuse = True
         cres = cutover(repo, "triage", cg, rn, cg_state("d"), nap, now)
@@ -2194,7 +2273,7 @@ def selftest() -> int:
 
         # Owner feedback: PR 7 has one comment the hosted steward answered (3, then 4) and one nobody did (5).
         cg, rn, cs = CG(), Runs(), cg_state("e")
-        cg.prs = [{"number": 7, "headRefName": "agent/7", "isDraft": False, "headRefOid": "abc", "mergeable": "MERGEABLE"}]
+        cg.prs = [{"number": 7, "headRefName": "agent/7", "isDraft": False, "headRefOid": "abc", "isCrossRepository": False, "mergeable": "MERGEABLE"}]
         cg.issue_comments = [{"id": 3, "u": "acme", "b": "rename it"}, {"id": 4, "u": "acme-factory[bot]", "b": "done"}, {"id": 5, "u": "acme", "b": "and this one"}]
         cres = cutover(repo, "steward", cg, rn, cs, nap, now)
         seen = json.loads((cs / "acme__sandbox" / "pr-7" / "steward.json").read_text())["seen"]
@@ -2202,6 +2281,17 @@ def selftest() -> int:
               rn.calls == [("steward", 7)] and "comment:issue-3" in seen and "comment:issue-5" not in seen
               and cutover(repo, "steward", cg, rn, cs, nap, now)[-1] == "replay: nothing is waiting")
         check("the timer's tick takes the feedback no round consumed", poll("steward", lambda r: cg, lambda r: rn, cs) == ["acme/sandbox: replay steward #7: done"] and len(rn.calls) == 2)
+        comments, cg.issue_comments = cg.issue_comments, []
+        cg.branch_runs = [{"databaseId": 42, "headSha": "abc", "conclusion": "failure"}]
+        cg.prs[0]["isCrossRepository"] = True
+        check("fork branches never wake the steward", not waiting(cg, repo, "steward", cs))
+        cg.prs[0]["isCrossRepository"] = False
+        check("failed current CI alone wakes stewardship", waiting(cg, repo, "steward", cs) == [("steward", 7, "steward:7:ci:42")])
+        seed_answered(cs, repo, 7, {"ci:42"})
+        check("consumed CI does not repeat", not waiting(cg, repo, "steward", cs))
+        cg.prs[0]["mergeable"] = "CONFLICTING"
+        check("conflict alone wakes stewardship", waiting(cg, repo, "steward", cs) == [("steward", 7, "steward:7:conflict:abc")])
+        cg.issue_comments = comments
         cres = rollback(repo, "steward", cg, cs)
         seen = json.loads((cs / "acme__sandbox" / "pr-7" / "steward.json").read_text())["seen"]
         check("rollback stops the poll and leaves the feedback unconsumed for the hosted steward",
@@ -2223,7 +2313,16 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv[:1] == ["codex-login"]:
         return codex_login()
-    if (len(argv) == 3 and argv[0] in ("cutover", "rollback")) or (len(argv) == 2 and argv[0] == "poll"):  # pragma: no cover - live
+    state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (state / "executor.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return dispatch(argv)
+
+
+def dispatch(argv: list[str]) -> int:
+    """Serialize manual commands, wake services and timers before reading shared state."""
+    if (len(argv) == 3 and argv[0] in ("cutover", "rollback")) or (len(argv) == 2 and argv[0] in ("poll", "wake")):  # pragma: no cover - live
         return cutover_main(argv)
     if len(argv) == 3 and argv[0] in ("run", "triage", "steward"):
         state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))

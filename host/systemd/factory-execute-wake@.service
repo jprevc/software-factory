@@ -1,0 +1,9 @@
+[Unit]
+Description=Recheck Factory work after a signed event for %i
+OnFailure=factory-poll-failed@%i.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 2
+ExecStart=%h/.local/bin/factory-execute wake %i
+TimeoutStartSec=2h

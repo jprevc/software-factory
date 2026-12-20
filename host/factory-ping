@@ -23,6 +23,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 MAX_BODY = 5 * 1024 * 1024  # GitHub caps a delivery at 25 MB, but the events we keep are far smaller
 RECENT = 2000  # delivery ids remembered
@@ -33,6 +34,7 @@ EVENTS = {
     "issues": ("issue", "issue"),
     "issue_comment": ("issue", "issue"),
     "pull_request": ("issue", "pull_request"),
+    "pull_request_review_comment": ("issue", "pull_request"),
     "pull_request_review": ("issue", "pull_request"),
     "workflow_run": ("run", "workflow_run"),
 }
@@ -44,10 +46,11 @@ def spool_name(event: str, payload: object) -> str | None:
     if event not in EVENTS or not isinstance(payload, dict):
         return None
     kind, section = EVENTS[event]
-    repo = (payload.get("repository") or {}).get("full_name")
+    repository = payload.get("repository")
+    repo = repository.get("full_name") if isinstance(repository, dict) else None
     obj = payload.get(section)
     n = obj.get(NUMBER_KEY.get(event, "number")) if isinstance(obj, dict) else None
-    if not isinstance(repo, str) or not REPO.match(repo):
+    if not isinstance(repo, str) or not REPO.fullmatch(repo):
         return None
     if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
         return None
@@ -57,10 +60,28 @@ def spool_name(event: str, payload: object) -> str | None:
     return f"{owner}__{name}__{kind}__{n}"
 
 
+def wake_routes(event: str, payload: dict[str, Any], numbered: bool) -> tuple[str, ...]:
+    """Select which queues to recheck. Only the executor decides whether work is eligible."""
+    if event == "push":
+        branch = payload["repository"].get("default_branch")
+        return ("steward",) if branch and payload.get("ref") == f"refs/heads/{branch}" else ()
+    if not numbered:
+        return ()
+    if event == "workflow_run":
+        return ("steward",) if payload.get("action") == "completed" else ()
+    if event == "issues" or (event == "issue_comment" and "pull_request" not in payload["issue"]):
+        return ("triage", "implement")
+    if event == "pull_request" and payload.get("action") == "closed":
+        return ("steward", "implement")
+    return ("steward",)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     """Takes GitHub webhook deliveries and spools one empty file for each worth keeping."""
     secret: bytes = b""
     queue: Path = Path()
+    wake_repos: set[str] = set()
+    wake_dir = Path("/run/factory-wake")
     seen: collections.OrderedDict[str, None] = collections.OrderedDict()
 
     def send_empty_reply(self, code: int) -> None:
@@ -98,6 +119,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.queue.mkdir(parents=True, exist_ok=True)
             (self.queue / name).touch()
             self.log_message("%s %s", event, name)
+        repository = payload.get("repository") if isinstance(payload, dict) else None
+        repo = repository.get("full_name") if isinstance(repository, dict) else None
+        if isinstance(repo, str) and REPO.fullmatch(repo) and repo.lower() in self.wake_repos:
+            for route in wake_routes(event, payload, bool(name)):
+                marker = self.wake_dir / route / repo.lower().replace("/", ":")
+                try:
+                    # Never touch or follow an existing entry in a shared directory.
+                    os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+                except FileExistsError:
+                    pass
+                except OSError:
+                    self.log_message("wake failed for %s, reconciliation required", route)
+                    return self.send_empty_reply(503)
         if delivery:  # remembered only once the file is written, so a retry after a failure still counts
             self.seen[delivery] = None
             while len(self.seen) > RECENT:
@@ -123,6 +157,8 @@ def main() -> None:
     secret = secret_file.read_bytes().strip()
     if not secret:
         sys.exit(f"factory-ping: {secret_file} is empty")
+    Handler.wake_repos = {r.strip().lower() for r in os.environ.get("FACTORY_PING_WAKE_REPOS", "").split(",")}
+    Handler.wake_dir = Path(os.environ.get("FACTORY_PING_WAKE_DIR", "/run/factory-wake"))
     Handler.secret = secret
     Handler.queue = Path(os.environ.get("FACTORY_PING_QUEUE", home / ".local/state/factory-ping/queue"))
     port = int(os.environ.get("FACTORY_PING_PORT", "8610"))
