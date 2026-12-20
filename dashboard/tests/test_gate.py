@@ -11,6 +11,7 @@ from core.models import (
     GateEvidence,
     InboxEntry,
     Investigation,
+    Report,
     RolloutRoute,
     Task,
 )
@@ -144,3 +145,33 @@ def test_the_tasks_tab_shows_each_item_as_passing_or_waiting() -> None:
 def test_record_rejects_unknown_items() -> None:
     with pytest.raises(ValueError):
         gate.record("nope", LEAD, "pass", "k")
+
+
+def audit(week: str, block: dict, age: timedelta) -> None:
+    Report.objects.create(week=week, audit=block, audit_at=NOW - age)
+
+
+def test_an_audit_with_a_pr_passes_improve_for_every_repo_once() -> None:
+    audit("2026-12-14", {"changed": [{"what": "x", "pr": "https://github.com/o/r/pull/1"}]}, timedelta(hours=1))
+    gate.collect(now=NOW)
+    assert {i["item"]: i["state"] for i in gate.status(repo=OTHER)}["improve"] == "passing"
+    assert {i["item"]: i["state"] for i in gate.status(repo=LEAD)}["improve"] == "passing"
+    assert gate.collect(now=NOW) == 0
+
+
+def test_an_audit_with_changes_and_no_pr_fails_after_a_day_and_pauses_discovery() -> None:
+    audit("2026-12-07", {"changed": [{"what": "x"}]}, timedelta(hours=2))
+    gate.collect(now=NOW)
+    assert states()["improve"] == "waiting"  # still inside the day
+    gate.collect(now=NOW + timedelta(days=2))
+    assert states()["improve"] == "failing"
+    assert "Stage 5 gate item failed" in gate.pause_on_failure()
+    assert initiative.discovery_paused()
+    assert gate.collect(now=NOW + timedelta(days=3)) == 0
+
+
+def test_no_audit_or_an_audit_that_changed_nothing_records_nothing() -> None:
+    Report.objects.create(week="2026-11-30")
+    audit("2026-12-07", {"changed": [], "summary": "fine"}, timedelta(days=5))
+    assert gate.collect(now=NOW) == 0
+    assert states()["improve"] == "waiting"
