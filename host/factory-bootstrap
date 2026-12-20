@@ -30,7 +30,10 @@ changes=()
 # put <content-file> <destination> <mode>: install it when it differs.
 put() {
   local dest=$ROOT$2
-  if [[ -e $dest ]] && cmp -s "$1" "$dest"; then return 0; fi
+  # The sudoers file is mode 440 root:root, so the Owner can't read it: compare as root on the real host.
+  local cmp=(cmp -s)
+  real && cmp=($SUDO cmp -s)
+  if [[ -e $dest ]] && "${cmp[@]}" "$1" "$dest"; then return 0; fi
   changes+=("$2")
   [[ $DRY == --dry-run ]] && return 0
   if real; then $SUDO install -D -m "$3" -o root -g root "$1" "$dest"; else install -D -m "$3" "$1" "$dest"; fi
