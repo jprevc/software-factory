@@ -6,7 +6,12 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=-%h/.config/factory-relay/host.env
 # Repo-managed, so no hand edit on the host. A line in host.env overrides it (EnvironmentFile wins).
-Environment="FACTORY_WORKER_COMMAND=%h/.local/bin/factory-execute worker"
+# Both run as factory-exec through the sudoers lines host/factory-bootstrap installs: the worker keeps that
+# account's Docker, home and network, reports back over the scheduler-report socket, and the rollout reads the
+# outcome lines from a directory only the Owner's group can read.
+Environment="FACTORY_WORKER_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run worker"
+Environment="FACTORY_EXECUTE_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run"
+Environment="FACTORY_EXECUTE_OUTCOMES=/var/lib/factory-outcomes/outcomes.jsonl"
 ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec %h/.local/bin/uv run --no-sync python manage.py scheduler run'
 # A restart (every deploy) ends only the scheduler. A worker is a detached process in this unit's cgroup:
 # the default KillMode=control-group would kill it with the scheduler, and its Task would be lost or run twice.
