@@ -45,6 +45,8 @@ IMAGE = "factory-exec-common"
 AGENT_NET = PREFIX + "agents"
 EGRESS_NET = PREFIX + "egress"
 PROXY = PREFIX + "proxy"
+API_PROXY = PREFIX + "proxy-api"
+API_GROUP = "github-api"  # reached only through a proxy started with this group: one role's allowance, never everyone's
 PROXY_PORT = 3128
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PY_VERSION = re.compile(r"^\d+\.\d+(\.\d+)?$")
@@ -76,6 +78,19 @@ def parse_allowlist(text: str) -> dict[str, set[str]]:
         else:
             raise ValueError("a host outside any [group]")
     return groups
+
+
+def groups_hosts(groups: dict[str, set[str]], wanted: str = "") -> set[str]:
+    """The hosts a proxy relays: every group but API_GROUP, plus the groups named in `wanted` (comma-separated)."""
+    names = {n.strip() for n in wanted.split(",") if n.strip()}
+    unknown = names - set(groups)
+    if unknown:
+        raise ValueError(f"unknown egress group {sorted(unknown)[0]!r}")
+    out: set[str] = set()
+    for name, hosts in groups.items():
+        if name != API_GROUP or name in names:
+            out |= hosts
+    return out
 
 
 def host_allowed(host: str, allowed: set[str]) -> bool:
@@ -153,9 +168,7 @@ def make_proxy(bind: str, port: int, allowed: set[str], ports: frozenset[int] = 
 
 def serve_proxy(capture: bool) -> int:
     """Serve proxy."""
-    allowed: set[str] = set()
-    for hosts in parse_allowlist((ISO / "egress-allowlist").read_text()).values():
-        allowed |= hosts
+    allowed = groups_hosts(parse_allowlist((ISO / "egress-allowlist").read_text()), env("FACTORY_ISOLATION_GROUPS", ""))
     log = Path(env("FACTORY_ISOLATION_CAPTURE", "/tmp/hosts.txt")) if capture else None
     make_proxy("0.0.0.0", PROXY_PORT, allowed, capture=log).serve_forever()
     return 0
@@ -338,16 +351,31 @@ def leftovers(docker: Docker) -> bool:
     return bool(out or nets)
 
 
+def proxy_fingerprint(groups: str = "") -> str:
+    """What a running proxy must carry to be current: a hash of the allow-list file and the groups it was started with."""
+    text = (ISO / "egress-allowlist").read_text() + "\n" + ",".join(sorted(g.strip() for g in groups.split(",") if g.strip()))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def proxy_current(docker: Docker, proxy: str, groups: str = "") -> bool:
+    """Whether the proxy is running with this allow-list and these groups. A warm proxy that predates a change is not."""
+    cp = docker("inspect", "-f", '{{.State.Running}} {{index .Config.Labels "factory.egress"}}', proxy)
+    return cp.stdout.strip() == f"true {proxy_fingerprint(groups)}"
+
+
 def start_proxy(docker: Docker, b: dict[str, str], agent_net: str, egress_net: str, proxy: str,
-                image: str = IMAGE) -> None:
-    """The internal agent network, the egress network and the allow-list proxy joining them (factory-execute's too)."""
+                image: str = IMAGE, groups: str = "") -> None:
+    """The internal agent network, the egress network and the allow-list proxy joining them (factory-execute's too).
+
+    `groups` names the extra egress groups this proxy relays (see groups_hosts); none by default."""
     docker("network", "create", "--internal", agent_net)
     docker("network", "create", egress_net)
     docker("run", "-d", "--name", proxy, *[a for a in bound_args(b) if a != "--rm"], "--rm",
            f"--network={egress_net}", "-v", f"{ISO / 'egress-allowlist'}:/opt/factory/isolation/egress-allowlist:ro",
            "-v", f"{HERE / 'factory-isolation-trial'}:/usr/local/bin/factory-isolation-trial:ro",
            "-v", f"{ISO / 'extension-formats'}:/opt/factory/isolation/extension-formats:ro",
-           "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation",
+           "-e", "FACTORY_ISOLATION_DIR=/opt/factory/isolation", "-e", f"FACTORY_ISOLATION_GROUPS={groups}",
+           "--label", f"factory.egress={proxy_fingerprint(groups)}",
            "--entrypoint", "python3", image, "/usr/local/bin/factory-isolation-trial", "proxy")
     docker("network", "connect", agent_net, proxy)
     time.sleep(2)
@@ -388,9 +416,9 @@ class Trial:
         """Check."""
         self.r.record(name, ok)
 
-    def proxied(self, host: str, port: int = 443) -> bool:
+    def proxied(self, host: str, port: int = 443, proxy: str = PROXY) -> bool:
         """Proxied."""
-        cp = self.run_in(f"curl -sS -m 10 -o /dev/null -x http://{PROXY}:{PROXY_PORT} https://{host}:{port}/")
+        cp = self.run_in(f"curl -sS -m 10 -o /dev/null -x http://{proxy}:{PROXY_PORT} https://{host}:{port}/")
         return cp.returncode == 0
 
     def account(self) -> None:
@@ -486,7 +514,13 @@ class Trial:
         start_proxy(self.d, self.b, AGENT_NET, EGRESS_NET, PROXY)
         allow = parse_allowlist((ISO / "egress-allowlist").read_text())
         for group, hosts in allow.items():
-            self.check(f"egress-allowed-{group}", self.proxied(sorted(hosts)[0]))
+            if group != API_GROUP:
+                self.check(f"egress-allowed-{group}", self.proxied(sorted(hosts)[0]))
+        api = sorted(allow[API_GROUP])[0]
+        self.check("egress-denied-github-api-by-default", not self.proxied(api))
+        start_proxy(self.d, self.b, AGENT_NET, EGRESS_NET, API_PROXY, groups=API_GROUP)
+        self.check("egress-allowed-github-api-for-the-implementer-proxy", self.proxied(api, proxy=API_PROXY))
+        self.check("egress-denied-other-host-on-the-implementer-proxy", not self.proxied("example.com", proxy=API_PROXY))
         self.check("egress-denied-other-host", not self.proxied("example.com"))
         self.check("egress-denied-telemetry", not self.proxied("statsig.anthropic.com"))
         self.check("egress-denied-package-registry-at-run-time", not self.proxied("registry.npmjs.org"))
@@ -550,7 +584,8 @@ class Trial:
                 self.isolation()
                 self.resources()
         finally:
-            self.d("rm", "-f", PROXY)
+            for proxy in (PROXY, API_PROXY):
+                self.d("rm", "-f", proxy)
             for net in (AGENT_NET, EGRESS_NET):
                 self.d("network", "rm", net)
             self.check("no-containers-left-behind", not leftovers(self.d))
@@ -612,8 +647,37 @@ def selftest() -> int:
             bad.append(name)
 
     groups = parse_allowlist((ISO / "egress-allowlist").read_text())
-    expect("allowlist groups", set(groups) == {"provider-claude", "provider-codex", "github"})
-    expect("allowlist github", {"github.com", "api.github.com", "codeload.github.com"} <= groups["github"])
+    expect("allowlist groups", set(groups) == {"provider-claude", "provider-codex", "github", API_GROUP})
+    expect("allowlist github", {"github.com", "codeload.github.com"} <= groups["github"] and groups[API_GROUP] == {"api.github.com"})
+    default = groups_hosts(groups)
+    expect("the default proxy never relays the API", "api.github.com" not in default and "github.com" in default
+           and "api.anthropic.com" in default)
+    expect("the implementer's proxy relays the API and the rest", groups_hosts(groups, API_GROUP) == default | {"api.github.com"})
+    try:
+        groups_hosts(groups, "typo")
+        expect("an unknown group is refused", False)
+    except ValueError:
+        pass
+    expect("the reviewer's connect to the API is refused by the default hosts",
+           not connect_decision("CONNECT api.github.com:443 HTTP/1.1", default, frozenset({443}))[0]
+           and connect_decision("CONNECT api.github.com:443 HTTP/1.1", groups_hosts(groups, API_GROUP), frozenset({443}))[0]
+           and not connect_decision("CONNECT api.github.com:22 HTTP/1.1", groups_hosts(groups, API_GROUP), frozenset({443}))[0])
+    calls: list[tuple[str, ...]] = []
+
+    def inspected(label: str, running: str = "true") -> Docker:
+        def d(*a: str, **_: object) -> "subprocess.CompletedProcess[str]":
+            calls.append(a)
+            return subprocess.CompletedProcess(a, 0, f"{running} {label}\n", "")
+        return d
+    expect("a warm proxy is current only with the same allow-list and groups",
+           proxy_current(inspected(proxy_fingerprint()), "p") and proxy_current(inspected(proxy_fingerprint(API_GROUP)), "p", API_GROUP)
+           and not proxy_current(inspected(proxy_fingerprint()), "p", API_GROUP)
+           and not proxy_current(inspected("old"), "p") and not proxy_current(inspected(proxy_fingerprint(), "false"), "p"))
+    calls.clear()
+    start_proxy(inspected(""), bounds(), "a", "e", "p", groups=API_GROUP)
+    run_call = next(c for c in calls if c[0] == "run")
+    expect("start_proxy hands the groups and a label to the proxy",
+           f"FACTORY_ISOLATION_GROUPS={API_GROUP}" in run_call and f"factory.egress={proxy_fingerprint(API_GROUP)}" in run_call)
     every = set().union(*groups.values())
     expect("no wildcard or IP in allowlist", not any("*" in h or re.fullmatch(r"[\d.:]+", h) for h in every))
     expect("registries not allowed at run time", not any("npmjs" in h or "pypi" in h or "debian" in h for h in every))

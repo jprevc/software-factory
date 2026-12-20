@@ -16,5 +16,10 @@ chatgpt.com
 
 [github]
 github.com
-api.github.com
 codeload.github.com
+
+# The REST API, for the implementer's read-only token only: the default proxy leaves it out, and factory-execute
+# starts a second proxy that adds this group. Anyone who can reach it can also read public GitHub, and code in that
+# container can use the token it holds (docs/setup.md).
+[github-api]
+api.github.com
