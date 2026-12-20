@@ -4,7 +4,7 @@
 Run as the `factory-exec` account. No container ever holds a GitHub token. The agent commits, then writes its PR
 text or its issue comment to files (factory-implement's "Local executor" mode). This command does every GitHub write
 itself, with a token from the minter: it pushes `agent/<n>` once, opens the PR once, posts the comment and moves the
-labels, as the hosted workflow does. Before it pushes, it runs the repo's full check in a fresh container with no
+labels, as the hosted workflow does. Before it pushes, it runs the repo's offline check in a fresh container with no
 network. It never runs repo code or the agent's git on the host: the agent's commits come out as a git bundle.
 
 Everything outside the module (GitHub, docker, the minter, the clock) is a port, so `selftest` covers every step with
@@ -24,7 +24,7 @@ stubs, a local bare repo as the remote, and no docker or network.
 Config, from the environment:
   FACTORY_EXECUTE_STATE         private state directory (default ~/.local/state/factory-execute)
   FACTORY_EXECUTE_MINTER        reads a token request on stdin, prints the grant (default host/factory-mint)
-  FACTORY_EXECUTE_CHECKS        each target's full check command, JSON {"owner/name": "command"}
+  FACTORY_EXECUTE_CHECKS        each target's offline check command, JSON {"owner/name": "command"}
                                 (default ~/.config/factory-relay/checks.json)
   FACTORY_EXECUTE_CLAUDE_TOKEN  file holding a `claude setup-token` token, mode 600 (default ~/.config/factory-relay/claude-token)
   FACTORY_EXECUTE_CODEX_HOME    the reviewer's Codex login (default ~/.codex)
@@ -91,7 +91,7 @@ TRIAGE_NO_RESULT = "🏭 Triage ended without a result. Its record stays private
 RESULT_LABEL = {"pr": None, "needs-info": "needs-info", "stuck": "ready-for-human", "none": "ready-for-human"}
 TOKEN_FIELDS = {"input_tokens": "input", "output_tokens": "output", "cache_read_input_tokens": "cache_read",
                 "cache_creation_input_tokens": "cache_write"}
-CHECK_FAILED = ("The factory ran this repo's full check on the agent's last commit, in a fresh container with no network, "
+CHECK_FAILED = ("The factory ran this repo's offline check on the agent's last commit, in a fresh container with no network, "
                 "and it failed. The branch is pushed for you to look at; the output stays in the executor's private record.")
 NO_RESULT = "The local factory run ended without a result. Its record stays private on the executor host."
 REVIEW_PROMPT = ("You are reviewing a pull request. The checkout is its head commit; origin/{default} is its base. "
@@ -120,7 +120,7 @@ class Box(Protocol):
         """Writes out/agent.bundle from the workspace's HEAD, inside a container."""
 
     def check(self, image: str, work: Path, command: str) -> tuple[bool, str]:
-        """Runs the full check with no network: (passed, the output's tail)."""
+        """Runs the offline check with no network: (passed, the output's tail)."""
 
     def review(self, image: str, work: Path, out: Path, prompt: str) -> str:
         """Runs Codex on a read-only mount of work; returns its last message."""
@@ -311,7 +311,7 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
     run.token_request(repo, execution, "implementation", targets, ports.now())  # refuses a non-target before the claim
     command = checks.get(repo.lower())
     if not command:
-        raise Stop(f"refused: no full check command for {repo} in the checks file")
+        raise Stop(f"refused: no offline check command for {repo} in the checks file")
     held: dict[str, Any] = {}
 
     def token() -> str:
@@ -378,18 +378,18 @@ def execute(repo: str, issue: int, ports: Ports, state: Path, targets: set[str],
         result = rec["result"]
         kind = result["kind"]
         ahead = int(run.git(repo_dir, "rev-list", "--count", f"origin/{default}..HEAD").strip())
-        # 3. The executor's own full check, on the agent's last commit, before anything is published.
+        # 3. The executor's own offline check, on the agent's last commit, before anything is published.
         if kind == "pr" and not ahead:
             kind, result["comment"] = "stuck", "The agent reported a PR but made no commit."
-        if kind == "pr" and not any(v["check"] == "full-check" for v in rec["validation"]):
+        if kind == "pr" and not any(v["check"] in ("offline-check", "full-check") for v in rec["validation"]):
             work = fresh_dir(sdir / "check", box)
             run.git(work, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
             box.own(work, agent=True)
             passed, tail = box.check(image, work, command)
             private_text(sdir / "check.log", tail)
-            run.add_validation(rec, "full-check", passed, command)
+            run.add_validation(rec, "offline-check", passed, command)
             save(sdir, rec)
-        if kind == "pr" and not next(v["passed"] for v in rec["validation"] if v["check"] == "full-check"):
+        if kind == "pr" and not next(v["passed"] for v in rec["validation"] if v["check"] in ("offline-check", "full-check")):
             kind, result["comment"] = "stuck", CHECK_FAILED
         result["kind"] = kind
         save(sdir, rec)
@@ -591,7 +591,7 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
     run.token_request(repo, execution, "implementation", targets, ports.now())
     command = checks.get(repo.lower())
     if not command:
-        raise Stop(f"refused: no full check command for {repo} in the checks file")
+        raise Stop(f"refused: no offline check command for {repo} in the checks file")
     owner = repo.split("/")[0]
     held: dict[str, Any] = {}
 
@@ -734,7 +734,7 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
                     result["kind"] = "pushed"
                 except stew.Denied as e:
                     result["kind"] = "stuck"
-                    result["comment"] = (f"The factory ran this repo's full check on the steward's fix and it was refused ({e}). "
+                    result["comment"] = (f"The factory ran this repo's offline check on the steward's fix and it was refused ({e}). "
                                          "Nothing was pushed; the output stays in the executor's private record.")
             else:
                 result["kind"] = "replied"
