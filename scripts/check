@@ -806,6 +806,40 @@ echo "== usage-gate: over, under and missing readings with a stubbed claude"
   r=$(gate "$tmp/junk");  [[ $r == "go=true | "*"::warning::"* ]] || { echo "junk: $r"; exit 1; }
 )
 
+echo "== sweep: the publisher recognizes every Pitch kind in the skill"
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import os, re, subprocess, tempfile
+from pathlib import Path
+import yaml
+
+steps = yaml.safe_load(Path(".github/workflows/sweep.yml").read_text())["jobs"]["sweep"]["steps"]
+publish = next(step["run"] for step in steps if step.get("name") == "Publish the Pitches")
+survey = Path("skills/factory-sweep/SKILL.md").read_text().split("1. **Survey.**")[1].split("2. **Rank.**")[0]
+kinds = set(re.findall(r"^   - `([a-z-]+)`:", survey, re.M))
+colors = dict(re.findall(r"([a-z-]+):([0-9a-f]{6})\b", publish))
+if not kinds or kinds != colors.keys():
+    raise SystemExit(f"Sweep skill and publisher disagree on Pitch kinds: {kinds ^ colors.keys()}")
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "pitches").mkdir()
+    (root / "slots").write_text(f"{len(kinds) + 1}\nenhancement none\n")
+    (root / "result").write_text("FACTORY_RESULT: pitched\n")
+    for number, kind in enumerate(["unknown", *sorted(kinds)]):
+        (root / "pitches" / f"{number}.md").write_text(f"# Example\nkind: {kind}\nDetails\n")
+    stub = 'gh() { echo "$*" >> "$RUNNER_TEMP/calls"; }\n'
+    environment = dict(os.environ, FACTORY_SWEEP=directory, RUNNER_TEMP=directory, EXEC=str(root / "result"),
+                       REPO="owner/app", SWEPT_SHA="abc")
+    subprocess.run(["bash", "-e", "-c", stub + publish], env=environment, check=True)
+    calls = (root / "calls").read_text().splitlines()
+    filed = [line.split("--label ")[-1].split()[0] for line in calls if line.startswith("issue create ")]
+    if filed != sorted(kinds):
+        raise SystemExit(f"Unexpected Sweep issues: {filed}")
+    for kind, color in colors.items():
+        if f"label create {kind} -R owner/app --color {color}" not in calls:
+            raise SystemExit(f"Sweep did not create the {kind} label with its color")
+PY
+
 echo "== app-repos: public-only leaves private repos out, and never names them, with a stubbed gh"
 (
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

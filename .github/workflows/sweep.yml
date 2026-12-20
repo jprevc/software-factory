@@ -192,8 +192,8 @@ jobs:
           free=$(sed -n 1p "$d/slots"); enh=$(sed -n 2p "$d/slots" | cut -d' ' -f2)
           cd "$RUNNER_TEMP"
           sha=$SWEPT_SHA
-          kinds=" bug documentation enhancement standards refactor naming dead-code slop "
-          colors=(bug:d73a4a documentation:0075ca enhancement:a2eeef standards:5319e7 refactor:1d76db naming:fbca04 dead-code:cfd3d7 slop:e4e669)
+          # Each allowed kind has one label color. Match agent-supplied names literally.
+          colors=(bug:d73a4a documentation:0075ca enhancement:a2eeef standards:5319e7 refactor:1d76db naming:fbca04 monitoring:006b75 dead-code:cfd3d7 slop:e4e669)
           filed=0
           mapfile -t names < <(find "$d/pitches" -maxdepth 1 -printf '%f\n' 2>/dev/null | grep -E '^[0-9]+\.md$' | sort -n)
           for f in "${names[@]}"; do
@@ -203,14 +203,16 @@ jobs:
             title=$(sed -n 1p "$p"); kind=$(sed -n 2p "$p")
             if [[ $title != "# "* || $kind != "kind: "* ]]; then echo "$f: malformed head, dropped"; continue; fi
             title=${title#\# }; kind=${kind#kind: }
-            if [[ $kinds != *" $kind "* ]]; then echo "$f: unknown kind, dropped"; continue; fi
+            color=""
+            for entry in "${colors[@]}"; do
+              if [[ ${entry%%:*} == "$kind" ]]; then color=${entry#*:}; break; fi
+            done
+            if [[ -z $color ]]; then echo "$f: unknown kind, dropped"; continue; fi
             if [[ $kind == enhancement ]]; then
               if [[ $enh == open ]]; then echo "$f: an enhancement Pitch is open, dropped"; continue; fi
               enh=open
             fi
-            for c in "${colors[@]}"; do
-              if [[ ${c%%:*} == "$kind" ]]; then gh label create "$kind" -R "$REPO" --color "${c##*:}" 2>/dev/null || true; fi
-            done
+            gh label create "$kind" -R "$REPO" --color "$color" 2>/dev/null || true
             gh label create pitch -R "$REPO" --color 0e8a16 --description "Proposed by the factory's Sweep" 2>/dev/null || true
             # shellcheck disable=SC2016 # the backticks are Markdown code spans in the issue body
             {
