@@ -468,3 +468,35 @@ def test_the_inventory_status_follows_the_rollout_and_leaves_other_text_alone() 
     assert "Status: **transferred**. Depends" in new and new.endswith("Status: **to transfer**.\n")
     RolloutRoute.objects.filter(route="sweep").update(state=State.ROLLED_BACK)
     assert rollout.sync_inventory(new) == doc
+
+
+def test_a_failed_outside_check_pauses_the_rollout_and_opens_one_inbox_entry() -> None:
+    from django.core.management import call_command
+
+    on()
+    call_command("outside_check", "ping-unsigned", "branch-protection")
+    assert not rollout.is_enabled()
+    assert rollout.outside_failing() == ["branch-protection", "ping-unsigned"]
+    open_entries = InboxEntry.objects.filter(resolved_at=None, key="rollout:outside")
+    assert open_entries.count() == 1 and open_entries[0].urgent
+    call_command("outside_check", "ping-unsigned")  # a repeat is the same entry
+    assert InboxEntry.objects.filter(key="rollout:outside").count() == 1
+
+
+def test_a_passing_outside_check_clears_the_entry_but_leaves_the_rollout_off_for_the_owner() -> None:
+    from django.core.management import call_command
+
+    on()
+    call_command("outside_check", "ping-unsigned")
+    call_command("outside_check")
+    assert rollout.outside_failing() == []
+    assert not rollout.is_enabled()
+    assert not InboxEntry.objects.filter(key="rollout:outside", resolved_at=None).exists()
+
+
+def test_a_route_does_not_start_while_an_outside_check_fails() -> None:
+    from core.models import RolloutControl
+
+    row = RolloutRoute.objects.create(repo="o/lead-finder", route="triage")
+    RolloutControl.objects.update_or_create(pk=1, defaults={"outside": ["x"]})
+    assert rollout._can_start(row, rollout.control(), ["o/lead-finder"]) == "outside"
