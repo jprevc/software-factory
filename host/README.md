@@ -333,7 +333,18 @@ Agent tokens cannot write `.github/workflows/` (`factory-run` refuses the push).
 - **Budget and escalation.** One task budget is shared by every round. After two unattended rounds in a row (no Owner feedback between them) the PR is escalated and waits for the Owner. Owner feedback resets the count; a spent budget stops everything.
 - **One writer.** `claim` takes a per-PR lease shared with hosted stewardship; the second writer is refused until it is released or expires.
 
-`scripts/check` runs `factory-steward selftest` (fixtures, no network). Moving live PRs from hosted stewardship is an Owner step that follows the Stage 4 acceptance and rollback conditions.
+### `factory-execute steward OWNER/REPO PR`
+
+Runs one local stewardship round on an open `agent/<n>` PR, as the `factory-exec` account, in the same container as `run`.
+
+- **Input.** Only what `classify` lets through: the Owner's comments, reviews and inline comments, failing runs on the current head and a conflict. On a draft, only the Owner's feedback. The agent gets them as `round.json` (CI logs trimmed to 150 lines each); stale checks, duplicates, `factory:` notes and third-party text never reach it.
+- **Output.** The agent commits in its workspace and writes `replies/<thread>.md` (one per thread) and an optional `comment.md`. Its commits come out as a bundle.
+- **Checked, then written once.** The repo's full check (offline) runs on a fresh clone of the new head, and `validate` refuses the push unless it passed on that exact commit. The executor then pushes `agent/<n>` (never forced, never a workflow), posts each reply on its thread and the optional comment. Each write carries a marker and a rerun after a crash finds the round on disk (`steward.json` in the PR's state directory) and does only what is missing: no second agent run, push, reply or charge.
+- **Never.** Approve, merge, close or request changes (`ALLOWED_ACTIONS`). A stuck round or a failed check pushes nothing, comments with what happened and labels the PR `ready-for-human`.
+- **Budget and escalation.** `FACTORY_EXECUTE_STEWARD_BUDGET` (USD, default 10) is shared by every round of the PR, charged from the CLI's reported cost. After two unattended rounds in a row the executor posts the escalation note mentioning the Owner, once, and stops until the Owner comments.
+- **One writer.** It refuses while a hosted `steward (<pr>, ...)` job is queued or running for the PR (an unreadable run list counts as active), and holds a per-PR claim for the round.
+
+The live trial on lead-finder is an Owner step on #307. `scripts/check` runs `factory-steward selftest` and `factory-execute selftest` (fixtures, no network). Moving live PRs from hosted stewardship is an Owner step that follows the Stage 4 acceptance and rollback conditions.
 
 ## factory-learn: private retrospective evidence and rejection suppression (Stage 5)
 
