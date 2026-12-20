@@ -7,13 +7,13 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from core import dispatch, scheduler
+from core import dispatch, initiative, scheduler
 
 
 class Command(BaseCommand):
     """Runs the scheduler, or pauses, resumes, cancels or reprioritizes work, or reports a worker's heartbeat, progress and end."""
 
-    help = "Run the scheduler (`run`), or `pause`, `resume`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`."
+    help = "Run the scheduler (`run`), or `pause`, `resume`, `pause-discovery`, `resume-discovery`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`."
 
     def add_arguments(self, parser: CommandParser) -> None:
         """Declares one subcommand per action."""
@@ -24,6 +24,8 @@ class Command(BaseCommand):
         pause = sub.add_parser("pause", help="stop starting Tasks; running work is left alone", description="Pause the scheduler: nothing new starts until `resume`.")
         pause.add_argument("reason", nargs="?", default="", help="why it is paused, shown on the Tasks tab")
         sub.add_parser("resume", help="start Tasks again after a pause", description="Lift the pause so queued Tasks start again.")
+        sub.add_parser("pause-discovery", help="hold new Sweeps and routes; existing Tasks and PRs carry on", description="Pause discovery: no new Sweep or discovered work starts until `resume-discovery`.")
+        sub.add_parser("resume-discovery", help="let discovery start again", description="Lift the discovery pause.")
         cancel = sub.add_parser("cancel", help="cancel a queued Task", description="Cancel a queued Task; running work is left alone.")
         cancel.add_argument("task", type=int, help="id of the Task")
         prio = sub.add_parser("priority", help="change a queued Task's priority", description="Set the priority of a queued Task; running work is left alone.")
@@ -53,6 +55,10 @@ class Command(BaseCommand):
             scheduler.pause(reason=options["reason"])
         elif action == "resume":
             scheduler.resume()
+        elif action == "pause-discovery":
+            initiative.pause_discovery()
+        elif action == "resume-discovery":
+            initiative.resume_discovery()
         elif action == "cancel":
             self.stdout.write("cancelled" if scheduler.cancel(task) else "nothing to cancel")
         elif action == "priority":

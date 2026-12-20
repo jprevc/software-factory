@@ -1,6 +1,11 @@
 {% extends "core/base.html" %}
 {% block content %}
 {% if control.paused %}<p class="banner">Paused{% if control.reason %}: {{ control.reason }}{% endif %}. Nothing new starts or resumes until the Owner resumes the scheduler.</p>{% endif %}
+<form method="post" action="{% url 'discovery-control' %}" class="discovery-control">
+  {% if discovery_paused %}<p class="banner">Discovery is paused: no new Sweeps or routed work start. Existing Tasks and PRs carry on.</p>
+  <input type="hidden" name="action" value="resume"><button>Resume discovery</button>
+  {% else %}<p>Discovery is running.</p><input type="hidden" name="action" value="pause"><button>Pause discovery</button>{% endif %}
+</form>
 {% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
 <table>
   <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th><th scope="col">Decision</th><th scope="col">Evidence</th><th scope="col">Settings</th></tr></thead>

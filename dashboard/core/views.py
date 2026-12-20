@@ -25,7 +25,16 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, evaluation, inbox, model_setting, numbers, policy, triage
+from . import (
+    capacity_store,
+    evaluation,
+    inbox,
+    initiative,
+    model_setting,
+    numbers,
+    policy,
+    triage,
+)
 from . import report as rep
 from .charts import (
     Lane,
@@ -494,7 +503,20 @@ def tasks(request: HttpRequest) -> HttpResponse:
     held = {(r.repo, r.number): (r.question, r.history[-1]["id"] if r.history else "") for r in Triage.objects.exclude(question="")}
     context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "question": held.get((t.repo, t.number), ("", ""))[0], "token": held.get((t.repo, t.number), ("", ""))[1], "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
+    context["discovery_paused"] = initiative.discovery_paused()
     return render(request, "core/tasks.html", context)
+
+
+@require_POST
+def discovery_control(request: HttpRequest) -> HttpResponse:
+    """Pauses or resumes discovery as the Owner (the Owner gate covers every route); Tasks and PRs that exist carry on."""
+    if not _same_origin(request):
+        return HttpResponse("Cross-site request refused", status=403)
+    action = request.POST.get("action", "")
+    if action not in ("pause", "resume"):
+        return HttpResponse("action must be pause or resume", status=422)
+    (initiative.pause_discovery if action == "pause" else initiative.resume_discovery)()
+    return redirect("tasks")
 
 
 def evaluation_page(request: HttpRequest) -> HttpResponse:
