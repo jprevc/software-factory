@@ -1,0 +1,17 @@
+[Unit]
+Description=Report one executor poll failure as the factory Owner
+
+[Service]
+Type=oneshot
+User=OWNER
+ExecStart=/home/OWNER/.local/bin/factory-failed --receive-poll
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=115
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/OWNER/.local/state/factory-failed /home/OWNER/.local/state/factory-relay
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

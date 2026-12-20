@@ -1,5 +1,5 @@
 [Unit]
-OnFailure=factory-failed@%n.service
+OnFailure=factory-poll-failed@%i.service
 Description=Factory executor: poll the %i route for the repos cut over to it
 
 [Service]
