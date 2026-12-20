@@ -4,7 +4,7 @@ Everything here is LAN and Tailscale only, except the Ping receiver ([ADR 0013](
 
 ## factory-ping: the Ping receiver
 
-`factory-ping` takes signed GitHub App webhook deliveries on `127.0.0.1:8610` and serves only `POST /github`. For each Work item or Run it drops an empty file `<owner>__<repo>__<issue|run>__<n>` in `~/.local/state/factory-ping/queue/`. It keeps nothing else and logs no body.
+`factory-ping` takes signed GitHub App webhook deliveries on `127.0.0.1:8610` and serves only `POST /github`. For each Work item or Run it drops an empty file `<owner>__<repo>__<issue|run>__<n>` in `~/.local/state/factory-ping/queue/`. For opted-in repositories it also signals the executor as described below. It logs no body.
 
 The Owner does these steps; an agent can't:
 
@@ -26,7 +26,7 @@ The Owner does these steps; an agent can't:
    tailscale funnel status
    ```
    The URL is `https://bosgame.<tailnet>.ts.net:8443/github`.
-4. On the factory's GitHub App (Settings, Developer settings, GitHub Apps): set the webhook URL to that URL, the webhook secret to the contents of the secret file, and subscribe to the events `issues`, `issue_comment`, `pull_request`, `pull_request_review` and `workflow_run`. Mark the webhook active.
+4. On the factory's GitHub App (Settings, Developer settings, GitHub Apps): set the webhook URL to that URL, the webhook secret to the contents of the secret file, and subscribe to the events `issues`, `issue_comment`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `workflow_run` and `push`. Mark the webhook active.
 
 ## factory-dashboard-collect-item: the targeted collection
 
@@ -265,7 +265,7 @@ A route moves from the hosted router to this executor one repo at a time. A rout
 
 - **drain:** waits (up to an hour) for the repo's hosted jobs of the route to finish. A job that never ends refuses the cutover and replays nothing.
 - **reconcile:** lists what those jobs left mid-way and changes nothing: `agent-working` labels (with a half-posted triage verdict, or a PR already open), and `agent/<n>` branches with no PR. Decide each by hand.
-- **replay:** runs each item waiting for the route once: issues labelled `needs-triage` (triage), unblocked `ready-for-agent` issues (implement), and open agent PRs with Owner feedback nobody answered (steward). Feedback a factory comment already answered is marked seen first, so the first round starts from what is open. An item that ran is never replayed: a second `cutover` replays nothing. One the executor refused (a claim, a hosted job) is reported and stays for the next run.
+- **replay:** runs each item waiting for the route once: issues labelled `needs-triage` (triage), unblocked `ready-for-agent` issues (implement), and open agent PRs with unanswered Owner feedback, current-head CI failure or a merge conflict (steward). Feedback a factory comment already answered is marked seen first, so the first round starts from what is open. An item that ran is never replayed: a second `cutover` replays nothing. One the executor refused (a claim, a hosted job) is reported and stays for the next run.
 
 Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
 
@@ -273,9 +273,36 @@ Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
 
 1. In the repo's Settings, Variables, set `FACTORY_LOCAL_ROUTES` (add the route to what is there). The repo is already in `run-targets` and `checks.json` (the prerequisites above).
 2. As `factory-exec`: `host/factory-execute cutover OWNER/REPO ROUTE`. Read the reconcile lines and settle them.
-3. Run the route by hand for a few days: `host/factory-execute poll ROUTE` does what the timer does; or `triage`, `run` and `steward` for one item.
-4. Once the route has proven itself, as `factory-exec`: `systemctl --user enable --now factory-execute-poll@ROUTE.timer`. Every 10 minutes it runs the route's poll for every repo cut over to it. It needs no ledger: a finished triage has no `needs-triage`, and a finished round has seen its feedback.
-5. **Rollback:** `host/factory-execute rollback OWNER/REPO ROUTE` stops the poll for the repo (disable the timer if no repo is left), then unset `FACTORY_LOCAL_ROUTES` or drop the route from it. The hosted router takes the route back at once. Owner feedback no local round consumed stays unconsumed, so the hosted steward answers it on its next event; `rollback` lists those PRs.
+3. Install the failure reporter and signed wake path below. Test the route with one real, eligible change. Verify one dispatch and the expected label or PR change. Repeat the delivery and check that no second round starts.
+4. Keep the 10-minute poll timer enabled for reconciliation after missed deliveries or reboots. Check that `host/factory-execute poll ROUTE` finds no duplicate work.
+5. **Rollback:** `host/factory-execute rollback OWNER/REPO ROUTE` stops both event and timer dispatch for the repo (disable the path and timer if no repo is left), then unset `FACTORY_LOCAL_ROUTES` or drop the route from it. The hosted router takes the route back at once. Owner feedback no local round consumed stays unconsumed, so the hosted steward answers it on its next event; `rollback` lists those PRs.
+
+### Wake the executor on signed events
+
+The Owner's receiver coalesces deliveries into one empty file per repo and route. Issue activity wakes triage and implementation. An Owner reply after the current local question can resume a `needs-info` attempt. PRs, reviews, inline comments, completed workflows and default branch pushes wake stewardship. A closed PR also wakes implementation to check blockers. The executor discards hints for routes without a local cutover record. **Implementation needs its own cutover** even when triage adds `local-executor`.
+
+As the Owner, check the App subscriptions above, then install the volatile queues from the updated checkout. The root-owned parent keeps the account boundary fixed across reboots.
+
+```sh
+sed "s/ OWNER / $(id -un) /g" host/systemd/system/factory-wake.conf |
+  sudo tee /etc/tmpfiles.d/factory-wake.conf >/dev/null
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/factory-wake.conf
+```
+
+Set `FACTORY_PING_WAKE_REPOS=OWNER/REPO` in the Owner's `~/.config/factory-relay/host.env` (comma-separated for multiple repos, empty by default). Run `systemctl --user restart factory-ping.service`. A queue write failure returns 503 and leaves the dashboard spool intact.
+
+As `factory-exec`, after installing the reporter below, substitute each active route for `triage`.
+
+```sh
+install -m 644 host/systemd/factory-execute-wake@.{path,service} ~/.config/systemd/user/
+systemctl --user daemon-reload
+route=triage
+systemctl --user enable --now factory-execute-wake@$route.path factory-execute-poll@$route.timer
+systemctl --user is-active factory-execute-wake@$route.path factory-execute-poll@$route.timer
+journalctl --user -fu factory-execute-wake@$route.service
+```
+
+The service waits two seconds to batch bursts. Manual runs, events and timers share one execution slot. The service removes hints before reading GitHub so arrivals during a run trigger another pass. A busy executor can delay dispatch. Compare the GitHub event timestamp with the journal dispatch timestamp for end-to-end pickup. The logged wake-to-dispatch interval starts at the first queued hint and includes queueing and GitHub checks. Keep measurements private. If a wake is missed, check the App delivery, receiver journal, path status and cutover record.
 
 **Escalation.** A local route reaches the Owner the way a hosted one does: a steward round that escalates posts one comment naming the Owner and labels the PR `ready-for-human`, which is what puts it in the dashboard's inbox; a stuck round or a failed triage leaves `ready-for-human` too. When systemd marks a poll service failed, the executor reports its route to the Owner. Install the failure reporter below before enabling timers.
 

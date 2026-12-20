@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for signed Factory events for %i
+
+[Path]
+DirectoryNotEmpty=/run/factory-wake/%i
+
+[Install]
+WantedBy=default.target
