@@ -259,7 +259,7 @@ Rerun the same command after a crash: it finds the posted comment, the pushed br
 
 ### Cutting a route over: `host/factory-execute cutover OWNER/REPO ROUTE` (#394)
 
-A route moves from the hosted router to this executor one repo at a time. A route is `implement` (the hosted `implement`, `implement-after-triage` and `unblocked` jobs), `triage` or `steward`. The repo variable `FACTORY_LOCAL_ROUTES` lists the routes that are local, comma-separated with no spaces (`triage,steward`): `.github/workflows/factory.yml` skips the jobs of a listed route in that repo. (The router change is an Owner step of #394: the agent can't push workflows, so it sits in `docs/agents/factory-router-local-routes.yml`; copy it over `factory.yml`, then delete the copy and the fallback in `scripts/check`'s router test.) An issue labelled `local-executor` stays local whatever the variable says. There is no hosted fallback: while a route is listed, nothing but this executor does that work.
+A route moves from the hosted router to this executor one repo at a time. A route is `implement` (the hosted `implement`, `implement-after-triage` and `unblocked` jobs), `triage` or `steward`. The repo variable `FACTORY_LOCAL_ROUTES` lists the routes that are local, comma-separated with no spaces (`triage,steward`): `.github/workflows/factory.yml` skips the jobs of a listed route in that repo. An issue labelled `local-executor` stays local whatever the variable says. There is no hosted fallback: while a route is listed, nothing but this executor does that work.
 
 `cutover` drains, reconciles and replays, and prints one line for each:
 
