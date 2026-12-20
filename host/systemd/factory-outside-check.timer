@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the outside boundaries every day, after the hosted probe has run
+
+[Timer]
+OnCalendar=*-*-* 06:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

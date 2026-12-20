@@ -177,6 +177,9 @@ host/factory-improve selftest
 echo "== factory-drill: replay, restore, pause, ambiguous-write and rollback checks against fixtures"
 host/factory-drill selftest
 
+echo "== factory-outside-check: probe, token, merge, CI and hosted-probe fixtures, and no address in any output"
+host/factory-outside-check selftest
+
 echo "== systemd units: absolute ExecStart paths, and systemd-analyze where available"
 bad=0
 for f in host/systemd/*.service host/systemd/system/*.service; do

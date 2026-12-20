@@ -1,0 +1,10 @@
+[Unit]
+OnFailure=factory-failed@%n.service
+Description=Factory outside check: the boundaries hold and the last hosted probe passed (ADR 0013, 0014)
+
+[Service]
+Type=oneshot
+# Exit 1 means a check failed and the dashboard already paused the rollout and opened the inbox entry; only a crash is a unit failure.
+SuccessExitStatus=1
+ExecStart=%h/.local/bin/factory-outside-check host
+TimeoutStartSec=5min

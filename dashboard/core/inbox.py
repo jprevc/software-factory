@@ -154,6 +154,10 @@ def _rollout_seen() -> list[Seen]:
     out = [Seen(f"rollout:hold:{route}", "failure", title=f"The rollout rolled back {route}",
                 summary="It is held on every repo until you resume it. The hosted router has the route back.", material=why)
            for route, why in (held.held if held else {}).items()]
+    if held and held.outside:  # one entry however many checks failed; the names are this repo's own check names, never a value
+        out.append(Seen("rollout:outside", "security", urgent=True, title="An outside check failed: the rollout and the retirement are paused",
+                        summary="Only the signed Ping may answer from outside, and the merge and token boundaries must hold. Fix it, then turn the rollout on.",
+                        material=",".join(held.outside)))
     out += [Seen(f"rollout:pause:{r.repo}", "failure", repo=r.repo, title=f"The rollout is paused on {r.repo}",
                  summary="Its reconcile list holds something only you can settle.", material=r.route)
             for r in RolloutRoute.objects.filter(paused=True)]
