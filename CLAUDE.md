@@ -16,19 +16,6 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 Before/after shots of the dashboard come from `scripts/compare`. See `docs/agents/screenshots.md`.
 
-## Do the work, don't hand it back
-
-Interactive sessions act on the Owner's behalf. They don't give the Owner steps they could take themselves:
-
-- **Run every command yourself, on bosgame too.** `ssh bosgame '<cmd>'` runs as the Owner, and `ssh bosgame 'sudo -n -u factory-exec <cmd>'` runs as the executor account.
-- **Post it yourself.** Comments, PASS/FAIL results, issues, labels and sub-issue links all go through `gh`. Never draft text for the Owner to post.
-- **`ready-for-human` doesn't mean hand it back.** Do every step of such an issue you can, then leave the Owner only what's in the next item.
-- **Owner-only:**
-  - merging;
-  - a secret or credential value;
-  - an approval an ADR reserves to the Owner, such as workflow publication;
-  - a sudo command that `sudo -n -l` doesn't allow. For that, give the exact sudoers line, once.
-
 ## Checks
 
 `scripts/check` runs every check in seconds, so it is both the fast check and the full one. CI (`.github/workflows/check.yml`) runs it plus `actionlint`.

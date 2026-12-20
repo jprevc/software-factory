@@ -9,6 +9,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
+from core import learn
 from core.collect import bump_stamp, run_collection
 from core.github import Client, mint_token, urllib_transport
 from core.local import Paths, collect_local
@@ -55,6 +56,9 @@ class Command(BaseCommand):
             return
         collection = run_collection(client, cfg["board"], configured_repos(cfg), backfill_since=since)
         local = collect_local(client, cfg, Paths.default(path.parent), timezone.now())
+        owner = os.environ.get("FACTORY_OWNER") or cfg.get("owner") or cfg["board"].split("/")[0]
+        ingest = learn.ingest_live(client, learn.run_targets(), owner=owner, since=learn.since_last())
+        self.stdout.write(f"learn: {ingest.events} new events ({ingest.fetched} read, {ingest.failed_repos} repos failed)")
         bump_stamp()  # last: Now's open tabs redraw once everything above is in
         note = " (rate limit low: collected only what Now needs)" if collection.low_rate_limit else ""
         self.stdout.write(

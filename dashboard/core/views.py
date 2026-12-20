@@ -31,6 +31,7 @@ from . import (
     evaluation,
     inbox,
     initiative,
+    learn,
     model_setting,
     numbers,
     policy,
@@ -310,6 +311,7 @@ def metrics(request: HttpRequest) -> HttpResponse:
         "clear_url": _url(window.key, []),
         "range_text": f"{window.first:%-d %b} – {window.last:%-d %b} · by {window.grain}",
         "collected_ago_min": ago,
+        "learn": learn.summary(),
         "charts": _charts(data),
     }
     return render(request, "core/metrics.html", context)
