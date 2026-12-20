@@ -25,6 +25,8 @@ from .models import (
     InboxEntry,
     Incident,
     Investigation,
+    RolloutControl,
+    RolloutRoute,
     Task,
     Verification,
     WorkClaim,
@@ -143,6 +145,21 @@ def _claim_seen(row: WorkClaim) -> Seen:
                 summary=f"The holder stopped; it left {left_behind(row)}.", material="reconciling")
 
 
+def _rollout_seen() -> list[Seen]:
+    """A route the rollout rolled back (held on every repo until the Owner resumes it) and a repo whose reconcile list it could not settle.
+
+    The text is fixed: nothing from the executor's output or from GitHub reaches the entry.
+    """
+    held = RolloutControl.objects.filter(pk=1).first()
+    out = [Seen(f"rollout:hold:{route}", "failure", title=f"The rollout rolled back {route}",
+                summary="It is held on every repo until you resume it. The hosted router has the route back.", material=why)
+           for route, why in (held.held if held else {}).items()]
+    out += [Seen(f"rollout:pause:{r.repo}", "failure", repo=r.repo, title=f"The rollout is paused on {r.repo}",
+                 summary="Its reconcile list holds something only you can settle.", material=r.route)
+            for r in RolloutRoute.objects.filter(paused=True)]
+    return out
+
+
 def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
@@ -151,7 +168,7 @@ def look(now: datetime) -> list[Seen]:
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
     seen += [_claim_seen(c) for c in WorkClaim.objects.filter(status=WorkClaim.Status.RECONCILING)]
     seen += [_verification_seen(v) for v in Verification.objects.filter(followup="owner", concluded_at__gt=now - OUTCOME_SHOWN).select_related("task")]
-    return seen
+    return seen + _rollout_seen()
 
 
 def _signature(s: Seen) -> str:

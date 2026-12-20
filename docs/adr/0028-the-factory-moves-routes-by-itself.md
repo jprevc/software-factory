@@ -1,0 +1,21 @@
+# The factory moves routes to the local executor by itself, and the Owner supervises through the inbox
+
+Moving a route from the hosted router to the local executor was a checklist the Owner worked by hand for each repo and route: set `FACTORY_LOCAL_ROUTES`, run `cutover`, settle the reconcile list, make the first runs, enable the timer. The parts that need judgement are already code (`cutover`, `rollback`, `poll`). A rollout in the dashboard's scheduler now does the rest, and the Owner hears about failures only.
+
+- **Order.** Per repo, `triage`, then `steward`, then `implement`, each starting when the earlier routes are proven or rolled back. lead-finder goes first; any other repo, public ones included (ADR 0027), starts a route only after lead-finder proved that route.
+- **Safe cases it settles itself.** A stale `agent-working` label that has no hosted job and no posted verdict or PR is cleared and replayed (`factory-execute release`). An `agent/<n>` branch with no PR is listed and left alone. Anything else in the reconcile list pauses that repo's rollout and goes to the inbox as a fixed sentence; nothing from the list is copied into it.
+- **Proving.** A route is proven after N clean local runs (the Config tab, default 3) with no failed poll and no duplicate dispatch. A duplicate is the same ledger key run twice. The executor writes one line per run (ids and counts only) to `outcomes.jsonl`; GitHub event to local dispatch times are stored in the dashboard database.
+- **Rollback.** A failed, stuck or duplicated run before the route is proven runs `factory-execute rollback`, drops the route from the variable (the hosted router takes it back, and feedback no local round answered stays pending), posts one inbox entry with the reason, and holds the route on every repo until the Owner resumes it. A stuck run after a route is proven is ordinary work for the Owner's inbox, not a rollback.
+- **Owner controls.** One switch on the Tasks tab starts or pauses the rollout. It is off when deployed. Pausing stops new steps and leaves cut-over routes as they are.
+- **Restart.** Each step is stored before it runs, and each repeats safely, so a restart in the middle of a step runs it again and skips none.
+
+The rollout reads only the executor's own output and the variable. A third party's comment can wake the executor, never the rollout, and no text from GitHub becomes an instruction here (the #307 hostile-comment decision).
+
+Why: the Owner's time is the scarcest thing in the factory, and the checklist was the same on every repo.
+
+## Consequences
+
+- The scheduler loop calls the rollout between passes, and a `cutover` can wait up to an hour for hosted jobs of the route to drain. The Dashboard app writes the variable (ADR 0016), so it must be installed on every repo in `run-targets`.
+- `factory-execute` needs `release` and the outcome file readable by the dashboard's account (`FACTORY_EXECUTE_OUTCOMES`); `FACTORY_EXECUTE_COMMAND` names how the dashboard runs it (for example through `sudo -u factory-exec`).
+
+Supersedes the manual, Owner-run per-route cutover of `host/README.md` and the Owner checklist on #307. The Stage 4 gates in `docs/orchestration-plan.md` still hold; the rollout is how they are met.

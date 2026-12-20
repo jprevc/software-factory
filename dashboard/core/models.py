@@ -297,6 +297,7 @@ class DisplaySettings(models.Model):
     ghost_minutes = models.PositiveSmallIntegerField(default=5)
     stale_minutes = models.PositiveSmallIntegerField(default=5)
     activity_page = models.PositiveSmallIntegerField(default=15)
+    rollout_clean_runs = models.PositiveSmallIntegerField(default=3)
     activity_window = models.CharField(max_length=8, default="7d")
     activity_refresh = models.PositiveSmallIntegerField(default=60)
     metrics_window = models.CharField(max_length=8, default="30d")
@@ -882,3 +883,64 @@ class TaskOutcome(models.Model):
     def __str__(self) -> str:
         """Returns the Task the outcome belongs to."""
         return f"outcome of {self.task}"
+
+
+class RolloutControl(models.Model):
+    """The one row for the Owner's rollout switch and the routes held on every repo; the switch is off until the Owner turns it on."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    enabled = models.BooleanField(default=False)
+    held = models.JSONField(default=dict)  # route -> why it was rolled back; held on every repo until the Owner resumes it
+
+    def __str__(self) -> str:
+        """Returns whether the rollout runs."""
+        return "rollout on" if self.enabled else "rollout off"
+
+
+class RolloutRoute(models.Model):
+    """One route on one repo as the rollout moves it from the hosted router to the local executor."""
+
+    class State(models.TextChoices):
+        WAITING = "waiting"
+        CUTTING_OVER = "cutting_over"
+        PROVING = "proving"
+        PROVEN = "proven"
+        ROLLED_BACK = "rolled_back"
+
+    repo = models.CharField(max_length=100)
+    route = models.CharField(max_length=12)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.WAITING)
+    step = models.CharField(max_length=12, default="")  # the side effect begun and not yet confirmed, so a restart repeats it (all are idempotent)
+    clean_runs = models.PositiveIntegerField(default=0)
+    reason = models.CharField(max_length=300, default="")  # why it was rolled back, or what the repo's rollout is paused on
+    note = models.CharField(max_length=600, default="")  # branches left alone, feedback kept pending: counts and numbers only
+    paused = models.BooleanField(default=False)  # the reconcile list held something unsafe: this repo's rollout waits for the Owner
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["repo", "id"]
+        constraints = [models.UniqueConstraint(fields=["repo", "route"], name="one_rollout_row")]
+
+    def __str__(self) -> str:
+        """Returns the repo, route and state."""
+        return f"{self.repo} {self.route}: {self.state}"
+
+
+class RolloutRun(models.Model):
+    """One local run the executor reported for a cut-over route: how it ended, and how long GitHub's event took to reach it."""
+
+    source_id = models.CharField(max_length=80, unique=True)  # the executor's own id, so reading its file twice counts once
+    repo = models.CharField(max_length=100)  # "*" for a poll that failed before it reached any repo
+    route = models.CharField(max_length=12)
+    key = models.CharField(max_length=120, default="")  # the executor's ledger key for the work: the same key twice is a duplicate dispatch
+    outcome = models.CharField(max_length=10)  # done, stuck, failed or duplicate
+    wake_seconds = models.FloatField(null=True)  # GitHub event to local dispatch, when a wake started it (Stage 4 measurement)
+    at = models.DateTimeField()
+    judged = models.BooleanField(default=False)  # counted toward proving or rolling back
+
+    class Meta:
+        ordering = ["at", "id"]
+
+    def __str__(self) -> str:
+        """Returns the repo, route and outcome."""
+        return f"{self.repo} {self.route}: {self.outcome}"

@@ -315,6 +315,8 @@ Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
 4. Keep the 10-minute poll timer enabled for reconciliation after missed deliveries or reboots. Check that `host/factory-execute poll ROUTE` finds no duplicate work.
 5. **Rollback:** `host/factory-execute rollback OWNER/REPO ROUTE` stops both event and timer dispatch for the repo (disable the path and timer if no repo is left), then unset `FACTORY_LOCAL_ROUTES` or drop the route from it. The hosted router takes the route back at once. Owner feedback no local round consumed stays unconsumed, so the hosted steward answers it on its next event; `rollback` lists those PRs.
 
+**By itself.** The dashboard's rollout (ADR 0028) does the steps above for every repo and route once the Owner turns it on in the Tasks tab, and rolls a route back on a failed, stuck or duplicated run. It uses `factory-execute release REPO N` to clear a stale `agent-working` label (only a plain one: nothing posted, no PR, not claimed locally). Each run's outcome is one line in `~/.local/state/factory-execute/outcomes.jsonl` (ids, route, ledger key, outcome, wake seconds; no text from GitHub), which the dashboard reads.
+
 ### Wake the executor on signed events
 
 The Owner's receiver coalesces deliveries into one empty file per repo and route. Issue activity wakes triage and implementation. An Owner reply after the current local question can resume a `needs-info` attempt. PRs, reviews, inline comments, completed workflows and default branch pushes wake stewardship. A closed PR also wakes implementation to check blockers. The executor discards hints for routes without a local cutover record. **Implementation needs its own cutover** even when triage adds `local-executor`.
