@@ -562,13 +562,10 @@ PY
 
 echo "== router: a route listed in FACTORY_LOCAL_ROUTES is skipped, and runs when it is not"
 # Each job's `if` is evaluated for the events that start it, with the variable set and unset (the expression subset factory.yml uses).
-# The agent cannot push .github/workflows/: until the Owner copies docs/agents/factory-router-local-routes.yml over factory.yml (#394),
-# the proposed copy is the one tested.
-router=.github/workflows/factory.yml
-grep -q FACTORY_LOCAL_ROUTES "$router" || { router=docs/agents/factory-router-local-routes.yml; echo "(testing the proposed router: $router)"; }
-ROUTER=$router uv run --quiet --no-project --with pyyaml python3 - <<'PY'
-import os, re, sys, yaml
-jobs = yaml.safe_load(open(os.environ["ROUTER"]))["jobs"]
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+import re, sys, yaml
+with open(".github/workflows/factory.yml") as workflow:
+    jobs = yaml.safe_load(workflow)["jobs"]
 
 def evaluate(expr, ctx):
     def look(m):
