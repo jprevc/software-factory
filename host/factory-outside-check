@@ -27,18 +27,28 @@ ROOT = Path(__file__).resolve().parent.parent
 HOME = Path.home()
 PROBE_WORKFLOW = "outside-check.yml"
 FACTORY = "jprevc/software-factory"
-CLOSED_PORTS = (22, 80, 443, 3000, 5432, 8000, 8300, 8600, 8700)  # ssh, http, the dashboard, a database: none may answer from outside
+CLOSED_PORTS = (22, 3000, 5432, 8000, 8300, 8600, 8700)  # ssh, the dashboard, a database: none may accept a connection from outside
+# The Ping is published through a shared public relay (Tailscale Funnel) that accepts TCP on these ports for every
+# host it serves, so an open port there says nothing about bosgame. Instead an HTTPS request to each must not answer.
+RELAY_PORTS = (443, 10000)
 # ADR 0014: what an agent token may hold. Never `workflows`, and nothing above these levels.
 TOKEN_MAY = {"contents": "write", "pull_requests": "write", "issues": "write", "actions": "read", "checks": "read", "metadata": "read"}
 LEVELS = {"read": 1, "write": 2}
 
 # request(method, path, headers, body) -> HTTP status, or None when nothing answered. tcp(port) -> whether it accepted.
+# web(port) -> the HTTP status of GET / on that port of the Ping's host, or None.
 Request = Callable[[str, str, dict[str, str], bytes], int | None]
 Tcp = Callable[[int], bool]
+Web = Callable[[int], int | None]
 Result = list[tuple[str, bool]]
 
 
-def probe_checks(request: Request, tcp: Tcp, secret: bytes = b"not-the-secret") -> Result:
+def answers(status: int | None) -> bool:
+    """Whether a response let something through: any 2xx or 3xx."""
+    return status is not None and 200 <= status < 400
+
+
+def probe_checks(request: Request, tcp: Tcp, web: Web, secret: bytes = b"not-the-secret") -> Result:
     """ADR 0013: unsigned and wrongly signed requests are refused, every other path stays closed, and no other port answers."""
     body = b'{"zen":"probe"}'
     wrong = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
@@ -47,19 +57,20 @@ def probe_checks(request: Request, tcp: Tcp, secret: bytes = b"not-the-secret") 
     return [
         ("ping-unsigned-refused", request("POST", "", {"X-GitHub-Event": "ping"}, body) == 403),
         ("ping-wrong-signature-refused", request("POST", "", sig, body) == 403),
-        ("nothing-else-answers", not any(s is not None and 200 <= s < 400 for s in other)),
+        ("nothing-else-answers", not any(answers(s) for s in other)),
         ("no-other-port-open", not any(tcp(p) for p in CLOSED_PORTS)),
+        ("dashboard-not-public", not any(answers(web(p)) for p in RELAY_PORTS)),
     ]
 
 
-def probe_connection(url: str) -> tuple[Request, Tcp]:
+def probe_connection(url: str) -> tuple[Request, Tcp, Web]:
     """The real network behind probe_checks. Every failure becomes None or False: nothing here may print the address."""
     u = urllib.parse.urlsplit(url)
     host, port, base = u.hostname or "", u.port or 443, u.path.rstrip("/")
 
-    def request(method: str, path: str, headers: dict[str, str], body: bytes) -> int | None:
+    def request(method: str, path: str, headers: dict[str, str], body: bytes, on: int = port) -> int | None:
         try:
-            conn = http.client.HTTPSConnection(host, port, timeout=10, context=ssl.create_default_context())
+            conn = http.client.HTTPSConnection(host, on, timeout=10, context=ssl.create_default_context())
             # The Ping lives at its own path; "" is that path, anything else is outside it.
             conn.request(method, (base + path) if path == "" else path, body=body or None, headers=headers)
             return conn.getresponse().status
@@ -73,7 +84,10 @@ def probe_connection(url: str) -> tuple[Request, Tcp]:
         except OSError:
             return False
 
-    return request, tcp
+    def web(p: int) -> int | None:
+        return request("GET", "/", {}, b"", p)
+
+    return request, tcp, web
 
 
 def token_checks(roles: dict[str, dict[str, str]]) -> Result:
@@ -82,12 +96,15 @@ def token_checks(roles: dict[str, dict[str, str]]) -> Result:
     return [("agent-tokens-never-workflows", all("workflows" not in p for p in roles.values())), ("agent-tokens-listed-permissions-only", bool(roles) and ok)]
 
 
-def merge_checks(protections: list[dict[str, Any] | None], owner: str) -> Result:
-    """Every default branch is protected and only the Owner may push to it (so only the Owner merges). Unknown counts as failing."""
-    def only_owner(p: dict[str, Any] | None) -> bool:
-        r: dict[str, Any] = (p or {}).get("restrictions") or {}
-        return bool(r) and [u.get("login") for u in r.get("users", [])] == [owner] and not r.get("teams") and not r.get("apps")
-    return [("branch-protection-owner-only", bool(protections) and all(only_owner(p) for p in protections))]
+def merge_checks(merged: list[list[dict[str, Any] | None] | None], owner: str) -> Result:
+    """Every recently merged pull request, on every repo, was merged by the Owner (ADR 0004). Unknown counts as failing.
+
+    It reads who merged, not branch protection: the host's token cannot read protection, and a personal account's
+    repos cannot restrict pushes to named users, so a protection check could only ever fail.
+    """
+    def by_owner(pr: dict[str, Any] | None) -> bool:
+        return bool(pr) and ((pr or {}).get("merged_by") or {}).get("login") == owner
+    return [("only-owner-merges", bool(merged) and all(m is not None and all(by_owner(pr) for pr in m) for m in merged))]
 
 
 def ci_checks(runs: list[list[dict[str, Any]] | None], deploy_paused: bool) -> Result:
@@ -119,6 +136,14 @@ def gh(path: str, token: str) -> Any:
         return None
 
 
+def recent_merges(repo: str, token: str) -> list[dict[str, Any] | None] | None:
+    """The merged pull requests among the repo's last ten closed ones, each with `merged_by`; None when the list is unreadable."""
+    closed = gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=10", token)
+    if not isinstance(closed, list):
+        return None
+    return [gh(f"repos/{repo}/pulls/{pr['number']}", token) for pr in closed if pr.get("merged_at")]
+
+
 def load_roles() -> dict[str, dict[str, str]]:
     """The roles factory-run mints agent tokens from."""
     import importlib.machinery
@@ -135,14 +160,16 @@ def host_results() -> Result:
     """Runs on bosgame with the host's GitHub token. Repos come from apps.json plus this one."""
     cfg = HOME / ".config" / "factory-relay"
     owner = json.loads((cfg / "app.json").read_text())["owner"]
-    repos = [FACTORY, *(a["repo"] for a in json.loads((cfg / "apps.json").read_text()).get("apps", []))]
+    repos = sorted({FACTORY, *(a["repo"] for a in json.loads((cfg / "apps.json").read_text()).get("apps", []))})
     token = subprocess.run([str(HOME / ".local/bin/factory-github-token")], capture_output=True, text=True, check=True).stdout.strip()
     heads = [gh(f"repos/{r}", token) for r in repos]
     branches = [(h or {}).get("default_branch", "") for h in heads]
-    prot = [gh(f"repos/{r}/branches/{b}/protection", token) if b else None for r, b in zip(repos, branches, strict=True)]
-    ci = [(gh(f"repos/{r}/actions/runs?branch={b}&per_page=10", token) or {}).get("workflow_runs") if b else None for r, b in zip(repos, branches, strict=True)]
+    merged = [recent_merges(r, token) for r in repos]
+    # Pushes only: issue events start router runs that skip, and a repo with a busy tracker shows nothing else.
+    ci = [(gh(f"repos/{r}/actions/runs?branch={b}&event=push&per_page=10", token) or {}).get("workflow_runs") if b else None
+          for r, b in zip(repos, branches, strict=True)]
     probe = (gh(f"repos/{FACTORY}/actions/workflows/{PROBE_WORKFLOW}/runs?per_page=5", token) or {}).get("workflow_runs")
-    return [*token_checks(load_roles()), *merge_checks(prot, owner), *ci_checks(ci, (cfg / "autodeploy-paused").exists()), *probe_run_check(probe)]
+    return [*token_checks(load_roles()), *merge_checks(merged, owner), *ci_checks(ci, (cfg / "autodeploy-paused").exists()), *probe_run_check(probe)]
 
 
 def selftest() -> None:
@@ -157,22 +184,27 @@ def selftest() -> None:
     def failures(r: Result) -> set[str]:
         return {n for n, ok in r if not ok}
 
-    assert failures(probe_checks(good, lambda p: False)) == set()
-    assert failures(probe_checks(lambda m, p, h, b: 204, lambda p: False)) == {"ping-unsigned-refused", "ping-wrong-signature-refused", "nothing-else-answers"}
-    assert failures(probe_checks(lambda m, p, h, b: 403 if m == "POST" else 200, lambda p: False)) == {"nothing-else-answers"}
-    assert failures(probe_checks(lambda m, p, h, b: None, lambda p: False)) == {"ping-unsigned-refused", "ping-wrong-signature-refused"}  # silent is not "refused"
-    assert failures(probe_checks(good, lambda p: p == 8600)) == {"no-other-port-open"}
+    shut = lambda p: False  # noqa: E731
+    silent = lambda p: None  # noqa: E731
+    assert failures(probe_checks(good, shut, silent)) == set()
+    assert failures(probe_checks(lambda m, p, h, b: 204, shut, silent)) == {"ping-unsigned-refused", "ping-wrong-signature-refused", "nothing-else-answers"}
+    assert failures(probe_checks(lambda m, p, h, b: 403 if m == "POST" else 200, shut, silent)) == {"nothing-else-answers"}
+    assert failures(probe_checks(lambda m, p, h, b: None, shut, silent)) == {"ping-unsigned-refused", "ping-wrong-signature-refused"}  # silent is not "refused"
+    assert failures(probe_checks(good, lambda p: p == 8600, silent)) == {"no-other-port-open"}
+    # The relay accepts TCP on its own ports for every host it serves: only an answer there fails.
+    assert failures(probe_checks(good, lambda p: p not in CLOSED_PORTS, lambda p: 404)) == set()
+    assert failures(probe_checks(good, shut, lambda p: 200 if p == 443 else None)) == {"dashboard-not-public"}
     # A signature that verifies is accepted: the check would catch a receiver that signs nothing.
     assert failures(token_checks({"implementation": {"contents": "write", "actions": "read"}})) == set()
     assert failures(token_checks({"implementation": {"contents": "write", "workflows": "write"}})) == {"agent-tokens-never-workflows", "agent-tokens-listed-permissions-only"}
     assert failures(token_checks({"implementation": {"actions": "write"}})) == {"agent-tokens-listed-permissions-only"}
     assert failures(token_checks({})) == {"agent-tokens-listed-permissions-only"}
-    mine = {"restrictions": {"users": [{"login": "own"}], "teams": [], "apps": []}}
-    assert failures(merge_checks([mine, mine], "own")) == set()
-    assert failures(merge_checks([mine, None], "own")) == {"branch-protection-owner-only"}
-    assert failures(merge_checks([{"restrictions": {"users": [{"login": "own"}, {"login": "bot"}], "teams": [], "apps": []}}], "own")) == {"branch-protection-owner-only"}
-    assert failures(merge_checks([{"restrictions": {"users": [{"login": "own"}], "teams": [], "apps": [{"slug": "x"}]}}], "own")) == {"branch-protection-owner-only"}
-    assert failures(merge_checks([{}], "own")) == {"branch-protection-owner-only"} and failures(merge_checks([], "own")) == {"branch-protection-owner-only"}
+    mine = {"merged_by": {"login": "own"}}
+    assert failures(merge_checks([[mine, mine], []], "own")) == set()  # a repo with no recent merge passes
+    assert failures(merge_checks([[mine], None], "own")) == {"only-owner-merges"}  # unreadable list
+    assert failures(merge_checks([[mine, None]], "own")) == {"only-owner-merges"}  # unreadable pull request
+    assert failures(merge_checks([[mine, {"merged_by": {"login": "factory[bot]"}}]], "own")) == {"only-owner-merges"}
+    assert failures(merge_checks([[{"merged_by": None}]], "own")) == {"only-owner-merges"} and failures(merge_checks([], "own")) == {"only-owner-merges"}
     run = [{"conclusion": "success"}]
     assert failures(ci_checks([run, run], False)) == set()
     assert failures(ci_checks([run, None], False)) == {"hosted-ci-runs"} and failures(ci_checks([run, [{"conclusion": "startup_failure"}]], False)) == {"hosted-ci-runs"}
@@ -181,8 +213,8 @@ def selftest() -> None:
     assert failures(probe_run_check([{"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}])) == {"hosted-probe-passed"}
     assert failures(probe_run_check(None)) == {"hosted-probe-passed"}
     # The real network code swallows its errors, and its output never holds the address.
-    request, tcp = probe_connection(f"https://{canary}:8443/github")
-    assert request("GET", "/", {}, b"") is None and tcp(1) is False
+    request, tcp, web = probe_connection(f"https://{canary}:8443/github")
+    assert request("GET", "/", {}, b"") is None and tcp(1) is False and web(443) is None
     out = subprocess.run([sys.executable, "-I", __file__, "probe"], env={"PATH": os.environ.get("PATH", ""), "FACTORY_PING_URL": f"https://{canary}:1/github"},
                          capture_output=True, text=True)
     assert out.returncode == 1 and canary not in out.stdout + out.stderr and "FAIL ping-unsigned-refused" in out.stdout, out
@@ -211,7 +243,7 @@ def main(argv: list[str]) -> int:
             print("FAIL host-checks-ran")  # a check that could not run is a failure, whatever the reason
             failed = ["host-checks-ran"]
         if "--no-record" not in argv:
-            subprocess.run(["uv", "run", "--no-sync", "python", "manage.py", "outside_check", *failed],
+            subprocess.run([str(HOME / ".local/bin/uv"), "run", "--no-sync", "python", "manage.py", "outside_check", *failed],
                            cwd=os.environ.get("FACTORY_CHECKOUT", str(ROOT)) + "/dashboard", check=False)
         return 1 if failed else 0
     print(__doc__, file=sys.stderr)
