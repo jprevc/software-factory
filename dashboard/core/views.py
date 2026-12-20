@@ -34,6 +34,7 @@ from . import (
     model_setting,
     numbers,
     policy,
+    rollout,
     triage,
 )
 from . import report as rep
@@ -506,7 +507,28 @@ def tasks(request: HttpRequest) -> HttpResponse:
     context["tasks"] = [{"task": t, "url": f"https://github.com/{t.repo}/issues/{t.number}", "view": describe(t, now=now), "decision": t.decisions.first(), "waiting": t.status == "queued", "question": held.get((t.repo, t.number), ("", ""))[0], "token": held.get((t.repo, t.number), ("", ""))[1], "waited": span(now - t.created_at)} for t in rows]
     context["control"] = SchedulerControl.objects.filter(pk=1).first()
     context["discovery_paused"] = initiative.discovery_paused()
+    context["rollout_on"] = rollout.is_enabled()
+    context["rollout"] = rollout.board()
+    context["rollout_held"] = sorted(rollout.control().held)
+    context["rollout_paused"] = sorted({e["repo"] for e in context["rollout"] if e["paused"]})
     return render(request, "core/tasks.html", context)
+
+
+@require_POST
+def rollout_control(request: HttpRequest) -> HttpResponse:
+    """The Owner's rollout switch, and resuming a held route or a paused repo (the Owner gate covers every route)."""
+    if not _same_origin(request):
+        return HttpResponse("Cross-site request refused", status=403)
+    action, target = request.POST.get("action", ""), request.POST.get("target", "")
+    if action in ("start", "pause"):
+        rollout.set_enabled(action == "start")
+    elif action == "resume-route" and target in rollout.ROUTES:
+        rollout.resume_route(target)
+    elif action == "resume-repo" and target:
+        rollout.resume_repo(target)
+    else:
+        return HttpResponse("action must be start, pause, resume-route or resume-repo", status=422)
+    return redirect("tasks")
 
 
 @require_POST

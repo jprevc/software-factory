@@ -31,6 +31,8 @@ Each pass judges the queued Tasks in order (an Owner override, then the lane urg
 
 On start the scheduler checks each running Task's worker before replaying anything. A worker that survived is kept (**Recovering** ends). A lost worker with no unconfirmed remote write resumes once (**Waiting to resume**, then running). Anything uncertain, a second loss or an unreadable worker ref, shows **Owner action required** with the last confirmed evidence, and holds the slot until the Owner cancels it. Run `scheduler run --once` to try it with fixtures.
 
+The scheduler loop also runs the **rollout** (`core/rollout.py`, ADR 0028): it moves the routes `triage`, `steward` and `implement` of each repo in `run-targets` to the local executor, lead-finder first, proves each after N clean local runs (Config tab), and rolls a route back and holds it on every repo after a failed, stuck or duplicated run. The Tasks tab has the one switch (off when deployed) and shows each repo's routes as waiting, cutting over, proving, proven or rolled back. It runs `factory-execute` from `$FACTORY_EXECUTE_COMMAND` and reads its runs from `$FACTORY_EXECUTE_OUTCOMES`.
+
 ## Diagnostics
 
     uv run --project dashboard python manage.py diagnostics <project> <directory>

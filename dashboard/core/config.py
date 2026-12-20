@@ -57,6 +57,7 @@ SETTINGS = (
     Setting("min_cpu_free_pct", "Tasks", "Percent of CPU that must be free to start a Task", "Judged on the one-minute load average.", 0, 95),
     Setting("min_memory_free_pct", "Tasks", "Percent of memory that must be free to start a Task", "Judged on memory available to new processes.", 0, 95),
     Setting("min_disk_free_pct", "Tasks", "Percent of disk that must be free to start a Task", "Judged on the filesystem holding the workspaces.", 0, 95),
+    Setting("rollout_clean_runs", "Tasks", "Clean local runs before a route counts as proven", "The rollout moves on after this many runs with no failed poll, no stuck run and no duplicate dispatch.", 1, 20),
     Setting("activity_page", "Activity", "Work items per page", "How many rows “Show more” adds.", 5, 100),
     Setting("activity_window", "Activity", "Default window", "The window when the URL names none."),
     Setting("activity_refresh", "Activity", "Seconds between refreshes", "How often an open Activity tab reloads.", 10, 600),

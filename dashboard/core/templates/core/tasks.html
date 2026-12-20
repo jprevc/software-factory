@@ -6,6 +6,23 @@
   <input type="hidden" name="action" value="resume"><button>Resume discovery</button>
   {% else %}<p>Discovery is running.</p><input type="hidden" name="action" value="pause"><button>Pause discovery</button>{% endif %}
 </form>
+<section class="rollout" aria-labelledby="rollout-h">
+  <h2 id="rollout-h">Rollout to the local executor</h2>
+  <form method="post" action="{% url 'rollout-control' %}" class="rollout-control">
+    {% if rollout_on %}<p>The rollout is running: it moves routes to the local executor by itself and rolls back on a failure.</p>
+    <input type="hidden" name="action" value="pause"><button>Pause the rollout</button>
+    {% else %}<p>The rollout is off. Nothing moves until you start it.</p>
+    <input type="hidden" name="action" value="start"><button>Start the rollout</button>{% endif %}
+  </form>
+  {% for route in rollout_held %}<form method="post" action="{% url 'rollout-control' %}"><p class="banner">{{ route }} was rolled back and is held on every repo.</p>
+    <input type="hidden" name="action" value="resume-route"><input type="hidden" name="target" value="{{ route }}"><button>Resume {{ route }}</button></form>{% endfor %}
+  {% for repo in rollout_paused %}<form method="post" action="{% url 'rollout-control' %}"><p class="banner">The rollout is paused on {{ repo }}: its reconcile list needs you.</p>
+    <input type="hidden" name="action" value="resume-repo"><input type="hidden" name="target" value="{{ repo }}"><button>Resume {{ repo }}</button></form>{% endfor %}
+  {% if rollout %}<table>
+    <thead><tr><th scope="col">Repo</th>{% for r in rollout.0.routes %}<th scope="col">{{ r.route }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for entry in rollout %}<tr><td>{{ entry.repo }}</td>{% for r in entry.routes %}<td>{{ r.label }}{% if r.state == "proving" %} ({{ r.clean_runs }} clean){% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table>{% endif %}
+</section>
 {% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
 <table>
   <thead><tr><th scope="col">Issue</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Why</th><th scope="col">Decision</th><th scope="col">Evidence</th><th scope="col">Settings</th></tr></thead>

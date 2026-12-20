@@ -7,7 +7,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from core import dispatch, initiative, scheduler
+from core import dispatch, initiative, rollout, scheduler
 
 
 class Command(BaseCommand):
@@ -82,6 +82,10 @@ class Command(BaseCommand):
         self.stdout.write(f"{me}: {recovering} running Task(s) to recover")
         while True:
             started = scheduler.tick(me)
+            try:
+                rollout.step()
+            except Exception as e:  # a GitHub or executor failure must never stop the scheduler; the next pass repeats the step
+                self.stderr.write(f"rollout: {type(e).__name__}")
             if started:
                 self.stdout.write(f"started {started}")
             if once:

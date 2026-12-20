@@ -36,7 +36,7 @@ def test_with_nothing_saved_the_defaults_apply() -> None:
         "claude_fresh_minutes": 15, "codex_fresh_minutes": 15, "capacity_gap_after": 3,
         "dispatch_reserve_pct": 15, "attempt_cost_pct": 5, "aging_hours": 6, "execution_slots": 1,
         "min_cpu_free_pct": 20, "min_memory_free_pct": 20, "min_disk_free_pct": 15,
-        "activity_page": 15, "activity_window": "7d", "activity_refresh": 60, "metrics_window": "30d", "ledger_weeks": 8}
+        "rollout_clean_runs": 3, "activity_page": 15, "activity_window": "7d", "activity_refresh": 60, "metrics_window": "30d", "ledger_weeks": 8}
     assert not DisplaySettings.objects.exists() and config.current().fold_after == 6
 
 
