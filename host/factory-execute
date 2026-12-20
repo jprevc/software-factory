@@ -22,7 +22,7 @@ stubs, a local bare repo as the remote, and no docker or network.
   factory-execute poll ROUTE       the timer's tick: the work waiting in every repo cut over to ROUTE (implement, triage or steward)
   factory-execute steward REPO PR  run one local stewardship round on a PR: the Owner's feedback, current-head CI failures, conflicts
   factory-execute codex-login      log Codex in once for the reviewer, from a container behind the egress proxy
-  factory-execute items            the items the executor can take over (the three routes, update, sweep, board), one per line; answers while a run holds the lock
+  factory-execute items            the items the executor can take over (those with a local run: the three routes for now), one per line; answers while a run holds the lock
   factory-execute selftest         fixture checks; scripts/check runs this
 
 Config, from the environment:
@@ -825,6 +825,9 @@ ROUTES = ("implement", "triage", "steward")
 # sweeps (the scheduler's Sweep Tasks) and the Board. A cutover drains their hosted jobs and a rollback ends the record; nothing waits for them.
 UNPOLLED = ("update", "sweep", "board")
 ITEMS = (*ROUTES, *UNPOLLED)
+# What `items` offers the rollout: only items with a local run, so a cutover never stops the hosted job with nothing local to replace it.
+# An UNPOLLED item joins once its local run writes outcomes under `<item>:<YYYY-MM-DDTHH>`; until then the controller leaves it waiting.
+OFFERED = ROUTES
 ROUTE_JOB = {"triage": r"triage \(\d+\)", "implement": r"(implement \(\d+\)|unblocked)", "steward": r"steward \(\d+[,)]",
              "update": r"(?:^|/ )update$", "sweep": r"(?:^|/ )(?:security-)?sweep \(", "board": r"(?:^|/ )(?:route|(?:audit|retro) \(\d+\))$"}  # the Board's own triage and implement belong to those routes
 VERDICT_LABELS = {"ready-for-agent", "needs-info", "needs-grilling", "ready-for-human"}
@@ -2899,7 +2902,8 @@ def selftest() -> int:
                     return json.dumps({"jobs": [{"name": n, "status": "completed", "conclusion": c} for n, c in jobs]})
                 raise AssertionError(a)
 
-        check("the executor lists the items the rollout can move", ITEMS == ("implement", "triage", "steward", "update", "sweep", "board"))
+        check("the executor accepts every item the rollout can move", ITEMS == ("implement", "triage", "steward", "update", "sweep", "board"))
+        check("`items` offers only the items with a local run", OFFERED == ("implement", "triage", "steward"))
         hg = Hosted()
         hg.runs = [(1, "2026-12-20T18:10:00Z", "completed", [("sweep (acme/app)", "success"), ("security-sweep (acme/app)", "success"), ("list", "success")]),
                    (2, "2026-12-20T18:20:00Z", "completed", [("update / update", "success")]),
@@ -2936,7 +2940,7 @@ def selftest() -> int:
                 fcntl.flock(held, fcntl.LOCK_EX)
                 answer = subprocess.run([sys.executable, __file__, "items"], capture_output=True, text=True, timeout=30,
                                         env={**os.environ, "FACTORY_EXECUTE_STATE": lockdir})
-            check("`items` answers while a run holds the executor lock", answer.returncode == 0 and answer.stdout.split() == list(ITEMS))
+            check("`items` answers while a run holds the executor lock", answer.returncode == 0 and answer.stdout.split() == list(OFFERED))
 
         # ---- sweep: the scheduler's worker runs factory-sweep and reports its findings once ----
         def swept(tag: str, agent: Callable[[Path, Path], str]) -> tuple[World, str, list[tuple[str, ...]], dict[str, Any]]:
@@ -3055,7 +3059,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["codex-login"]:
         return codex_login()
     if argv == ["items"]:  # before the lock: the rollout asks on every scheduler pass, and a run holds the lock for its whole length
-        print("\n".join(ITEMS))
+        print("\n".join(OFFERED))
         return 0
     state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
