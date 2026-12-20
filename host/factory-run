@@ -27,6 +27,8 @@ from typing import Any
 # What the implementation role may hold (ADR 0014): never workflows, administration or the merge.
 ROLES: dict[str, dict[str, str]] = {
     "implementation": {"contents": "write", "issues": "write", "pull_requests": "write", "actions": "read", "checks": "read"},
+    # What a local implementer's container may hold: direct reads of issues and PRs through gh, nothing it could write with.
+    "implementation-read": {"issues": "read", "pull_requests": "read"},
 }
 LEVELS = {"read": 1, "write": 2}
 MAX_TTL = 3600
@@ -99,6 +101,8 @@ def accept_grant(request: Mapping[str, Any], grant: Mapping[str, Any], now: dt.d
         raise Denied("the token covers other repositories than requested")
     for name, level in (grant.get("permissions") or {}).items():
         if name == "metadata":
+            if level != "read":
+                raise Denied(f"the token carries metadata:{level}, which is wider than read")
             continue
         if name not in request["permissions"] or LEVELS.get(level, 99) > LEVELS[request["permissions"][name]]:
             raise Denied(f"the token carries {name}:{level}, which was not requested")
@@ -321,6 +325,16 @@ def selftest() -> int:
     check("a grant that outlives the request is rejected", denied(lambda: mint(req, lambda r: {**good, "expires_at": "2026-01-01T14:00:00Z"}, now)))
     check("an expired grant is rejected", denied(lambda: mint(req, lambda r: {**good, "expires_at": "2026-01-01T11:00:00Z"}, now)))
     check("a grant that names no repositories is rejected", denied(lambda: mint(req, lambda r: {k: v for k, v in good.items() if k != "repositories"}, now)))
+    rd = token_request("acme/sandbox", "run-1-read", "implementation-read", targets, now)
+    check("the read role asks for issues and pull requests, read only", rd["permissions"] == {"issues": "read", "pull_requests": "read"})
+    check("the read role refuses any write", denied(lambda: token_request("acme/sandbox", "r", "implementation-read", targets, now, wanted={"issues": "write"}))
+          and denied(lambda: token_request("acme/sandbox", "r", "implementation-read", targets, now, wanted={"contents": "read"})))
+    rperms: dict[str, str] = {"issues": "read", "pull_requests": "read", "metadata": "read"}
+    rgood: dict[str, Any] = {**good, "permissions": rperms}
+    check("a read grant is accepted", mint(rd, lambda r: rgood, now) == "t0k")
+    check("a read grant with a write permission is rejected", denied(lambda: mint(rd, lambda r: {**rgood, "permissions": {**rperms, "issues": "write"}}, now))
+          and denied(lambda: mint(rd, lambda r: {**rgood, "permissions": {**rperms, "contents": "read"}}, now))
+          and denied(lambda: mint(rd, lambda r: {**rgood, "permissions": {**rperms, "metadata": "write"}}, now)))
     check("a grant with no token is rejected", denied(lambda: mint(req, lambda r: {**good, "token": ""}, now)))
 
     check("a plain agent branch passes", not denied(lambda: check_push("agent/295", "main", ["a.py"])))
