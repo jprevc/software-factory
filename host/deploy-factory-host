@@ -12,8 +12,12 @@
 #   - every executable in host/ except SKIP, into ~/.local/bin (this script included);
 #   - every unit in host/systemd/, into ~/.config/systemd/user, then daemon-reload if any changed.
 # Only files whose content differs are written, each by rename, so a script that is running (this one,
-# or factory-autodeploy, which runs it) keeps reading its old copy. It never enables, starts, stops or
-# removes anything: a new unit is reported, to enable by hand.
+# or factory-autodeploy, which runs it) keeps reading its old copy.
+#   - host/units.manifest lists the units that are also enabled and kept up to date, for this account and
+#     for factory-exec (through the sudoers line host/factory-bootstrap installs): host/factory-install-units
+#     installs, enables and removes them, then runs daemon-reload. Nothing else is enabled, started,
+#     stopped or removed: any other new unit is reported, to enable by hand.
+# Autodeploy only runs this for a commit an owner-merged PR produced; by hand it is the Owner.
 #
 # ~/.config/factory-relay/host.env holds this host's names and paths (FACTORY_CANONICAL_HOST, FACTORY_CHECKOUT,
 # FACTORY_SSH_HOST, FACTORY_REPO); the units load it with EnvironmentFile=. Created with these defaults when
@@ -82,12 +86,34 @@ if $units_changed && [[ $DRY != --dry-run ]]; then
   systemctl --user daemon-reload
 fi
 
+# The manifest's units, at the same commit, staged where factory-exec can read them.
+if git -C "$CHECKOUT" cat-file -e "$rev:host/units.manifest" 2>/dev/null; then
+  stage=$(mktemp -d); chmod 755 "$stage"; trap 'rm -rf "$stage" "$stage.helper"' EXIT
+  git -C "$CHECKOUT" show "$rev:host/units.manifest" >"$stage/manifest"
+  while read -r _ _ _ path; do
+    git -C "$CHECKOUT" show "$rev:$path" >"$stage/${path#host/systemd/}"
+  done < <(git -C "$CHECKOUT" ls-tree "$rev" host/systemd/ | grep -E '^100644 ')
+  chmod 644 "$stage"/*
+  git -C "$CHECKOUT" show "$rev:host/factory-install-units" >"$stage.helper"
+  # shellcheck disable=SC2086
+  bash "$stage.helper" owner "$stage" $DRY
+  # shellcheck disable=SC2086  # FACTORY_EXEC_RUN is a command prefix, split on purpose
+  if ! ${FACTORY_EXEC_RUN:-sudo -n -u factory-exec} "${FACTORY_EXEC_HELPER:-/usr/local/libexec/factory-install-units}" exec "$stage" $DRY; then
+    echo "deploy-factory-host: factory-exec's units were not installed: run host/factory-bootstrap once (the sudoers line and the helper)" >&2
+  fi
+fi
+
 verb=$([[ $DRY == --dry-run ]] && echo "would install" || echo "installed")
 if ((${#changed[@]})); then
   echo "deploy-factory-host: $verb ${changed[*]} from ${rev:0:7}"
 else
   echo "deploy-factory-host: host files already match ${rev:0:7}"
 fi
-if ((${#new_units[@]})); then
-  echo "deploy-factory-host: new units, not enabled: ${new_units[*]}"
+# Units the manifest lists are enabled by it; only the others are left to enable by hand.
+managed=" $(git -C "$CHECKOUT" show "$rev:host/units.manifest" 2>/dev/null | awk '$1 !~ /^#/ && NF {print $2}' |
+  sed -E 's/@[^.]+\./@./' | tr '\n' ' ' || true)"
+unmanaged=()
+for u in "${new_units[@]}"; do [[ $managed == *" $u "* ]] || unmanaged+=("$u"); done
+if ((${#unmanaged[@]})); then
+  echo "deploy-factory-host: new units, not enabled: ${unmanaged[*]}"
 fi
