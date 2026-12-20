@@ -1,0 +1,8 @@
+[Unit]
+OnFailure=factory-failed@%n.service
+Description=Factory executor: poll the %i route for the repos cut over to it
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/factory-execute poll %i
+TimeoutStartSec=2h

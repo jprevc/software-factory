@@ -257,6 +257,28 @@ Runs `factory-triage-issue` on bosgame the way `run` runs implementation: the sa
 
 Rerun the same command after a crash: it finds the posted comment, the pushed branch, the links and the labels and does nothing twice, without running the agent again. A finished triage does nothing on a rerun until you comment after its verdict: then it starts a fresh attempt, with its own comment. A reply to a `needs-info` or `grill` verdict also reaches the hosted router, since only `ready` in a local repo carries `local-executor`; run the command rather than wait for it.
 
+### Cutting a route over: `host/factory-execute cutover OWNER/REPO ROUTE` (#394)
+
+A route moves from the hosted router to this executor one repo at a time. A route is `implement` (the hosted `implement`, `implement-after-triage` and `unblocked` jobs), `triage` or `steward`. The repo variable `FACTORY_LOCAL_ROUTES` lists the routes that are local, comma-separated with no spaces (`triage,steward`): `.github/workflows/factory.yml` skips the jobs of a listed route in that repo. (The router change is an Owner step of #394: the agent can't push workflows, so it sits in `docs/agents/factory-router-local-routes.yml`; copy it over `factory.yml`, then delete the copy and the fallback in `scripts/check`'s router test.) An issue labelled `local-executor` stays local whatever the variable says. There is no hosted fallback: while a route is listed, nothing but this executor does that work.
+
+`cutover` drains, reconciles and replays, and prints one line for each:
+
+- **drain:** waits (up to an hour) for the repo's hosted jobs of the route to finish. A job that never ends refuses the cutover and replays nothing.
+- **reconcile:** lists what those jobs left mid-way and changes nothing: `agent-working` labels (with a half-posted triage verdict, or a PR already open), and `agent/<n>` branches with no PR. Decide each by hand.
+- **replay:** runs each item waiting for the route once: issues labelled `needs-triage` (triage), unblocked `ready-for-agent` issues (implement), and open agent PRs with Owner feedback nobody answered (steward). Feedback a factory comment already answered is marked seen first, so the first round starts from what is open. An item that ran is never replayed: a second `cutover` replays nothing. One the executor refused (a claim, a hosted job) is reported and stays for the next run.
+
+Private state is `~/.local/state/factory-execute/cutover/<repo>/<route>.json`.
+
+**Steps, per route**
+
+1. In the repo's Settings, Variables, set `FACTORY_LOCAL_ROUTES` (add the route to what is there). The repo is already in `run-targets` and `checks.json` (the prerequisites above).
+2. As `factory-exec`: `host/factory-execute cutover OWNER/REPO ROUTE`. Read the reconcile lines and settle them.
+3. Run the route by hand for a few days: `host/factory-execute poll ROUTE` does what the timer does; or `triage`, `run` and `steward` for one item.
+4. Once the route has proven itself, as `factory-exec`: `systemctl --user enable --now factory-execute-poll@ROUTE.timer`. Every 10 minutes it runs the route's poll for every repo cut over to it. It needs no ledger: a finished triage has no `needs-triage`, and a finished round has seen its feedback.
+5. **Rollback:** `host/factory-execute rollback OWNER/REPO ROUTE` stops the poll for the repo (disable the timer if no repo is left), then unset `FACTORY_LOCAL_ROUTES` or drop the route from it. The hosted router takes the route back at once. Owner feedback no local round consumed stays unconsumed, so the hosted steward answers it on its next event; `rollback` lists those PRs.
+
+**Escalation.** A local route reaches the Owner the way a hosted one does: a steward round that escalates posts one comment naming the Owner and labels the PR `ready-for-human`, which is what puts it in the dashboard's inbox; a stuck round or a failed triage leaves `ready-for-human` too. A poll that fails runs `factory-failed`, which files an incident.
+
 ### Owner prerequisites (#361)
 
 1. The Stage 1 trial printed `PILOT UNBLOCKED` on the current image. Rerun `host/factory-isolation-trial run` after pulling a change to `host/isolation/` or to the skills: the executor uses the last image the trial built.
