@@ -1117,6 +1117,9 @@ def triage(repo: str, issue: int, ports: Ports, state: Path, targets: set[str], 
         # 4. Blockers become GitHub's "blocked by" links before the label: implement's route reads them and waits.
         if kind in ("ready", "large"):
             link_blockers(gh, repo, issue, result["blocked_by"], rec)
+        # 4b. A large verdict with clear pieces: the factory files them once, as sub-issues of this one.
+        if kind == "large" and result.get("split"):
+            file_split(gh, repo, issue, result["split"], rec, lambda: save(sdir, rec))
         # 5. The issue hears the verdict once, then the labels move as the hosted triage moves them.
         comment_kind = attempt_kind("triage", rec)
         if not any(marker(comment_kind) in c["b"] for c in comments()):
@@ -1150,6 +1153,66 @@ def link_blockers(gh: Callable[..., str], repo: str, issue: int, blockers: list[
                 gh("api", "-X", "POST", f"repos/{repo}/issues/{issue}/dependencies/blocked_by", "-F", f"issue_id={ident}", "--silent")
         except subprocess.CalledProcessError as e:
             rec["problems"].append(f"couldn't link #{b} as blocking #{issue}: {str(e.stderr or '')[:120]}")
+
+
+SPLIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
+def read_split(ctx: Path) -> list[dict[str, str]]:
+    """The pieces the agent wrote to `split/<name>.md`: a `# Title` line, an optional `blocked-by: <name>` line, then the brief."""
+    pieces: list[dict[str, str]] = []
+    for f in sorted((ctx / "split").glob("*.md")) if (ctx / "split").is_dir() else []:
+        lines = f.read_text(errors="replace").splitlines()
+        title = next((x[2:].strip() for x in lines if x.startswith("# ")), "")
+        if not SPLIT_NAME.fullmatch(f.stem) or not title:
+            continue
+        after = [x for x in lines[lines.index(f"# {title}") + 1:]]
+        dep = next((x.split(":", 1)[1].strip() for x in after if re.match(r"blocked-by:", x)), "")
+        body = "\n".join(x for x in after if not re.match(r"blocked-by:", x)).strip()
+        pieces.append({"name": f.stem, "title": title, "body": body, "blocked_by": dep})
+    names = {p["name"] for p in pieces}
+    for p in pieces:
+        if p["blocked_by"] not in names or p["blocked_by"] == p["name"]:
+            p["blocked_by"] = ""
+    return pieces
+
+
+def file_split(gh: Callable[..., str], repo: str, issue: int, pieces: list[dict[str, str]], rec: dict[str, Any],
+               persist: Callable[[], None]) -> None:
+    """Files each piece once as a sub-issue of `issue`, links the blocked-by edges, then labels them ready-for-agent.
+    What is already filed is found by its marker (the record, then the parent's sub-issues), so a rerun files nothing twice.
+    The label goes last: implement's route reads the blockers when the label lands."""
+    def mark(name: str) -> str:
+        return f"<!-- factory-split {issue} {name} -->"
+
+    filed: dict[str, dict[str, Any]] = rec.setdefault("split", {})
+    subs: dict[str, dict[str, Any]] = {}
+    with contextlib.suppress(subprocess.CalledProcessError, ValueError):
+        for line in gh("api", f"repos/{repo}/issues/{issue}/sub_issues", "--paginate", "--jq", ".[] | {id, number, body}").splitlines():
+            if line.strip():
+                subs[json.loads(line)["body"] or ""] = json.loads(line)
+    for p in pieces:
+        if p["name"] not in filed:
+            found = next((s for b, s in subs.items() if mark(p["name"]) in b), None)
+            if found is None:
+                body = f"{p['body']}\n\nPart of #{issue}.\n\n{mark(p['name'])}"
+                found = json.loads(gh("api", f"repos/{repo}/issues", "-f", f"title={p['title']}", "-f", f"body={body}"))
+            filed[p["name"]] = {"id": found["id"], "number": found["number"]}
+            persist()
+    have = {s["number"] for s in subs.values()}
+    for p in pieces:
+        f = filed[p["name"]]
+        if f["number"] not in have:
+            gh("api", "-X", "POST", f"repos/{repo}/issues/{issue}/sub_issues", "-F", f"sub_issue_id={f['id']}", "--silent")
+    for p in pieces:
+        if p["blocked_by"]:
+            link_blockers(gh, repo, filed[p["name"]]["number"], [filed[p["blocked_by"]]["number"]], rec)
+    for p in pieces:
+        f = filed[p["name"]]
+        if not f.get("labeled"):
+            gh("api", f"repos/{repo}/issues/{f['number']}/labels", "-f", "labels[]=ready-for-agent", "--silent")
+            f["labeled"] = True
+            persist()
 
 
 def triage_attempt(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, default: str, image: str,
@@ -1201,7 +1264,7 @@ def triage_attempt(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Pa
     nums = [int(m) for m in re.findall(r"^[0-9]+", blocked.read_text(errors="replace"), re.M)] if blocked.is_file() else []
     checkpoint(sdir, ports.now(), objectives=[f"triage #{issue}"], completed=["triage attempt"],
                commits=[run.git(repo_dir, "rev-parse", "HEAD").strip()])
-    return {"kind": kind, "start": start, "comment": comment, "blocked_by": nums}
+    return {"kind": kind, "start": start, "comment": comment, "blocked_by": nums, "split": read_split(ctx)}
 
 
 def limits() -> dict[str, str]:
@@ -1561,6 +1624,9 @@ def selftest() -> int:
             self.crash_after = ""
             self.deps: list[int] = []
             self.links: list[int] = []
+            self.created: list[dict[str, Any]] = []  # issues the factory filed for a split: id, number, title, body
+            self.sub_linked: list[int] = []
+            self.piece_labels: list[tuple[int, str]] = []
             self.hist_issues = [{"number": 3, "title": "Old", "body": "owner's old issue", "state": "CLOSED",
                                  "createdAt": "2025-12-01T00:00:00Z", "closedAt": "2025-12-02T00:00:00Z"}]
             self.hist_prs = [{"number": 4, "title": "Merged", "body": "owner pr", "state": "MERGED", "createdAt": "2025-12-01T00:00:00Z",
@@ -1606,6 +1672,24 @@ def selftest() -> int:
                     return ""
                 if a[0] == "api" and a[1].endswith("/dependencies/blocked_by") and "--paginate" in a:
                     return "\n".join(str(d) for d in w.deps)
+                if a[0] == "api" and a[1].endswith("/sub_issues") and "--paginate" in a:
+                    return "\n".join(json.dumps({"id": c["id"], "number": c["number"], "body": c["body"]})
+                                     for c in w.created if c["number"] in w.sub_linked)
+                if a[:3] == ("api", "-X", "POST") and a[3].endswith("/sub_issues"):
+                    if w.crash_after == "sub-link":
+                        w.crash_after = ""
+                        raise KeyboardInterrupt
+                    w.sub_linked.append(int(a[a.index("-F") + 1].split("=")[1]) - 1000)
+                    return ""
+                if a[0] == "api" and a[1] == "repos/acme/sandbox/issues" and "-f" in a:
+                    fields = [x for x in a if "=" in x and not x.startswith("repos")]
+                    f = {x.split("=", 1)[0]: x.split("=", 1)[1] for x in fields}
+                    num = 101 + len(w.created)
+                    w.created.append({"id": 1000 + num, "number": num, "title": f["title"], "body": f["body"], "token": token})
+                    return json.dumps({"id": 1000 + num, "number": num})
+                if a[0] == "api" and re.search(r"/issues/\d+/labels$", a[1]) and "labels[]=ready-for-agent" in a:
+                    w.piece_labels.append((int(a[1].split("/")[-2]), "ready-for-agent"))
+                    return ""
                 if a[:2] == ("api", "-X"):
                     w.deps.append(int(a[a.index("-F") + 1].split("=")[1]) - 1000)
                     w.links.append(w.deps[-1])
@@ -1957,6 +2041,41 @@ def selftest() -> int:
         w = World(tmp / "t-hosted", hosted=True, prior_workflow=False)
         w.hosted_job = "triage"
         check("a hosted triage in progress refuses the run", stops(lambda: tgo(w, tmp / "st-hosted"), "hosted") and not w.containers)
+        # ---- a large verdict with clear pieces: the factory files them once, as sub-issues ----
+        def pieces_agent(ws: Path, ctx: Path) -> str:
+            (ctx / "split").mkdir(exist_ok=True)
+            (ctx / "split" / "model.md").write_text("# Add the model\n\n## Agent brief\nBuild it.\n")
+            (ctx / "split" / "screen.md").write_text("# Add the screen\nblocked-by: model\n\n## Agent brief\nShow it.\n")
+            (ctx / "split" / "Bad Name.md").write_text("# Ignored\n")
+            return triage_agent("large", "**Ready, but more than one PR**: split.")(ws, ctx)
+
+        def split_ok(w: World) -> bool:
+            made = {c["title"]: c for c in w.created}
+            m, sc = made["Add the model"], made["Add the screen"]
+            return (len(w.created) == 2 and w.sub_linked == [m["number"], sc["number"]] and w.links == [m["number"]]
+                    and sorted(w.piece_labels) == [(m["number"], "ready-for-agent"), (sc["number"], "ready-for-agent")]
+                    and "blocked-by" not in sc["body"] and "<!-- factory-split 7 screen -->" in sc["body"]
+                    and "Part of #7." in m["body"] and {c["token"] for c in w.created} == {"ghs_minted"}
+                    and final_labels(w)[-1] == "ready-for-human")
+
+        w = World(tmp / "t-split")
+        w.agent = pieces_agent
+        out = tgo(w, tmp / "st-split")
+        check("a large verdict files each piece once as a sub-issue, links blocked-by, then labels them", out == "triage ended large" and split_ok(w))
+        check("rerunning a finished split files nothing twice", "already ended" in tgo(w, tmp / "st-split") and split_ok(w))
+        w = World(tmp / "t-split-crash")
+        w.agent = pieces_agent
+        w.crash_after = "sub-link"
+        with contextlib.suppress(KeyboardInterrupt):
+            tgo(w, tmp / "st-split-crash")
+        out = tgo(w, tmp / "st-split-crash")
+        check("a restart after a crash mid-split files nothing twice and finishes the links",
+              out == "triage ended large" and w.containers.count("claude") == 1 and split_ok(w))
+        w = World(tmp / "t-split-none")
+        w.agent = triage_agent("large", "**Ready, but more than one PR**: wayfinder.")
+        tgo(w, tmp / "st-split-none")
+        check("a large verdict without pieces files nothing", not w.created and not w.piece_labels)
+
         w = World(tmp / "t-claimed")
         w.claimed.add(7)
         check("a claimed issue is refused", stops(lambda: tgo(w, tmp / "st-claimed"), "already claimed"))
