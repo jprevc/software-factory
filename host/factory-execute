@@ -16,12 +16,13 @@ stubs, a local bare repo as the remote, and no docker or network.
   factory-execute worker           the same, for the Task the scheduler started this worker for ($FACTORY_WORKER_COMMAND)
   factory-execute verify REPO TREE  run the offline checks on the planned default branch tree before cutover
   factory-execute wake ROUTE  consume event hints for cut-over repos
-  factory-execute cutover REPO ROUTE  after the Owner set FACTORY_LOCAL_ROUTES: drain, reconcile, replay the waiting work once
+  factory-execute cutover REPO ITEM  after the Owner set FACTORY_LOCAL_ROUTES: drain, reconcile, replay the waiting work once
   factory-execute rollback REPO ROUTE stop the route's poll for the repo; unconsumed Owner feedback stays pending
   factory-execute release REPO N   clear a stale agent-working label the hosted jobs left (the dashboard's rollout runs it)
   factory-execute poll ROUTE       the timer's tick: the work waiting in every repo cut over to ROUTE (implement, triage or steward)
   factory-execute steward REPO PR  run one local stewardship round on a PR: the Owner's feedback, current-head CI failures, conflicts
   factory-execute codex-login      log Codex in once for the reviewer, from a container behind the egress proxy
+  factory-execute items            the items the executor can take over (the three routes, update, sweep, board), one per line; answers while a run holds the lock
   factory-execute selftest         fixture checks; scripts/check runs this
 
 Config, from the environment:
@@ -820,9 +821,48 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
 # ---- cutover: a route moves from the hosted router to this executor, per repo ----
 
 ROUTES = ("implement", "triage", "steward")
-ROUTE_JOB = {"triage": r"triage \(\d+\)", "implement": r"(implement \(\d+\)|unblocked)", "steward": r"steward \(\d+[,)]"}
+# Items the rollout moves with the three routes but this executor does not poll for work: the branch updater (a push trigger), the nightly
+# sweeps (the scheduler's Sweep Tasks) and the Board. A cutover drains their hosted jobs and a rollback ends the record; nothing waits for them.
+UNPOLLED = ("update", "sweep", "board")
+ITEMS = (*ROUTES, *UNPOLLED)
+ROUTE_JOB = {"triage": r"triage \(\d+\)", "implement": r"(implement \(\d+\)|unblocked)", "steward": r"steward \(\d+[,)]",
+             "update": r"(?:^|/ )update$", "sweep": r"(?:^|/ )(?:security-)?sweep \(", "board": r"(?:^|/ )(?:route|(?:audit|retro) \(\d+\))$"}  # the Board's own triage and implement belong to those routes
 VERDICT_LABELS = {"ready-for-agent", "needs-info", "needs-grilling", "ready-for-human"}
 FACTORY_ACTORS = ("{owner}-factory[bot]", "github-actions[bot]")
+
+
+def hosted_runs(gh: Callable[..., str], repo: str, item: str, now: dt.datetime) -> dict[str, str]:
+    """The hosted runs of an unpolled item that finished in the last two hours, as {ledger key: outcome}. The key is `<item>:<YYYY-MM-DDTHH>`,
+    the one a local run of the item carries, so the rollout sees a hosted and a local run in the same hour as a duplicate. A run whose matching
+    jobs were all skipped did not run the item. One failed job makes the hour's outcome `failed`."""
+    pat = re.compile(ROUTE_JOB[item])
+    found: dict[str, str] = {}
+    for r in json.loads(gh("run", "list", "-R", repo, "--limit", "50", "--json", "databaseId,status,createdAt")):
+        created = dt.datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))
+        if r["status"] != "completed" or now - created > dt.timedelta(hours=2):
+            continue
+        ran = [j for j in json.loads(gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs"))["jobs"]
+               if pat.search(j["name"]) and j.get("conclusion") in ("success", "failure", "timed_out")]
+        if ran:
+            key = f"{item}:{created:%Y-%m-%dT%H}"
+            bad = any(j["conclusion"] != "success" for j in ran) or found.get(key) == "failed"
+            found[key] = "failed" if bad else "done"
+    return found
+
+
+def report_hosted(gh: Callable[..., str], repo: str, item: str, state: Path, now: dt.datetime, observe: "Observe | None") -> list[str]:
+    """Reports each hosted run of an unpolled item once, through the observer, with the same key a local run would carry."""
+    ledger = cutover_record(state, repo, item) or {"repo": repo, "route": item, "since": now.isoformat(), "replayed": []}
+    out = []
+    for key, outcome in sorted(hosted_runs(gh, repo, item, now).items()):
+        if key in ledger.setdefault("reported", []):
+            continue
+        if observe:
+            observe(repo, item, 0, key, outcome)
+        ledger["reported"].append(key)
+        run.write_private(cutover_file(state, repo, item), ledger)
+        out.append(f"hosted {item} run {key}: {outcome}")
+    return out
 
 
 def route_active(gh: Callable[..., str], repo: str, route: str) -> bool:
@@ -845,6 +885,8 @@ def cutover_record(state: Path, repo: str, route: str) -> dict[str, Any] | None:
 def reconcile(gh: Callable[..., str], repo: str, route: str) -> list[str]:
     """What the hosted jobs left mid-way, as lines for the Owner. It changes nothing."""
     out: list[str] = []
+    if route in UNPOLLED:
+        return out
     prs = json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "200", "--json", "headRefName"))
     with_pr = {p["headRefName"] for p in prs}
     if route in ("triage", "implement"):
@@ -918,7 +960,9 @@ def answered_attempt(gh: Callable[..., str], repo: str, route: str, state: Path,
 
 
 def waiting(gh: Callable[..., str], repo: str, route: str, state: Path) -> list[tuple[str, int, str]]:
-    """The work that is waiting for the route: (kind, number, ledger key). Issues for triage and implement, PRs for steward."""
+    """The work that is waiting for the route: (kind, number, ledger key). Issues for triage and implement, PRs for steward. Nothing for an unpolled item."""
+    if route in UNPOLLED:
+        return []
     if route == "steward":
         rounds = pending_rounds(gh, repo, state)
         for n, _, old in rounds:
@@ -1015,8 +1059,8 @@ def replay(repo: str, route: str, gh: Callable[..., str], runner: Callable[[str,
 def cutover(repo: str, route: str, gh: Callable[..., str], runner: Callable[[str, int], str], state: Path,
             sleep: Callable[[float], None], now: dt.datetime, timeout: float = 3600, every: float = 30, observe: Observe | None = None) -> list[str]:
     """Drain, reconcile, replay. Run it after the Owner set FACTORY_LOCAL_ROUTES; running it again replays nothing it already ran."""
-    if route not in ROUTES:
-        raise Stop(f"refused: {route} is not a route ({', '.join(ROUTES)})")
+    if route not in ITEMS:
+        raise Stop(f"refused: {route} is not a route ({', '.join(ITEMS)})")
     waited = 0.0
     while route_active(gh, repo, route):
         if waited >= timeout:
@@ -1029,6 +1073,8 @@ def cutover(repo: str, route: str, gh: Callable[..., str], runner: Callable[[str
     ledger = cutover_record(state, repo, route) or {"repo": repo, "route": route, "since": now.isoformat(), "replayed": []}
     run.write_private(cutover_file(state, repo, route), ledger)
     out += replay(repo, route, gh, runner, state, ledger, observe) or ["replay: nothing is waiting"]
+    if route in UNPOLLED:
+        out += report_hosted(gh, repo, route, state, now, observe)
     return out
 
 
@@ -1044,7 +1090,7 @@ def drain_wakes(directory: Path) -> dict[str, float]:
 
 
 def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Callable[[str], Callable[[str, int], str]], state: Path,
-         *, hints: dict[str, float] | None = None, sleep: Callable[[float], None] = time.sleep, observe: Observe | None = None) -> list[str]:
+         *, hints: dict[str, float] | None = None, sleep: Callable[[float], None] = time.sleep, observe: Observe | None = None, now: dt.datetime | None = None) -> list[str]:
     """One event batch or timer tick for the route: the work waiting in every repo that was cut over to it. No ledger: a finished item's label or seen mark ends it."""
     out = []
     for f in sorted((state / "cutover").glob(f"*/{route}.json")):
@@ -1052,6 +1098,9 @@ def poll(route: str, gh_for: Callable[[str], Callable[..., str]], runner_for: Ca
         if hints is not None and repo.lower() not in hints:
             continue
         gh = gh_for(repo)
+        if route in UNPOLLED:
+            out += [f"{repo}: {x}" for x in report_hosted(gh, repo, route, state, now or dt.datetime.now(dt.UTC), observe)]
+            continue
         busy = route_active(gh, repo, route)
         if busy and hints is not None:
             # GitHub can still be evaluating the hosted router for this same event.
@@ -1755,6 +1804,8 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
                 return steward(repo, n, real_ports(f"{name}-pr{n}"), state, targets, checks, budget)
             if kind == "triage":
                 return triage(repo, n, real_ports(f"{name}-{n}"), state, targets, local)
+            if kind != "implement":
+                raise Stop(f"refused: the executor has no local run of {kind}")
             return execute(repo, n, real_ports(f"{name}-{n}"), state, targets, checks)
         return runner
     def observe(repo: str, rte: str, n: int, key: str, outcome: str) -> None:
@@ -1762,8 +1813,8 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
         record_outcome(state, {"repo": repo, "route": rte, "key": key, "outcome": outcome, "wake": wake})
     try:
         if argv[0] in ("poll", "wake"):
-            if route not in ROUTES:
-                raise Stop(f"refused: {route} is not a route ({', '.join(ROUTES)})")
+            if route not in ITEMS:
+                raise Stop(f"refused: {route} is not a route ({', '.join(ITEMS)})")
             hints = drain_wakes(Path("/run/factory-wake") / route) if argv[0] == "wake" else None
             lines = poll(route, gh_for, runner_for, state, hints=hints, observe=observe)
         else:
@@ -1775,7 +1826,7 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
                 lines = cutover(repo, route, gh_for(repo), runner_for(repo), state, __import__("time").sleep, dt.datetime.now(dt.UTC), observe=observe)
     except (Stop, run.Denied) as e:
         print(str(e), file=sys.stderr)
-        if argv[0] in ("poll", "wake") and route in ROUTES:
+        if argv[0] in ("poll", "wake") and route in ITEMS:
             record_outcome(state, {"repo": "*", "route": route, "key": "", "outcome": "failed", "wake": None})  # a failed poll: the rollout rolls the route back
         return 1
     print("\n".join(lines))
@@ -2666,7 +2717,7 @@ def selftest() -> int:
 
             def __call__(self, *a: str) -> str:
                 if a[:2] == ("run", "list"):
-                    return json.dumps([{"databaseId": 1, "status": "in_progress" if self.jobs else "completed", "headSha": "s", "conclusion": None}]) \
+                    return json.dumps([{"databaseId": 1, "status": "in_progress" if self.jobs else "completed", "headSha": "s", "conclusion": None, "createdAt": "2026-01-01T00:00:00Z"}]) \
                         if "--branch" not in a else json.dumps(self.branch_runs)
                 if a[:2] == ("run", "view"):
                     return json.dumps({"jobs": [{"name": f"factory / x / {n}", "status": self.job_status} for n in self.jobs]})
@@ -2831,6 +2882,62 @@ def selftest() -> int:
         cres = cutover(repo, "triage", cg, rn, cg_state("obs"), nap, now, observe=lambda *a: seen_obs.append(a))
         check("cutover reports each replayed item to the observer", seen_obs == [(repo, "triage", 40, "triage:40", "done")])
 
+        # ---- update, sweep and board: drained, reported and rolled back like a route, with nothing to poll ----
+        factory_repo = "acme/factory"
+        hosted_now = dt.datetime(2026, 12, 20, 18, 30, tzinfo=dt.UTC)
+
+        class Hosted:
+            """GitHub's runs of one repo: (run id, created, status, [(job name, conclusion)])."""
+            def __init__(self) -> None:
+                self.runs: list[tuple[int, str, str, list[tuple[str, str]]]] = []
+
+            def __call__(self, *a: str) -> str:
+                if a[:2] == ("run", "list"):
+                    return json.dumps([{"databaseId": i, "status": st, "createdAt": at} for i, at, st, _ in self.runs])
+                if a[:2] == ("run", "view"):
+                    jobs = next(j for i, _, _, j in self.runs if str(i) == a[2])
+                    return json.dumps({"jobs": [{"name": n, "status": "completed", "conclusion": c} for n, c in jobs]})
+                raise AssertionError(a)
+
+        check("the executor lists the items the rollout can move", ITEMS == ("implement", "triage", "steward", "update", "sweep", "board"))
+        hg = Hosted()
+        hg.runs = [(1, "2026-12-20T18:10:00Z", "completed", [("sweep (acme/app)", "success"), ("security-sweep (acme/app)", "success"), ("list", "success")]),
+                   (2, "2026-12-20T18:20:00Z", "completed", [("update / update", "success")]),
+                   (3, "2026-12-20T18:25:00Z", "completed", [("update / update", "skipped")]),
+                   (4, "2026-12-20T17:05:00Z", "completed", [("sweep (acme/other)", "failure")]),
+                   (5, "2026-12-20T18:28:00Z", "in_progress", [("sweep (acme/app)", "success")]),
+                   (6, "2026-12-20T12:00:00Z", "completed", [("sweep (acme/app)", "failure")]),
+                   (7, "2026-12-20T18:29:00Z", "completed", [("audit (9)", "success"), ("route", "success")]),
+                   (9, "2026-12-20T16:30:00Z", "completed", [("triage (4)", "failure")])]
+        check("a hosted run of an item is keyed by its hour; a skipped, running or old one is not a run",
+              hosted_runs(hg, factory_repo, "sweep", hosted_now) == {"sweep:2026-12-20T18": "done", "sweep:2026-12-20T17": "failed"}
+              and hosted_runs(hg, factory_repo, "update", hosted_now) == {"update:2026-12-20T18": "done"}
+              and hosted_runs(hg, factory_repo, "board", hosted_now) == {"board:2026-12-20T18": "done"})
+        item_state, item_seen = cg_state("items"), []
+        cres = cutover(factory_repo, "sweep", hg, rn, item_state, nap, hosted_now, observe=lambda *a: item_seen.append(a))
+        check("cutover of an unpolled item drains, finds nothing to reconcile or replay, and reports the hosted runs with the local key",
+              cres[0].startswith("drain:") and "reconcile: nothing was left mid-way" in cres and "replay: nothing is waiting" in cres
+              and item_seen == [(factory_repo, "sweep", 0, "sweep:2026-12-20T17", "failed"), (factory_repo, "sweep", 0, "sweep:2026-12-20T18", "done")])
+        cutover(factory_repo, "sweep", hg, rn, item_state, nap, hosted_now, observe=lambda *a: item_seen.append(a))
+        check("a second cutover and the poll report a hosted run only once", len(item_seen) == 2
+              and poll("sweep", lambda r: hg, lambda r: rn, item_state, observe=lambda *a: item_seen.append(a), now=hosted_now) == [] and len(item_seen) == 2)
+        hg.runs.append((8, "2026-12-20T19:10:00Z", "completed", [("sweep (acme/app)", "success")]))
+        check("the poll reports a new hosted run of an unpolled item",
+              len(poll("sweep", lambda r: hg, lambda r: rn, item_state, observe=lambda *a: item_seen.append(a), now=hosted_now + dt.timedelta(hours=2))) == 1 and len(item_seen) == 3)
+        check("an item's rollback ends its record", rollback(factory_repo, "sweep", hg, item_state)[0].startswith("rollback: sweep polling stopped")
+              and cutover_record(item_state, factory_repo, "sweep") is None)
+        cg.jobs = ["update"]
+        check("a hosted job of the item holds the drain, and one of another item does not",
+              stops(lambda: cutover(repo, "update", cg, rn, cg_state("upd"), lambda s: None, now, timeout=0), "still running")
+              and cutover(repo, "board", cg, rn, cg_state("brd"), nap, now)[0].startswith("drain:"))
+        cg.jobs = []
+        with tempfile.TemporaryDirectory() as lockdir:
+            with (Path(lockdir) / "executor.lock").open("a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                answer = subprocess.run([sys.executable, __file__, "items"], capture_output=True, text=True, timeout=30,
+                                        env={**os.environ, "FACTORY_EXECUTE_STATE": lockdir})
+            check("`items` answers while a run holds the executor lock", answer.returncode == 0 and answer.stdout.split() == list(ITEMS))
+
         # ---- sweep: the scheduler's worker runs factory-sweep and reports its findings once ----
         def swept(tag: str, agent: Callable[[Path, Path], str]) -> tuple[World, str, list[tuple[str, ...]], dict[str, Any]]:
             w = World(tmp / f"sw-{tag}")
@@ -2947,6 +3054,9 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv[:1] == ["codex-login"]:
         return codex_login()
+    if argv == ["items"]:  # before the lock: the rollout asks on every scheduler pass, and a run holds the lock for its whole length
+        print("\n".join(ITEMS))
+        return 0
     state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (state / "executor.lock").open("a") as lock:

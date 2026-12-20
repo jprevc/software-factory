@@ -26,6 +26,9 @@ exec factory-execute-wake@implement.path enabled
 exec factory-execute-poll@triage.timer enabled
 exec factory-execute-poll@steward.timer enabled
 exec factory-execute-poll@implement.timer enabled
+exec factory-execute-poll@update.timer enabled
+exec factory-execute-poll@sweep.timer enabled
+exec factory-execute-poll@board.timer enabled
 owner factory-scheduler.service enabled
 exec-bin factory-execute
 exec-bin factory-failed
