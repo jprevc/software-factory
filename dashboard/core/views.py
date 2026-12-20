@@ -25,7 +25,16 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import activity as act
-from . import capacity_store, evaluation, inbox, model_setting, numbers, policy, triage
+from . import (
+    capacity_store,
+    evaluation,
+    inbox,
+    learn,
+    model_setting,
+    numbers,
+    policy,
+    triage,
+)
 from . import report as rep
 from .charts import (
     Lane,
@@ -298,6 +307,7 @@ def metrics(request: HttpRequest) -> HttpResponse:
         "clear_url": _url(window.key, []),
         "range_text": f"{window.first:%-d %b} – {window.last:%-d %b} · by {window.grain}",
         "collected_ago_min": ago,
+        "learn": learn.summary(),
         "charts": _charts(data),
     }
     return render(request, "core/metrics.html", context)
