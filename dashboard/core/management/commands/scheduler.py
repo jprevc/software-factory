@@ -44,6 +44,7 @@ class Command(BaseCommand):
         prog.add_argument("note", help="what was confirmed")
         done = sub.add_parser("complete", help="worker: report the Task finished", description="Called by a worker when its Task has finished.")
         done.add_argument("task", type=int, help="id of the Task that finished")
+        done.add_argument("--result", default="", help="what the Task hands back; a Sweep's findings as JSON")
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Does the chosen action; `run` first checks surviving workers, then keeps passing until stopped."""
@@ -72,7 +73,7 @@ class Command(BaseCommand):
         elif action == "progress":
             scheduler.record_progress(task, options["note"])
         elif action == "complete":
-            scheduler.complete(task)
+            scheduler.complete(task, result=options["result"])
 
     def _run(self, once: bool, interval: int) -> None:
         """Checks surviving workers before anything replays, then passes every `interval` seconds."""
