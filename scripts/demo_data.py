@@ -17,6 +17,7 @@ from core.models import (
     Experiment,
     ExperimentAssignment,
     HostState,
+    Investigation,
     Report,
     Run,
     Task,
@@ -179,4 +180,17 @@ for index in range(12):
         findings=[{"review": "own", "disposition": "accepted", "validation": "confirmed", "judgment": "agree"}] if index % 3 == 0 else [],
         spans=[{"start": (accepted - timedelta(days=2)).isoformat(), "end": (accepted - timedelta(days=2) + timedelta(hours=2 + index % 3)).isoformat()}],
         consumption=[{"tokens": 40000 + index * 1000}] if index % 4 else [],
+    )
+
+# Investigations: the model long predates the page, so both sides can load it.
+investigation_task = Task.objects.create(repo="demo/shop", number=300, request_id="issue", title="Cache the category tree")
+for area, outcome, why, days, link in [
+    ("catalog/", "proposed", "Repeated slow category queries; a cache is reversible.", 2, investigation_task),
+    ("checkout/", "asked", "Dropping the legacy payment flow is a one-way door.", 1, None),
+    ("docs/", "dismissed", "The wording differs but nothing is wrong.", 5, None),
+    ("emails/", "nothing", "Nothing useful found at this revision.", 9, None),
+]:
+    Investigation.objects.create(
+        repo="demo/shop", area=area, revision="3f9c2ab71d0e", evidence_hash=area, outcome=outcome, reason=why,
+        created_at=now - timedelta(days=days), task=link, question="Drop the legacy payment flow?" if outcome == "asked" else "",
     )

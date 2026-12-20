@@ -1,0 +1,19 @@
+{% extends "core/base.html" %}
+{% block content %}
+<p>What each Sweep looked at, kept privately: the outcome, the reason in plain words and where it led. "Nothing useful" is a result too. An area may be looked at again from the date shown, or sooner if its evidence changes.</p>
+{% if not rows %}<p class="empty">No Investigations yet. A Sweep records one each time it looks at an area.</p>{% else %}
+<table>
+  <thead><tr><th scope="col">Repo</th><th scope="col">Area</th><th scope="col">Outcome</th><th scope="col">Reason</th><th scope="col">Evidence revision</th><th scope="col">Looked at</th><th scope="col">May be revisited</th><th scope="col">Led to</th></tr></thead>
+  <tbody>{% for row in rows %}{% with inv=row.inv %}<tr>
+    <th scope="row">{{ inv.repo }}</th>
+    <td>{{ inv.area }}</td>
+    <td>{{ inv.outcome }}</td>
+    <td>{{ inv.reason }}</td>
+    <td><code>{{ inv.revision|default:"unknown"|slice:":10" }}</code></td>
+    <td>{{ inv.created_at|date:"j M Y" }}</td>
+    <td>{{ row.revisit|date:"j M Y" }}</td>
+    <td>{% if row.task_url %}<a href="{{ row.task_url }}">{{ inv.task.repo }}#{{ inv.task.number }}</a>{% elif row.waiting %}<a href="/">Inbox: {{ inv.question }}</a>{% else %}–{% endif %}</td>
+  </tr>{% endwith %}{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endblock %}
