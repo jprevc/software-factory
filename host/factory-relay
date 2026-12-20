@@ -56,8 +56,17 @@ def print_log_line(*a: object) -> None:
     print(*a, flush=True)
 
 
+class TransientError(RuntimeError):
+    """A failure that a later run is expected to recover from: an HTTP 5xx answer, a network error or a timeout."""
+
+
+def is_transient(e: BaseException) -> bool:
+    """True when the error is a TransientError, or a RuntimeError whose message carries an HTTP 5xx status."""
+    return isinstance(e, TransientError) or (isinstance(e, RuntimeError) and re.search(r"HTTP 5\d\d\b", str(e)) is not None)
+
+
 def request_json(method: str, url: str, token: str, body: Mapping[str, Any] | None = None) -> Any:
-    """Returns the JSON an HTTP request is answered with, or None for an empty answer; raises RuntimeError with the status on an HTTP error."""
+    """Returns the JSON an HTTP request is answered with, or None for an empty answer; raises TransientError on an HTTP 5xx, a network error or a timeout, and RuntimeError with the status on any other HTTP error."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {token}")
@@ -69,7 +78,10 @@ def request_json(method: str, url: str, token: str, body: Mapping[str, Any] | No
             raw = r.read()
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
-        raise RuntimeError(f"{method} {url.split('?')[0]}: HTTP {e.code} {detail}") from None
+        msg = f"{method} {url.split('?')[0]}: HTTP {e.code} {detail}"
+        raise (TransientError(msg) if e.code >= 500 else RuntimeError(msg)) from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise TransientError(f"{method} {url.split('?')[0]}: {type(e).__name__}: {e}") from None
     return json.loads(raw) if raw else None
 
 
@@ -523,7 +535,8 @@ def main() -> int:
     try:
         check_retros(cfg, gh, state)
     except Exception as e:
-        failed = True
+        # The retro check is idempotent and retries on the next run: a GitHub hiccup is logged, not alerted.
+        failed = failed or not is_transient(e)
         print_log_line(f"retro: {type(e).__name__}: {e}")
     if not DRY:
         tmp = STATE_FILE.with_suffix(".tmp")

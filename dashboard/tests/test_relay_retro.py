@@ -79,3 +79,17 @@ def test_a_transient_github_outage_in_the_retro_check_does_not_fail_the_run(monk
         raise RuntimeError("GET https://api.github.com/repos/o/app/pulls: HTTP 503 Service Unavailable")
     monkeypatch.setattr(relay, "request_json", outage)
     assert relay.main() == 0
+
+
+def test_a_non_transient_failure_in_the_retro_check_still_fails_the_run(monkeypatch: Any, tmp_path: Path) -> None:
+    (tmp_path / "apps.json").write_text('{"apps": [], "board": "o/board"}')
+    (tmp_path / "glitchtip-token").write_text("g")
+    monkeypatch.setattr(relay, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(relay, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(relay, "STATE_FILE", tmp_path / "state" / "relay.json")
+    monkeypatch.setattr(relay, "DEPLOY_LOCK", tmp_path / "deploy.lock")
+    monkeypatch.setattr(relay, "github_token", lambda: "t")
+    def bad(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("GET https://api.github.com/x: HTTP 403 Forbidden")
+    monkeypatch.setattr(relay, "check_retros", bad)
+    assert relay.main() == 1
