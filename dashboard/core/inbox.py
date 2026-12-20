@@ -18,7 +18,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from . import scheduler, sessions
+from . import gate, scheduler, sessions
 from .collect import bump_stamp
 from .models import (
     AuditEntry,
@@ -160,6 +160,15 @@ def _rollout_seen() -> list[Seen]:
     return out
 
 
+def _gate_seen() -> list[Seen]:
+    """Discovery paused by the Stage 5 gate itself: one entry, in fixed words naming the failed item."""
+    why = gate.reason()
+    if not why:
+        return []
+    return [Seen("gate:pause", "failure", title="Discovery was paused: a Stage 5 gate item failed",
+                 summary="Existing Tasks and PRs carry on. Resume discovery on the Tasks tab once you have settled it.", material=why)]
+
+
 def look(now: datetime) -> list[Seen]:
     """Everything that needs the Owner right now."""
     seen = [s for t in Task.objects.filter(status=Task.Status.RUNNING) if (s := _task_seen(t))]
@@ -168,7 +177,7 @@ def look(now: datetime) -> list[Seen]:
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
     seen += [_claim_seen(c) for c in WorkClaim.objects.filter(status=WorkClaim.Status.RECONCILING)]
     seen += [_verification_seen(v) for v in Verification.objects.filter(followup="owner", concluded_at__gt=now - OUTCOME_SHOWN).select_related("task")]
-    return seen + _rollout_seen()
+    return seen + _rollout_seen() + _gate_seen()
 
 
 def _signature(s: Seen) -> str:

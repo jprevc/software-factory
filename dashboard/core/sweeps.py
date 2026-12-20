@@ -1,6 +1,6 @@
 """Sweeps in the scheduler loop: queue each repo's Sweep when due, and route what a finished Sweep found.
 
-Discovery is off until the Owner sets `FACTORY_DISCOVERY`, so nothing here changes a running factory by being merged. It is JSON:
+Discovery is off until the Owner sets `FACTORY_DISCOVERY` and the rollout (`gate`) turns it on for a repo, so nothing here changes a running factory by being merged. It is JSON:
 `{"owner": "login", "trusted": ["login"], "repos": {"owner/app": {"every_hours": 24, "budget": 5, ...}}}`, each repo's object read by
 `discovery.Config.from_json`. A Sweep's worker hands back its findings as `Task.result`, JSON like
 `{"revision": "<sha>", "opportunities": [{"area": "...", "kind": "technical", "impact": 0.7, "evidence_strength": 0.8, "number": 12,
@@ -15,7 +15,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from . import discovery, initiative
+from . import discovery, gate, initiative
 from .discovery import Config, Opportunity
 from .models import Task
 
@@ -45,8 +45,8 @@ def load_settings(*, raw: str | None = None) -> Settings:
 
 
 def queue_due(settings: Settings, *, now: datetime) -> list[Task]:
-    """Queues a Sweep for each configured repo whose schedule is due; none while discovery is paused."""
-    return [t for repo, cfg in settings.repos.items() if (t := discovery.queue_sweep(repo, cfg, now=now)) is not None]
+    """Queues a Sweep for each configured repo whose schedule is due and that the rollout turned discovery on for (`gate`); none while discovery is paused."""
+    return [t for repo, cfg in settings.repos.items() if gate.is_on(repo) and (t := discovery.queue_sweep(repo, cfg, now=now)) is not None]
 
 
 def _opportunity(raw: dict[str, Any]) -> Opportunity:

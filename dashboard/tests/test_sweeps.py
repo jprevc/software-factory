@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from core import initiative, scheduler, sweeps
 from core.discovery import Config
-from core.models import InboxEntry, Investigation, Task
+from core.models import DiscoveryRepo, InboxEntry, Investigation, Task
 
 pytestmark = pytest.mark.django_db
 REPO = "jprevc/app"
@@ -16,6 +16,8 @@ OWNER = "jprevc"
 
 def settings(**kw: object) -> sweeps.Settings:
     cfg = Config(**kw)  # type: ignore[arg-type]
+    for repo in (REPO, LIB):  # the rollout turned discovery on for both
+        DiscoveryRepo.objects.get_or_create(repo=repo, defaults={"enabled_at": timezone.now()})
     return sweeps.Settings(OWNER, (), {REPO: cfg, LIB: cfg})
 
 

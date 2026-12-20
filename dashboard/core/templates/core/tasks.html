@@ -22,6 +22,10 @@
     <thead><tr><th scope="col">Repo</th>{% for r in rollout.0.routes %}<th scope="col">{{ r.route }}</th>{% endfor %}</tr></thead>
     <tbody>{% for entry in rollout %}<tr><td>{{ entry.repo }}</td>{% for r in entry.routes %}<td>{{ r.label }}{% if r.state == "proving" %} ({{ r.clean_runs }} clean){% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
   </table>{% endif %}
+  <h3>Stage 5 gate</h3>
+  <p>{% if gate_repos %}Discovery is on for {{ gate_repos|join:", " }}.{% else %}Discovery is not on for any repo yet: a repo gets it once its triage and steward routes are proven.{% endif %}</p>
+  {% if gate_reason %}<p class="banner">{{ gate_reason }}</p>{% endif %}
+  <ul class="gate">{% for item in gate %}<li>{{ item.label }}: <strong>{% if item.state == "passing" %}Passing{% elif item.state == "failing" %}Failing{% else %}Waiting{% endif %}</strong></li>{% endfor %}</ul>
 </section>
 {% if not tasks %}<p class="empty">No Tasks yet. An Owner request on a GitHub issue queues one here.</p>{% else %}
 <table>

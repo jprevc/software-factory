@@ -76,7 +76,7 @@ def pause_discovery() -> None:
 
 def resume_discovery() -> None:
     """Lets discovered work start again."""
-    SchedulerControl.objects.update_or_create(pk=1, defaults={"discovery_paused": False})
+    SchedulerControl.objects.update_or_create(pk=1, defaults={"discovery_paused": False, "discovery_reason": ""})
 
 
 def _hold(cfg: Config, source: Task | None, now: datetime, *, linking: bool = False) -> str:
