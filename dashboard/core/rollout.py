@@ -94,6 +94,25 @@ def set_enabled(on: bool) -> None:
     bump_stamp()
 
 
+def outside_failing() -> list[str]:
+    """The names of the outside checks that failed last time. The rollout and the retirement (#440) wait while this is not empty."""
+    row = RolloutControl.objects.filter(pk=1).first()
+    return list(row.outside) if row else []
+
+
+def record_outside(failing: list[str]) -> bool:
+    """Stores the outside checks' verdict. A failure switches the rollout off and it stays off until the Owner turns it on; a pass only clears the entry.
+
+    Returns whether the rollout was paused by this call.
+    """
+    names = sorted(set(failing))
+    ctl = control()
+    paused = bool(names) and ctl.enabled
+    RolloutControl.objects.filter(pk=1).update(outside=names, **({"enabled": False} if names else {}))
+    bump_stamp()
+    return paused
+
+
 def resume_route(route: str) -> bool:
     """The Owner lets a held route start again on every repo, from waiting. Returns whether it was held."""
     ctl = control()
@@ -140,6 +159,8 @@ def _can_start(row: RolloutRoute, ctl: RolloutControl, repos: list[str], *, supp
     """Why this waiting item may not start yet, or "" when it may."""
     if row.route in ctl.held:
         return "held"
+    if ctl.outside:
+        return "outside"
     if supported is not None and row.route not in supported:
         return "unsupported"
     if row.route in GLOBAL_ITEMS:

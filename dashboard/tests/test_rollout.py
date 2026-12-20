@@ -500,3 +500,35 @@ def test_the_boards_variable_is_written_where_apps_json_names_the_board(tmp_path
         ports.variable_repo(FACTORY_REPO, "board")  # no apps.json: never write it onto a repo the Board does not read
     path.write_text('{"board": "jprevc/the-board", "apps": []}')
     assert ports.variable_repo(FACTORY_REPO, "board") == BOARD
+
+
+def test_a_failed_outside_check_pauses_the_rollout_and_opens_one_inbox_entry() -> None:
+    from django.core.management import call_command
+
+    on()
+    call_command("outside_check", "ping-unsigned", "branch-protection")
+    assert not rollout.is_enabled()
+    assert rollout.outside_failing() == ["branch-protection", "ping-unsigned"]
+    open_entries = InboxEntry.objects.filter(resolved_at=None, key="rollout:outside")
+    assert open_entries.count() == 1 and open_entries[0].urgent
+    call_command("outside_check", "ping-unsigned")  # a repeat is the same entry
+    assert InboxEntry.objects.filter(key="rollout:outside").count() == 1
+
+
+def test_a_passing_outside_check_clears_the_entry_but_leaves_the_rollout_off_for_the_owner() -> None:
+    from django.core.management import call_command
+
+    on()
+    call_command("outside_check", "ping-unsigned")
+    call_command("outside_check")
+    assert rollout.outside_failing() == []
+    assert not rollout.is_enabled()
+    assert not InboxEntry.objects.filter(key="rollout:outside", resolved_at=None).exists()
+
+
+def test_a_route_does_not_start_while_an_outside_check_fails() -> None:
+    from core.models import RolloutControl
+
+    row = RolloutRoute.objects.create(repo="o/lead-finder", route="triage")
+    RolloutControl.objects.update_or_create(pk=1, defaults={"outside": ["x"]})
+    assert rollout._can_start(row, rollout.control(), ["o/lead-finder"]) == "outside"

@@ -99,6 +99,14 @@ Before it deploys, `factory-autodeploy` lists the first-parent commits between t
 
 The deploy command gets `FACTORY_DEPLOY_SHAS="<owner/repo>=<sha> ..."` and should deploy exactly those. `deploy-factory-dashboard`, `deploy-pursegraph` and `deploy-listing-watch` all do: each fast-forwards its checkout to the sha named for its repo, and to the branch head only when run by hand without the variable. `scripts/test-autodeploy` covers it with stubbed GitHub and ntfy.
 
+## factory-outside-check: only the signed Ping answers, and the boundaries hold
+
+Two halves (Stage 8, criterion 3). `factory-outside-check probe` runs **hosted** (`outside-check.yml`, daily) with the Ping's address in the repo secret `FACTORY_PING_URL`: an unsigned request and a wrongly signed one must be refused with `403`, every other path must not answer, and the dashboard, SSH and database ports must not accept a connection (ADR 0013). `factory-outside-check host` runs on bosgame (`factory-outside-check.timer`, daily, after the probe): agent token roles never hold `workflows` and nothing beyond ADR 0014's list, each default branch lets only the Owner push (so only the Owner merges), hosted CI runs, `factory-autodeploy` is not paused, and the latest hosted probe run passed. A check that cannot run counts as FAIL.
+
+Output is `PASS name` or `FAIL name`: never an address, port, token or response. Any FAIL calls `manage.py outside_check <names>`, which switches the rollout off (so neither the rollout nor the retirement, #444 and #440, goes on), keeps `rollout.outside_failing()` for them to read, and opens one urgent inbox entry. A later pass clears the entry; the Owner turns the rollout back on.
+
+Setup, by the Owner: `ln -sf` `host/factory-outside-check` into `~/.local/bin/`, link `host/systemd/factory-outside-check.{service,timer}` into `~/.config/systemd/user/` and `systemctl --user enable --now factory-outside-check.timer`. Set the secret `FACTORY_PING_URL` on this repo to the Ping's full URL, from bosgame's own config.
+
 ## factory-backup: encrypted off-host backups
 
 `factory-backup run` (nightly, `factory-backup.timer`) takes SQLite's online backup of the dashboard database, copies the config directories (`factory-relay`, `factory-dashboard`, `factory-ping`, `factory-backup` under `~/.config`), adds a manifest of row counts and sha256s, encrypts it to a gpg **public** key and copies it off-host with `rclone`. The private key never lives on bosgame, so a restore needs the Owner's key, `gpg` and this script, nothing from the lost host.

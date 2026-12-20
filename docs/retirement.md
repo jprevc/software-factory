@@ -101,6 +101,9 @@ Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/fa
 |---|---|---|
 | `check.yml#check` | Runs `scripts/check` and `actionlint` on every push and PR. | **keep** |
 
+| `outside-check.yml cron 30 5 * * *` | Daily trigger (also `workflow_dispatch`). | **keep** |
+| `outside-check.yml#probe` | Probes bosgame from outside: only the signed Ping answers (ADR 0013). It has to run outside the host, so it can't be local. | **keep** |
+
 Also kept, by design and not as workflows: deployment (`factory-autodeploy` from the Owner's merge), and signed notifications (`factory-ping`, `factory-failed@`).
 
 ## Variables
@@ -114,6 +117,7 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 
 | Name | Used by | Replacement | Status |
 |---|---|---|---|
+| `FACTORY_PING_URL` | `outside-check.yml` | None: the probe's whole point is the view from outside. | **keep** |
 | `CLAUDE_CODE_OAUTH_TOKEN` | every agent job | The executor's own login on the host. | to transfer with its jobs |
 | `FACTORY_APP_ID` | agent jobs, `update.yml`, sweeps, Board | `host/factory-mint` mints tokens on the host. | to transfer with its jobs |
 | `FACTORY_APP_KEY` | same as `FACTORY_APP_ID` | The key stays with the Owner's `factory-mint` (ADR 0014). | to transfer with its jobs |
