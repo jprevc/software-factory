@@ -10,14 +10,26 @@ inputs:
     default: ""
   app-key:
     default: ""
+  read-only:
+    description: "Ask for issues and pull requests (read) only: for an agent that investigates and publishes nothing."
+    default: "false"
 outputs:
   token:
-    value: ${{ steps.app.outputs.token }}
+    value: ${{ steps.app.outputs.token || steps.read.outputs.token }}
 runs:
   using: composite
   steps:
+    - id: read
+      if: inputs.read-only == 'true' && inputs.app-id != '' && inputs.app-key != ''
+      continue-on-error: true
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-key }}
+        permission-pull-requests: read
+        permission-issues: read
     - id: app
-      if: inputs.app-id != '' && inputs.app-key != ''
+      if: inputs.read-only != 'true' && inputs.app-id != '' && inputs.app-key != ''
       continue-on-error: true
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
@@ -29,7 +41,7 @@ runs:
         permission-actions: read
     - shell: bash
       env:
-        TOKEN: ${{ steps.app.outputs.token }}
+        TOKEN: ${{ steps.app.outputs.token || steps.read.outputs.token }}
       run: |
         [[ -n $TOKEN ]] && echo "pushing as the factory's GitHub App" \
           || echo "::warning::no factory app token, so the agent pushes as the Claude GitHub App"

@@ -16,6 +16,9 @@ inputs:
   model:
     description: The repo's vars.FACTORY_MODEL (opus, sonnet, haiku or empty for the account default).
     default: ""
+  gh-read-token:
+    description: "A token that can only read issues and pull requests of this repo (factory-app-token with read-only). With it the agent may run gh and holds this token, never github-token. Empty: gh stays denied."
+    default: ""
   allowed-bots:
     description: Bots whose events may start the run (the factory's own app files incidents and reports).
     default: ""
@@ -36,6 +39,23 @@ runs:
       uses: jprevc/software-factory/.github/actions/factory-model@main
       with:
         model: ${{ inputs.model }}
+    # gh is denied unless the caller gave a read-only token. Then it is that token, set in the agent's own environment,
+    # that the agent's gh uses: it can read issues and PRs and nothing else, so a write attempt is a 403. `gh auth`
+    # and `git push` stay denied. The workflow's own write token never reaches the agent's environment.
+    - id: settings
+      shell: bash
+      env:
+        READ_TOKEN: ${{ inputs.gh-read-token }}
+      run: |
+        echo "::add-mask::$READ_TOKEN"
+        expires=$(date -u -d '+50 minutes' +%Y-%m-%dT%H:%M:%SZ)
+        s=$(jq -cn --arg t "$READ_TOKEN" --arg e "$expires" '
+          {attribution: {commit: "", pr: ""}, includeCoAuthoredBy: false,
+           env: ({CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"} + (if $t == "" then {} else
+                 {GH_TOKEN: $t, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", FACTORY_GH_READ_EXPIRES: $e} end)),
+           permissions: {deny: ["AskUserQuestion", (if $t == "" then "Bash(gh:*)" else "Bash(gh auth:*)" end),
+                                "Bash(git push:*)", "Bash(git remote:*)", "Bash(env)", "Bash(printenv:*)"]}}')
+        echo "json=$s" >> "$GITHUB_OUTPUT"
     - id: claude
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
       with:
@@ -55,19 +75,4 @@ runs:
         # The agent only commits. The workflow pushes, opens the PR and posts on the board.
         # No background tasks: a headless session that ends its turn with a subagent or shell still running
         # loses that work and prints no FACTORY_RESULT (pursegraph #264). Foreground subagents still work.
-        settings: |
-          {
-            "attribution": {"commit": "", "pr": ""},
-            "includeCoAuthoredBy": false,
-            "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
-            "permissions": {
-              "deny": [
-                "AskUserQuestion",
-                "Bash(gh:*)",
-                "Bash(git push:*)",
-                "Bash(git remote:*)",
-                "Bash(env)",
-                "Bash(printenv:*)"
-              ]
-            }
-          }
+        settings: ${{ steps.settings.outputs.json }}
