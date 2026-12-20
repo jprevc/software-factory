@@ -19,8 +19,8 @@
   {% for repo in rollout_paused %}<form method="post" action="{% url 'rollout-control' %}"><p class="banner">The rollout is paused on {{ repo }}: its reconcile list needs you.</p>
     <input type="hidden" name="action" value="resume-repo"><input type="hidden" name="target" value="{{ repo }}"><button>Resume {{ repo }}</button></form>{% endfor %}
   {% if rollout %}<table>
-    <thead><tr><th scope="col">Repo</th>{% for r in rollout.0.routes %}<th scope="col">{{ r.route }}</th>{% endfor %}</tr></thead>
-    <tbody>{% for entry in rollout %}<tr><td>{{ entry.repo }}</td>{% for r in entry.routes %}<td>{{ r.label }}{% if r.state == "proving" %} ({{ r.clean_runs }} clean){% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    <thead><tr><th scope="col">Repo</th><th scope="col">Items</th></tr></thead>
+    <tbody>{% for entry in rollout %}<tr><td>{{ entry.repo }}</td><td>{% for r in entry.routes %}{{ r.route }}: {{ r.label }}{% if r.state == "proving" %} ({{ r.clean_runs }} clean){% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}</td></tr>{% endfor %}</tbody>
   </table>{% endif %}
   <h3>Stage 5 gate</h3>
   <p>{% if gate_repos %}Discovery is on for {{ gate_repos|join:", " }}.{% else %}Discovery is not on for any repo yet: a repo gets it once its triage and steward routes are proven.{% endif %}</p>

@@ -909,7 +909,7 @@ class RolloutRoute(models.Model):
         ROLLED_BACK = "rolled_back"
 
     repo = models.CharField(max_length=100)
-    route = models.CharField(max_length=12)
+    route = models.CharField(max_length=24)
     state = models.CharField(max_length=12, choices=State.choices, default=State.WAITING)
     step = models.CharField(max_length=12, default="")  # the side effect begun and not yet confirmed, so a restart repeats it (all are idempotent)
     clean_runs = models.PositiveIntegerField(default=0)
@@ -932,7 +932,7 @@ class RolloutRun(models.Model):
 
     source_id = models.CharField(max_length=80, unique=True)  # the executor's own id, so reading its file twice counts once
     repo = models.CharField(max_length=100)  # "*" for a poll that failed before it reached any repo
-    route = models.CharField(max_length=12)
+    route = models.CharField(max_length=24)
     key = models.CharField(max_length=120, default="")  # the executor's ledger key for the work: the same key twice is a duplicate dispatch
     outcome = models.CharField(max_length=10)  # done, stuck, failed or duplicate
     wake_seconds = models.FloatField(null=True)  # GitHub event to local dispatch, when a wake started it (Stage 4 measurement)

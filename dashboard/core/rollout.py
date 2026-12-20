@@ -22,9 +22,15 @@ from django.db import IntegrityError
 
 from . import config, learn
 from .collect import bump_stamp
+from .local import FACTORY_REPO
 from .models import RolloutControl, RolloutRoute, RolloutRun
 
-ROUTES = ("triage", "steward", "implement")
+ROUTES = ("triage", "steward", "implement", "update")  # per repo, in this order; `update` is the push trigger of the branch updater
+GLOBAL_ITEMS = ("sweep", "board")  # once for the factory, on FACTORY_REPO, after every repo's routes have settled
+ITEMS = (*ROUTES, *GLOBAL_ITEMS)
+KINDS = {"triage": "route", "steward": "route", "implement": "route", "update": "route", "sweep": "schedule", "board": "together"}
+# `sweep` is the nightly pitch sweep and the security sweep: two workflows over the same repo list that move as one item. `board` is the Board's
+# route job with its incident triage, implementation, audit and retrospective, which share one trigger and one set of credentials.
 LEAD = "lead-finder"
 VARIABLE = "FACTORY_LOCAL_ROUTES"
 STATES = {"waiting": "Waiting", "cutting_over": "Cutting over", "proving": "Proving", "proven": "Proven", "rolled_back": "Rolled back"}
@@ -32,6 +38,7 @@ _SAFE = re.compile(r"reconcile: #(\d+): agent-working was left on")
 _BRANCH = re.compile(r"reconcile: agent/\d+: a branch with no PR")
 _NOTHING = "reconcile: nothing was left mid-way"
 _PENDING = re.compile(r"pending: PR #(\d+) keeps its unanswered Owner feedback")
+INVENTORY_DOC = "docs/retirement.md"
 RUN_TIMEOUT = 3900  # a cutover waits up to an hour for the hosted jobs of the route
 
 
@@ -63,6 +70,9 @@ class Ports(Protocol):
 
     def outcomes(self) -> list[dict[str, Any]]:
         """The executor's record of its local runs, oldest first."""
+
+    def supported(self) -> list[str]:
+        """The items the executor can take over; one it does not list waits instead of being cut over and refused."""
 
 
 def control() -> RolloutControl:
@@ -110,14 +120,34 @@ def _is_lead(repo: str) -> bool:
     return repo.split("/")[-1].lower() == LEAD
 
 
+def _scope(repo: str, item: str) -> str:
+    """The repo an item's row and variable live on: a per-repo route on its repo, a global item on the factory's own repo."""
+    return FACTORY_REPO if item in GLOBAL_ITEMS else repo
+
+
 def _row(repo: str, route: str) -> RolloutRoute:
     return RolloutRoute.objects.get_or_create(repo=repo, route=route)[0]
 
 
-def _can_start(row: RolloutRoute, ctl: RolloutControl, repos: list[str]) -> str:
-    """Why this waiting route may not start yet, or "" when it may."""
+def _settled(row: RolloutRoute) -> bool:
+    return row.state in (RolloutRoute.State.PROVEN, RolloutRoute.State.ROLLED_BACK)
+
+
+def _can_start(row: RolloutRoute, ctl: RolloutControl, repos: list[str], *, supported: set[str] | None = None) -> str:
+    """Why this waiting item may not start yet, or "" when it may."""
     if row.route in ctl.held:
         return "held"
+    if supported is not None and row.route not in supported:
+        return "unsupported"
+    if row.route in GLOBAL_ITEMS:
+        if RolloutRoute.objects.filter(repo=FACTORY_REPO, paused=True).exists():
+            return "paused"
+        before = GLOBAL_ITEMS[: GLOBAL_ITEMS.index(row.route)]
+        if any(not _settled(r) for r in RolloutRoute.objects.filter(repo=FACTORY_REPO, route__in=before)):
+            return "earlier"
+        if any(not _settled(_row(r, route)) for r in repos for route in ROUTES):
+            return "repos"  # a schedule or the Board moves after every repo's routes: one authority at a time
+        return ""
     if RolloutRoute.objects.filter(repo=row.repo, paused=True).exists():
         return "paused"
     earlier = ROUTES[: ROUTES.index(row.route)]
@@ -135,12 +165,12 @@ def ingest(ports: Ports) -> int:
     new = 0
     for rec in ports.outcomes():
         try:
-            source_id, repo, route = str(rec["id"])[:80], str(rec["repo"])[:100], str(rec["route"])[:12]
+            source_id, repo, route = str(rec["id"])[:80], str(rec["repo"])[:100], str(rec["route"])[:24]
             at = datetime.fromisoformat(str(rec["at"]))
             outcome = str(rec["outcome"])
         except (KeyError, ValueError):
             continue
-        if route not in ROUTES or outcome not in ("done", "stuck", "failed") or RolloutRun.objects.filter(source_id=source_id).exists():
+        if route not in ITEMS or outcome not in ("done", "stuck", "failed") or RolloutRun.objects.filter(source_id=source_id).exists():
             continue
         key = str(rec.get("key") or "")[:120]
         wake = rec.get("wake")
@@ -264,6 +294,8 @@ def step(*, ports: Ports | None = None) -> None:
     for repo in repos:
         for route in ROUTES:
             _row(repo, route)
+    for item in GLOBAL_ITEMS:
+        _row(FACTORY_REPO, item)
     ingest(ports)
     for row in RolloutRoute.objects.filter(step="rollback"):  # a restart in the middle of a rollback finishes it first
         _finish_rollback(row, ports)
@@ -271,15 +303,12 @@ def step(*, ports: Ports | None = None) -> None:
     ctl = control()
     for row in RolloutRoute.objects.filter(state=State.CUTTING_OVER, paused=False).order_by("id"):  # a restart in the middle of a cutover repeats it
         _cut_over(row, ports)
-    for repo in repos:  # at most one new route starts per pass, so one thing at a time is judged
-        started = False
-        for route in ROUTES:
-            row = _row(repo, route)
-            if row.state == State.WAITING and not _can_start(row, ctl, repos):
-                _cut_over(row, ports)
-                started = True
-                break
-        if started:
+    supported = set(ports.supported())
+    targets = [(repo, route) for repo in repos for route in ROUTES] + [(FACTORY_REPO, item) for item in GLOBAL_ITEMS]
+    for repo, route in targets:  # at most one new item starts per pass, so one thing at a time is judged
+        row = _row(repo, route)
+        if row.state == State.WAITING and not _can_start(row, ctl, repos, supported=supported):
+            _cut_over(row, ports)
             break
     bump_stamp()
 
@@ -289,12 +318,46 @@ def board() -> list[dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for row in RolloutRoute.objects.all():
         entry = out.setdefault(row.repo, {"repo": row.repo, "routes": [], "paused": ""})
-        entry["routes"].append({"route": row.route, "state": row.state, "label": STATES[row.state], "clean_runs": row.clean_runs, "reason": row.reason, "note": row.note})
+        entry["routes"].append({"route": row.route, "kind": KINDS[row.route], "state": row.state, "label": STATES[row.state], "clean_runs": row.clean_runs, "reason": row.reason, "note": row.note})
         if row.paused:
             entry["paused"] = row.reason
     for entry in out.values():
-        entry["routes"].sort(key=lambda r: ROUTES.index(r["route"]))
+        entry["routes"].sort(key=lambda r: ITEMS.index(r["route"]))
     return sorted(out.values(), key=lambda e: (not _is_lead(e["repo"]), e["repo"]))
+
+
+# ---- the inventory follows the rollout ----
+
+_GROUP = re.compile(r"<!-- rollout: ([\w, -]+) -->")
+_STATUS = re.compile(r"Status: \*\*(?:transferred|to transfer)\*\*")
+
+
+def authority(item: str) -> str:
+    """Who runs the item now: `local` when every repo that has it proved it, else `hosted`. One answer for each item, never both."""
+    rows = list(RolloutRoute.objects.filter(route=item))
+    return "local" if rows and all(r.state == RolloutRoute.State.PROVEN for r in rows) else "hosted"
+
+
+def sync_inventory(text: str) -> str:
+    """Rewrites the status of each group in docs/retirement.md from the rollout's state.
+
+    A group is a heading followed by `<!-- rollout: item[, item] -->`; it reads **transferred** when every item in it is local.
+    A group without the marker, or one the rollout has no row for, keeps what the Owner wrote.
+    """
+    out = []
+    items: list[str] = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("#"):
+            items = []
+        if m := _GROUP.search(line):
+            items = [x.strip() for x in m[1].split(",")]
+        elif items and _STATUS.search(line):
+            known = [i for i in items if RolloutRoute.objects.filter(route=i).exists()]
+            if known:
+                done = all(authority(i) == "local" for i in known)
+                line = _STATUS.sub(f"Status: **{'transferred' if done else 'to transfer'}**", line)
+        out.append(line)
+    return "".join(out)
 
 
 # ---- the real ports ----
@@ -342,6 +405,14 @@ class HostPorts:  # pragma: no cover - the live ports reach GitHub and the execu
             return subprocess.run([*_executor(), "release", repo, str(number)], capture_output=True, timeout=300).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
+
+    def supported(self) -> list[str]:
+        """What `factory-execute items` lists; an executor that has no such command takes the three routes it always had."""
+        try:
+            done = subprocess.run([*_executor(), "items"], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return list(ROUTES[:3])
+        return [x for x in done.stdout.split() if x in ITEMS] if done.returncode == 0 else list(ROUTES[:3])
 
     def outcomes(self) -> list[dict[str, Any]]:
         """The last records of the executor's outcome file."""

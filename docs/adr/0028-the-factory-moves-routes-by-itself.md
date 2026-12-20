@@ -19,3 +19,7 @@ Why: the Owner's time is the scarcest thing in the factory, and the checklist wa
 - `factory-execute` needs `release` and the outcome file readable by the dashboard's account (`FACTORY_EXECUTE_OUTCOMES`); `FACTORY_EXECUTE_COMMAND` names how the dashboard runs it (for example through `sudo -u factory-exec`).
 
 Supersedes the manual, Owner-run per-route cutover of `host/README.md` and the Owner checklist on #307. The Stage 4 gates in `docs/orchestration-plan.md` still hold; the rollout is how they are met.
+
+## Addendum (#437): the rest of the inventory
+
+The same steps now cover every inventory item marked "to transfer". Per repo, `update` (the branch updater's push trigger) follows `implement`. Once every repo's routes have settled, the factory's own repo takes `sweep` (the nightly pitch sweep and the security sweep, one item because they visit the same repos) and then `board` (the Board's route job with incident triage, implementation, audit and retrospective, which share one trigger). Each item has one authority: `FACTORY_LOCAL_ROUTES` lists it, or it is hosted. A schedule moves with no double run in its hour because the executor keys each run by item and hour (`sweep:<YYYY-MM-DDTHH>`) and the rollout rolls back on the first repeated key. An item the executor does not list in `factory-execute items` waits instead of being cut over and refused. `manage.py rollout_inventory --write` rewrites the statuses in `docs/retirement.md` from the rollout's state.
