@@ -64,3 +64,18 @@ def test_trusted_logins_are_still_quoted(monkeypatch: Any) -> None:
     for words in ("owner words", "app words", "steward words"):
         assert words in body
     assert "someone else" not in body
+
+
+def test_a_transient_github_outage_in_the_retro_check_does_not_fail_the_run(monkeypatch: Any, tmp_path: Path) -> None:
+    (tmp_path / "apps.json").write_text('{"apps": [{"name": "a", "repo": "o/app"}], "board": "o/board"}')
+    (tmp_path / "glitchtip-token").write_text("g")
+    monkeypatch.setattr(relay, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(relay, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(relay, "STATE_FILE", tmp_path / "state" / "relay.json")
+    monkeypatch.setattr(relay, "DEPLOY_LOCK", tmp_path / "deploy.lock")
+    monkeypatch.setattr(relay, "github_token", lambda: "t")
+    monkeypatch.setattr(relay, "check_runtime", lambda *a, **k: None)
+    def outage(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("GET https://api.github.com/repos/o/app/pulls: HTTP 503 Service Unavailable")
+    monkeypatch.setattr(relay, "request_json", outage)
+    assert relay.main() == 0
