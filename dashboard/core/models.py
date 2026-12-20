@@ -892,6 +892,7 @@ class RolloutControl(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1)
     enabled = models.BooleanField(default=False)
     held = models.JSONField(default=dict)  # route -> why it was rolled back; held on every repo until the Owner resumes it
+    outside = models.JSONField(default=list)  # names of the outside checks that failed last time (ADR 0013, 0014); empty when all passed
 
     def __str__(self) -> str:
         """Returns whether the rollout runs."""
