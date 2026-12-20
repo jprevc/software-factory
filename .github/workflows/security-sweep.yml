@@ -57,7 +57,7 @@ jobs:
   security-sweep:
     name: security-sweep (${{ matrix.repo }})
     needs: list
-    if: needs.list.outputs.repos != '[]'
+    if: needs.list.outputs.repos != '[]' && !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',sweep,')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
