@@ -34,6 +34,8 @@ Config, from the environment:
   FACTORY_EXECUTE_CPUS, _MEMORY, _PIDS, _WALL   bounds per container (2, 3g, 512, 3600 s): one at a time fits the account's cap
   FACTORY_EXECUTE_LOCAL_IMPLEMENT  the repos whose implementation is local, one per line (default ~/.config/factory-relay/local-implement):
                                 a `ready` verdict there also adds local-executor, so the hosted router leaves the issue to `run`
+  FACTORY_EXECUTE_OUTCOMES      the outcome file the dashboard's rollout reads (default: /var/lib/factory-outcomes when writable, else the state directory)
+  FACTORY_EXECUTE_SCHEDULER_SOCKET  the Owner's report socket (host/factory-scheduler-report); `factory-exec-run` sets it for the worker
   FACTORY_EXECUTE_SCHEDULER     the dashboard's `manage.py scheduler` command, as the sweep worker reports with it (default: uv run in this checkout's dashboard)
   FACTORY_EXECUTE_SWEEP_SLOTS   how many findings a Sweep may return (default 5)
   FACTORY_EXECUTE_STEWARD_BUDGET  the task budget in USD shared by every steward round of a PR (default 10)
@@ -50,11 +52,12 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -963,9 +966,20 @@ def outcome_of(result: str) -> str:
     return "stuck" if re.search(r"\bstuck\b", result.lower()) else "done"
 
 
+OUTCOMES_DIR = Path("/var/lib/factory-outcomes")
+
+
+def outcomes_file(state: Path) -> Path:
+    """Where the outcome lines go: $FACTORY_EXECUTE_OUTCOMES, else the group-readable directory host/factory-bootstrap makes
+    (the Owner's dashboard reads it without reaching the rest of this account's home), else the private state directory."""
+    if os.environ.get("FACTORY_EXECUTE_OUTCOMES"):
+        return Path(os.environ["FACTORY_EXECUTE_OUTCOMES"])
+    return OUTCOMES_DIR / "outcomes.jsonl" if os.access(OUTCOMES_DIR, os.W_OK) else state / "outcomes.jsonl"
+
+
 def record_outcome(state: Path, entry: dict[str, Any]) -> None:
     """Appends one line to the outcome file the dashboard's rollout reads: ids and counts, never a title, comment or log."""
-    path = state / "outcomes.jsonl"
+    path = outcomes_file(state)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     line = json.dumps({"id": f"{time.time_ns()}-{os.getpid()}", "at": dt.datetime.now(dt.UTC).isoformat(), **entry}, separators=(",", ":"))
     with path.open("a") as f:
@@ -1504,10 +1518,34 @@ def worker_argv(env: Mapping[str, str]) -> list[str]:
 
 
 def scheduler_command(*args: str) -> None:  # pragma: no cover - the live scheduler is an Owner step
-    """Reports to the dashboard's scheduler: `heartbeat`, `complete` or `fail`, by the command in $FACTORY_EXECUTE_SCHEDULER."""
+    """Reports to the dashboard's scheduler: `heartbeat`, `progress`, `complete` or `fail`.
+    As factory-exec (`factory-exec-run` sets $FACTORY_EXECUTE_SCHEDULER_SOCKET) it goes through the Owner's socket; otherwise
+    by the command in $FACTORY_EXECUTE_SCHEDULER. A report nobody acknowledged raises: a run that didn't report never counts as done."""
+    sock = os.environ.get("FACTORY_EXECUTE_SCHEDULER_SOCKET")
+    if sock:
+        send_scheduler_report(sock, args)
+        return
     base = shlex.split(os.environ.get("FACTORY_EXECUTE_SCHEDULER", "")) or [
         "uv", "run", "--no-sync", "--project", str(HERE.parent / "dashboard"), "python", str(HERE.parent / "dashboard/manage.py"), "scheduler"]
     subprocess.run([*base, *args], check=True, capture_output=True, text=True)
+
+
+def report_request(args: Sequence[str]) -> bytes:
+    """The one JSON object the Owner's receiver takes for `VERB TASK [--result|--reason TEXT | NOTE]`."""
+    verb, task, rest = args[0], args[1], list(args[2:])
+    text = rest[1] if len(rest) == 2 and rest[0] in ("--result", "--reason") else (rest[0] if len(rest) == 1 else "")
+    return json.dumps({"verb": verb, "task": task, "text": text}).encode()
+
+
+def send_scheduler_report(path: str, args: Sequence[str]) -> None:
+    """Sends one report over the socket and requires the Owner side's "+": anything else raises."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(120)
+        connection.connect(path)
+        connection.sendall(report_request(args))
+        connection.shutdown(socket.SHUT_WR)
+        if connection.recv(1) != b"+":
+            raise RuntimeError("the scheduler did not apply the report")
 
 
 def limits() -> dict[str, str]:
@@ -2888,6 +2926,14 @@ def selftest() -> int:
               worker_argv({"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": "0"}) == ["sweep", repo, "5"]
               and worker_argv({"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": "12"}) == ["fail", "5"]
               and stops(lambda: worker_argv({}), "no Task"))
+        check("a report is one bounded JSON object for the Owner's receiver",
+              json.loads(report_request(["fail", "5", "--reason", "why"])) == {"verb": "fail", "task": "5", "text": "why"}
+              and json.loads(report_request(["complete", "5", "--result", "{}"]))["text"] == "{}"
+              and json.loads(report_request(["heartbeat", "5"])) == {"verb": "heartbeat", "task": "5", "text": ""})
+        with tempfile.TemporaryDirectory() as odir:
+            check("outcomes go to the group-readable directory when this account can write it, else to the state directory",
+                  outcomes_file(Path(odir)) == Path(odir) / "outcomes.jsonl"
+                  and bool(os.environ.get("FACTORY_EXECUTE_OUTCOMES") or not os.access(OUTCOMES_DIR, os.W_OK)))
         check("a finding with a score out of range is dropped",
               sweep_opportunity(good("dashboard")) is not None and sweep_opportunity(good("dashboard", impact=True)) is None)
 

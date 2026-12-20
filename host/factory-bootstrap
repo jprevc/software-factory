@@ -10,7 +10,12 @@
 #     factory-exec (that account cannot read your home, so it cannot run the copy there);
 #   - /etc/sudoers.d/factory-deploy: the one line that lets you run that helper, and only that, as
 #     factory-exec without a password. Checked with visudo before it is put in place;
-#   - the poll-failure socket and its receiver in /etc/systemd/system, enabled.
+#   - the poll-failure socket and its receiver in /etc/systemd/system, enabled;
+#   - /usr/local/libexec/factory-exec-run and its sudoers lines: how the dashboard's scheduler runs the worker
+#     and the rollout's factory-execute commands as factory-exec, each argument checked, no environment passed
+#     but FACTORY_TASK_*;
+#   - /var/lib/factory-outcomes: where factory-exec writes the outcome lines, readable by your group only;
+#   - the scheduler-report socket and its receiver: how that worker reports a Task's end to your database.
 # Idempotent: a second run changes nothing and says so. Rerun it after a change to the helper, the wake queue
 # file or the system units (it says "changed" when it is needed). FACTORY_BOOTSTRAP_ROOT puts the files under
 # another directory and skips the systemctl and tmpfiles calls: the tests use it.
@@ -48,7 +53,15 @@ if real && [[ $DRY != --dry-run ]]; then $SUDO systemd-tmpfiles --create /etc/tm
 
 put "$HERE/factory-install-units" /usr/local/libexec/factory-install-units 755
 
-printf '%s ALL=(%s) NOPASSWD: /usr/local/libexec/factory-install-units *\n' "$OWNER" "$EXEC_ACCOUNT" >"$tmp/sudoers"
+put "$HERE/factory-exec-run" /usr/local/libexec/factory-exec-run 755
+run=/usr/local/libexec/factory-exec-run
+{
+  printf '%s ALL=(%s) NOPASSWD: /usr/local/libexec/factory-install-units *\n' "$OWNER" "$EXEC_ACCOUNT"
+  # Only the three Task values cross; sudo drops the rest of the Owner's environment and the wrapper checks each value.
+  printf 'Defaults:%s env_keep += "FACTORY_TASK_ID FACTORY_TASK_REPO FACTORY_TASK_NUMBER"\n' "$OWNER"
+  printf '%s ALL=(%s) NOPASSWD: %s worker, %s cutover *, %s rollback *, %s poll *, %s wake *, %s release *\n' \
+    "$OWNER" "$EXEC_ACCOUNT" "$run" "$run" "$run" "$run" "$run" "$run"
+} >"$tmp/sudoers"
 if command -v visudo >/dev/null; then
   visudo -cf "$tmp/sudoers" >/dev/null || { echo "factory-bootstrap: the sudoers line did not validate; nothing written" >&2; exit 1; }
 fi
@@ -57,11 +70,19 @@ put "$tmp/sudoers" /etc/sudoers.d/factory-deploy 440
 sed -e "s|/home/OWNER|$HOME|g" -e "s|User=OWNER|User=$OWNER|" "$HERE/systemd/system/factory-poll-failure@.service" >"$tmp/pf.service"
 put "$tmp/pf.service" /etc/systemd/system/factory-poll-failure@.service 644
 put "$HERE/systemd/system/factory-poll-failure.socket" /etc/systemd/system/factory-poll-failure.socket 644
+
+sed "s/ OWNERGROUP / $(id -gn) /" "$HERE/systemd/system/factory-outcomes.conf" >"$tmp/outcomes.conf"
+put "$tmp/outcomes.conf" /etc/tmpfiles.d/factory-outcomes.conf 644
+if real && [[ $DRY != --dry-run ]]; then $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/factory-outcomes.conf; fi
+
+sed -e "s|/home/OWNER|$HOME|g" -e "s|User=OWNER|User=$OWNER|" "$HERE/systemd/system/factory-scheduler-report@.service" >"$tmp/sr.service"
+put "$tmp/sr.service" /etc/systemd/system/factory-scheduler-report@.service 644
+put "$HERE/systemd/system/factory-scheduler-report.socket" /etc/systemd/system/factory-scheduler-report.socket 644
 if real && [[ $DRY != --dry-run ]]; then
   mkdir -p "$HOME/.local/state/factory-failed" "$HOME/.local/state/factory-relay"
   chmod 700 "$HOME/.local/state/factory-failed" "$HOME/.local/state/factory-relay"
   $SUDO systemctl daemon-reload
-  $SUDO systemctl enable --now factory-poll-failure.socket
+  $SUDO systemctl enable --now factory-poll-failure.socket factory-scheduler-report.socket
 fi
 
 verb=$([[ $DRY == --dry-run ]] && echo "would change" || echo "changed")

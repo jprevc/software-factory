@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply one worker report (heartbeat, progress, complete, fail) to the Owner's scheduler
+
+[Service]
+Type=oneshot
+User=OWNER
+EnvironmentFile=-/home/OWNER/.config/factory-relay/host.env
+ExecStart=/home/OWNER/.local/bin/factory-scheduler-report --receive
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=115
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
