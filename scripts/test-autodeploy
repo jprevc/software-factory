@@ -174,7 +174,7 @@ out=$(bs); expect '[[ $out == "factory-bootstrap: nothing to change" ]]' "second
 SF=$BR/etc/sudoers.d/factory-deploy
 expect '[[ $(grep -c "NOPASSWD" "$SF") == 2 ]] && ! grep -E "NOPASSWD: *ALL|ALL *$" "$SF" >/dev/null' "sudoers has more than the helper line and the run line: $(cat "$SF")"
 expect 'grep -qx "$(id -un) ALL=(factory-exec) NOPASSWD: /usr/local/libexec/factory-exec-run worker, /usr/local/libexec/factory-exec-run optins, /usr/local/libexec/factory-exec-run cutover \*, /usr/local/libexec/factory-exec-run rollback \*, /usr/local/libexec/factory-exec-run poll \*, /usr/local/libexec/factory-exec-run wake \*, /usr/local/libexec/factory-exec-run release \*" "$SF"' "run line wrong: $(cat "$SF")"
-expect 'grep -qx "Defaults:$(id -un) env_keep += \"FACTORY_TASK_ID FACTORY_TASK_REPO FACTORY_TASK_NUMBER\"" "$SF"' "env_keep wrong: $(cat "$SF")"
+expect 'grep -qx "Defaults:$(id -un) env_keep += \"FACTORY_TASK_ID FACTORY_TASK_REPO FACTORY_TASK_NUMBER FACTORY_TASK_KIND\"" "$SF"' "env_keep wrong: $(cat "$SF")"
 expect '[[ -x $BR/usr/local/libexec/factory-exec-run ]] && grep -qx "d /var/lib/factory-outcomes 2750 factory-exec $(id -gn) -" "$BR/etc/tmpfiles.d/factory-outcomes.conf"' "exec-run or outcomes dir missing"
 expect 'grep -q "User=$(id -un)" "$BR/etc/systemd/system/factory-scheduler-report@.service" && [[ -f $BR/etc/systemd/system/factory-scheduler-report.socket ]]' "report socket missing"
 echo "-- factory-exec-run: each command checked, a clean environment"
