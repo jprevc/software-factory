@@ -49,8 +49,9 @@ CHECKOUT=${CHECKOUT:-${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}}
 BRANCH=${FACTORY_BRANCH:-main}
 BIN=${FACTORY_BIN:-$HOME/.local/bin}
 UNITS=${FACTORY_UNITS:-$HOME/.config/systemd/user}
-# Not a host program: factory-audit-check runs in CI.
-SKIP=" factory-audit-check "
+# Nothing is skipped: a host script loads its siblings from beside itself (_load), so an installed copy needs
+# every one of them. scripts/check fails if a _load target is not installed.
+SKIP=" "
 
 git -C "$CHECKOUT" fetch -q origin "$BRANCH"
 rev=$(git -C "$CHECKOUT" rev-parse "origin/$BRANCH")
