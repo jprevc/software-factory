@@ -30,6 +30,15 @@ echo "== tools: ruff, mypy and the factory-shots fixture tests (no browser)"
 tools=$PWD; tool() { uv run --quiet --locked --project "$tools/tools" "$@"; }
 (cd tools && tool ruff check . && tool mypy . && tool pytest -q)
 
+echo "== deploy-factory-host: every sibling a host script loads is installed"
+for f in host/*; do
+  [ -f "$f" ] || continue
+  for t in $(grep -o '_load("[a-z_]*")' "$f" | sed -E 's/_load\("(.*)"\)/\1/; s/_/-/g'); do
+    [ "$(git ls-files -s "host/$t" | cut -c1-6)" = 100755 ] || { echo "$f loads host/$t, which is not an executable host script"; exit 1; }
+    case "$(grep '^SKIP=' host/deploy-factory-host)" in *" $t "*) echo "$f loads host/$t, but deploy-factory-host skips it"; exit 1;; esac
+  done
+done
+
 echo "== bash: scripts parse"
 for f in $(grep -l '^#!/usr/bin/env bash' host/* bin/* scripts/* 2>/dev/null); do
   bash -n "$f"
