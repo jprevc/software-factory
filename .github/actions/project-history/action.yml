@@ -1,0 +1,30 @@
+# Before a Board role or the security Sweep runs: write the host-chosen repos' prior issues and PRs to
+# <dir>/history/<owner>__<repo>/ (docs/project-history.md). Owner and bot text only, no comments, no search.
+# A failed read leaves no files for that repo and never fails the job: the role says "Not verified: project history".
+name: factory project history
+description: Fill history/ for a Board role with the filtered issues and PRs of the repos the workflow chose.
+inputs:
+  repos:
+    description: JSON list of owner/name, chosen by the workflow.
+    required: true
+  token:
+    description: A token that reads issues and pull requests of those repos. Never the Board token.
+    required: true
+  dir:
+    description: The role's directory ($FACTORY_BOARD or $FACTORY_SECURITY).
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REPOS: ${{ inputs.repos }}
+        GH_TOKEN: ${{ inputs.token }}
+        DIR: ${{ inputs.dir }}
+      run: |
+        mkdir -p "$DIR/history"
+        for repo in $(jq -r '.[]' <<<"$REPOS"); do
+          python3 "$GITHUB_ACTION_PATH/../../../scripts/project-history" "$repo" "$DIR/history" \
+            || echo "::warning::project history unavailable for $repo"
+        done
+        exit 0

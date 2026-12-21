@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Write the host-chosen project's prior issues and PRs as `history/<owner>__<repo>/{issues,pulls}/*.md` (docs/project-history.md).
+
+usage: project-history OWNER/REPO OUTDIR [--exclude N]
+
+Every item gets its number, title, state, labels and dates. The body appears only when the Owner or a bot wrote it; comments are
+never fetched. Reads need `GH_TOKEN` for that repo and nothing else: no Board token, no search query. When a read fails nothing is
+left behind, so the role finds no history and says "Not verified: project history". `GH` names the gh binary (a test stub)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+
+def trusted(author: dict | None, owner: str) -> bool:
+    """True for the Owner and bots."""
+    login = str((author or {}).get("login", "")).lower()
+    return login == owner.lower() or bool((author or {}).get("is_bot")) or login.endswith("[bot]") or login.startswith("app/")
+
+
+def render(kind: str, x: dict, owner: str) -> str:
+    """One item as a file: header always, body only from a trusted author."""
+    end = x.get("mergedAt") or x.get("closedAt")
+    state = str(x["state"]).lower()
+    when = f"opened {x['createdAt'][:10]}" + (f", {'merged' if x.get('mergedAt') else 'closed'} {end[:10]}" if end else "")
+    head = f"# {kind} #{x['number']} {x['title']}\n{state}, {when}"
+    if x.get("headRefName"):
+        head += f", branch {x['headRefName']}"
+    labels = ", ".join(lab["name"] for lab in x.get("labels") or [])
+    head += f"\nlabels: {labels or 'none'}\n"
+    return head + (f"\n{x.get('body') or ''}\n" if trusted(x.get("author"), owner) else "\n(text by another author: not included)\n")
+
+
+def write(gh: Callable[..., str], repo: str, out: Path, exclude: int | None = None) -> bool:
+    """Write `repo`'s history under `out`; `gh(*args) -> stdout` carries the read token. False, with nothing left, when a read fails."""
+    owner = repo.split("/")[0]
+    dest = out / repo.replace("/", "__")
+    shutil.rmtree(dest, ignore_errors=True)
+    try:
+        def read(kind: str, limit: str, fields: str) -> list[dict]:
+            return json.loads(gh(kind, "list", "-R", repo, "--state", "all", "--limit", limit, "--json", fields))
+        issues = read("issue", "300", "number,title,body,state,labels,author,createdAt,closedAt")
+        pulls = read("pr", "200", "number,title,body,state,labels,author,createdAt,closedAt,mergedAt,headRefName")
+        for kind, sub, items in (("Issue", "issues", issues), ("PR", "pulls", pulls)):
+            (dest / sub).mkdir(parents=True)
+            for x in items:
+                if x["number"] != exclude or sub == "pulls":
+                    (dest / sub / f"{x['number']}.md").write_text(render(kind, x, owner))
+    except (subprocess.SubprocessError, ValueError, OSError, KeyError, TypeError):
+        shutil.rmtree(dest, ignore_errors=True)
+        return False
+    return True
+
+
+def main(argv: list[str]) -> int:
+    """The command line."""
+    exclude, args = None, argv[1:]
+    if "--exclude" in args:
+        i = args.index("--exclude")
+        exclude = int(args[i + 1])
+        del args[i:i + 2]
+    repo, out = args
+    binary = os.environ.get("GH", "gh")
+
+    def gh(*a: str) -> str:
+        return subprocess.run([binary, *a], capture_output=True, text=True, check=True).stdout
+
+    if not write(gh, repo, Path(out), exclude):
+        print(f"project history unavailable for {repo}", file=sys.stderr)
+        return 1
+    print(f"history {repo}: written")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
