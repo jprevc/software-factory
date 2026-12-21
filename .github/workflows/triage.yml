@@ -7,8 +7,9 @@
 # The owner's comment on an issue waiting for them runs it again when triage, or no factory run, spoke last.
 #
 # Called from this repo's factory.yml router, which each app repo's .github/workflows/factory.yml calls.
-# The agent has no GitHub access: the workflow gives it the issue and the repo's recent issues and
-# PRs as files, then posts its comment, sets the labels and pushes the red test it may commit.
+# The agent can't write to GitHub: the workflow gives it the issue and the repo's recent issues and
+# PRs as files, and a token that can only read this repo's issues and PRs (the factory app's, never the
+# workflow's own) to look beyond them. The workflow then posts its comment, sets the labels and pushes the red test.
 name: factory-triage-issue
 
 on:
@@ -154,9 +155,20 @@ jobs:
               done
           echo "history: $(find "$dir/history" -type f | wc -l) files"
 
+      # Read-only (issues and pull requests): the agent looks up parents, siblings, blockers and duplicates with it.
+      # Empty without the app secrets: gh stays denied and triage says what it could not verify.
+      - name: Read-only token for the agent
+        id: ro
+        uses: jprevc/software-factory/.github/actions/factory-app-token@main
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          app-key: ${{ secrets.FACTORY_APP_KEY }}
+          read-only: "true"
+
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
         with:
+          gh-read-token: ${{ steps.ro.outputs.token }}
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
           prompt: /software-factory:factory-triage-issue ${{ github.event.issue.number }}
@@ -228,7 +240,7 @@ jobs:
               echo "::warning::no factory app token, so the split is not filed (implement would refuse issues filed by Actions)"
             else
               split_dir=$FACTORY_TRIAGE/split
-              declare -A num id dep
+              declare -A num id dep existing
               mine=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/$N/sub_issues" --paginate --jq '.[] | "\(.id) \(.number) \(.body // "" | capture("factory-split [0-9]+ (?<k>[a-z0-9-]+)").k // "")"' || true)
               for f in "$split_dir"/*.md; do
                 [[ -f $f ]] || continue
@@ -238,6 +250,20 @@ jobs:
                 [[ -n $title ]] || continue
                 dep[$name]=$(grep -m1 '^blocked-by:' "$f" | cut -d: -f2 | tr -d ' ' || true)
                 found=$(awk -v k="$name" '$3 == k {print $1, $2}' <<<"$mine" | head -1)
+                if [[ -z $found ]]; then
+                  # Checked again just before filing: an issue with this title (open or closed, filed by anyone) may have appeared
+                  # since triage began. It is linked, never duplicated and never relabelled; a failed search files as before.
+                  found=$(GH_TOKEN=$APP_TOKEN gh api --method GET search/issues -f q="repo:$GITHUB_REPOSITORY is:issue in:title \"${title//\"/ }\"" -f per_page=20 \
+                    | jq -r --arg t "$title" --argjson n "$N" --arg m "factory-split $N $name " '[.items[] | select((.pull_request | not) and .number != $n and ((.title | ascii_downcase) == ($t | ascii_downcase)))][0] // empty | "\(.id) \(.number) \(.body // "" | contains($m))"' || true)
+                  # One that carries this piece's own marker is the factory's, filed before a crash: linked and labelled like any other.
+                  if [[ $found == *" false" ]]; then
+                    existing[$name]=1
+                  elif [[ -n $found ]]; then
+                    GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$N/sub_issues" -F sub_issue_id="${found%% *}" --silent \
+                      || echo "::warning::couldn't make a piece a sub-issue of #$N"
+                  fi
+                  found=${found% *}
+                fi
                 if [[ -z $found ]]; then
                   body=$(printf '%s\n\nPart of #%s.\n\n<!-- factory-split %s %s -->' \
                     "$(sed '0,/^# /d' "$f" | grep -v '^blocked-by:')" "$N" "$N" "$name")
@@ -257,6 +283,7 @@ jobs:
                   || echo "::warning::couldn't link #${num[$b]} as blocking #${num[$name]}"
               done
               for name in "${!num[@]}"; do
+                [[ -z ${existing[$name]:-} ]] || continue
                 GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/issues/${num[$name]}/labels" -f 'labels[]=ready-for-agent' --silent \
                   || echo "::warning::couldn't label #${num[$name]}"
               done

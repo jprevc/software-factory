@@ -6,7 +6,7 @@
 # run, because the ready-for-agent label triage sets with the workflow's token starts no workflow.
 # The owner's comment on an issue waiting for them (needs-info or ready-for-human) runs it again when implement spoke last.
 # An issue blocked by an open issue (GitHub's "blocked by" link) waits with ready-for-agent and a factory-blocked
-# comment; after a push to the default branch, the router's factory app adds ready-for-agent again to each one no longer blocked.
+# comment; after a push or issue closure, the router's factory app adds ready-for-agent again to each one no longer blocked.
 #
 # Agent job names, the contract the dashboard's `collect` parses (scripts/check tests it):
 #   <kind> (<work item number>)   kind: triage | implement | audit | retro

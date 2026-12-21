@@ -786,10 +786,48 @@ issue = lambda **e: {"name": "issues", "event": {"label": {"name": e["label"]}, 
 comment = {"name": "issue_comment", "event": {"issue": {"labels": [], "pull_request": False}}}
 pr_comment = {"name": "issue_comment", "event": {"issue": {"labels": [], "pull_request": True}}}
 push = {"name": "push"}
+closed = {"name": "issues", "event": {"action": "closed"}}
+for caller in (".github/workflows/self.yml", "skills/setup-software-factory/factory.yml"):
+    with open(caller) as file:
+        assert set(yaml.safe_load(file)[True]["issues"]["types"]) == {"labeled", "closed"}
+assert not run("unblocked", issue(label="ready-for-agent"), None)
+assert not any(run(job, closed, None) for job in ("implement", "triage"))
+# Exercise the actual router shells without making GitHub requests.
+import subprocess
+def simulate(job, fake):
+    script = jobs[job]["steps"][-1]["run"]
+    return subprocess.check_output(["bash", "-eo", "pipefail", "-c", fake + "\n" + script],
+        env={"PATH": "/usr/bin:/bin", "GH_REPO": "owner/repo", "GITHUB_HEAD_REF": "agent/500", "PR": "505",
+             "APP_TOKEN": "fixture", "GH_TOKEN": "fixture"}, text=True)
+notice = """
+gh() {
+    case "$2" in
+      */blocking) echo '#501' ;;
+      */comments) if [[ $3 == -f ]]; then echo "$4"; else echo "$prior"; fi ;;
+      */500) echo open ;;
+      *) exit 1 ;;
+    esac
+}
+"""
+assert "blocks #501" in simulate("pending-owner", notice)
+assert not simulate("pending-owner", notice + "prior='<!-- factory-pending-505 -->'")
+queue = """
+gh() {
+    case "$1 $2" in
+      "issue list") echo 501 ;;
+      "issue edit") echo "$4" ;;
+      api*/blocked_by) echo "$count" ;;
+      api*/comments) echo "$4" ;;
+      *) exit 1 ;;
+    esac
+}
+"""
+assert "--add-label" not in simulate("unblocked", queue + "count=1")
+assert simulate("unblocked", queue + "count=0").count("--add-label") == 1
 cases = [("triage", "triage", issue(label="needs-triage")), ("triage", "triage", comment),
          ("implement", "implement", issue(label="ready-for-agent")), ("implement", "implement", comment),
          ("implement-after-triage", "implement", {"name": "issues", "triaged": "ready"}),
-         ("unblocked", "implement", push), ("steward", "steward", {"name": "pull_request_review"}), ("steward", "steward", pr_comment),
+         ("unblocked", "implement", push), ("unblocked", "implement", closed), ("steward", "steward", {"name": "pull_request_review"}), ("steward", "steward", pr_comment),
          ("steward", "steward", {"name": "workflow_run"}), ("steward", "steward", push)]
 bad = 0
 for job, route, event in cases:

@@ -75,17 +75,47 @@ jobs:
       pull-requests: write
       id-token: write
 
-  # A push to the default branch can close the last open blocker of an issue that waited (implement's route
+  # A merged implementation may leave Owner steps open. Keep genuine blockers intact and tell the Owner.
+  pending-owner:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed'
+      && github.event.pull_request.merged && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && startsWith(github.head_ref, 'agent/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          [[ $GITHUB_HEAD_REF =~ ^agent/([0-9]+)$ ]] || exit 0
+          n=${BASH_REMATCH[1]}
+          issue="repos/$GH_REPO/issues/$n"
+          [[ $(gh api "$issue" --jq .state) == open ]] || exit 0
+          waiting=$(gh api "$issue/dependencies/blocking" --paginate --jq '.[] | select(.state == "open" and any(.labels[]; .name == "ready-for-agent")) | "#" + (.number | tostring)')
+          [[ -n $waiting ]] || exit 0
+          marker="<!-- factory-pending-$PR -->"
+          comments=$(gh api "$issue/comments" --paginate --jq '.[].body')
+          [[ $comments != *"$marker"* ]] || exit 0
+          gh api "$issue/comments" -f body="PR #$PR merged, but #$n remains open and blocks $(paste -sd ' ' <<<"$waiting"). Check the remaining Owner steps in #$PR. Close #$n when complete, or remove only dependencies that no longer apply. $marker" --silent
+
+  # A push or a later issue closure can clear the last blocker of a waiting issue (implement's route
   # comments <!-- factory-blocked --> on it). The factory's app adds ready-for-agent to each one again: that label
   # event starts implement in a run of its own, because claude-code-action refuses push events.
   unblocked:
     if: >-
       !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',implement,')
-      && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+      && ((github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
+      || (github.event_name == 'issues' && github.event.action == 'closed'))
+    concurrency: factory-unblocked-${{ github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      issues: read
+      issues: write
     steps:
       - name: Factory app token
         id: app
@@ -108,13 +138,14 @@ jobs:
           done < <(gh issue list --state open --label ready-for-agent --limit 100 --json number,author,labels,comments --jq '.[]
               | select(.author.login == env.OWNER or .author.login == "app/" + env.OWNER + "-factory")
               | select([.labels[].name] | any(. == "agent-working" or . == "local-executor" or . == "needs-triage" or . == "later" or . == "wontfix" or startswith("wayfinder:")) | not)
-              | select([.comments[].body | capture("<!-- factory-(?<k>triage|implement|blocked) -->").k] | last == "blocked")
+              | select([.comments[].body | capture("<!-- factory-(?<k>triage|implement|blocked|resumed) -->").k] | last == "blocked")
               | .number')
           for n in "${found[@]}"; do
             if [[ -n $APP_TOKEN ]]; then
               GH_TOKEN=$APP_TOKEN gh issue edit "$n" --remove-label ready-for-agent
               GH_TOKEN=$APP_TOKEN gh issue edit "$n" --add-label ready-for-agent
-              echo "#$n: ready-for-agent again, as the factory's app"
+              # A merge may emit both push and issues.closed before the implementer claims the issue.
+              gh api "repos/$GH_REPO/issues/$n/comments" -f body="Blockers closed. Queued for implementation. <!-- factory-resumed -->" --silent
             else
               echo "::warning::#$n is unblocked, but without the factory app's secrets nothing can start it: add ready-for-agent again"
             fi
