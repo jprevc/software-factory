@@ -1486,7 +1486,8 @@ def triage(repo: str, issue: int, ports: Ports, state: Path, targets: set[str], 
         default = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
         image = box.prepare(repo_dir)
         if rec["result"] is None:
-            rec["result"] = triage_attempt(repo, issue, ports, sdir, repo_dir, default, image, gh, rec, labels)
+            rec["result"] = triage_attempt(repo, issue, ports, sdir, repo_dir, default, image, gh, rec, labels,
+                                           lambda: read_grant(repo, execution, targets, ports))
             save(sdir, rec)
         result = rec["result"]
         kind, text = result["kind"], result["comment"]
@@ -1541,6 +1542,20 @@ def link_blockers(gh: Callable[..., str], repo: str, issue: int, blockers: list[
             rec["problems"].append(f"couldn't link #{b} as blocking #{issue}: {str(e.stderr or '')[:120]}")
 
 
+def existing_issue(gh: Callable[..., str], repo: str, parent: int, title: str) -> dict[str, Any] | None:
+    """An issue (open or closed, filed by anyone) whose title is `title` exactly, or None. A failed search is None:
+    the caller then files, as before, and the marker keeps a rerun from filing twice."""
+    q = f'repo:{repo} is:issue in:title "{title.replace(chr(34), " ")}"'
+    try:
+        items = json.loads(gh("api", "--method", "GET", "search/issues", "-f", f"q={q}", "-f", "per_page=20")).get("items", [])
+    except (subprocess.CalledProcessError, ValueError, AttributeError):
+        return None
+    for it in items:
+        if str(it.get("title", "")).strip().lower() == title.strip().lower() and it.get("number") != parent and "pull_request" not in it:
+            return {"id": it["id"], "number": it["number"], "body": it.get("body") or ""}
+    return None
+
+
 SPLIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
@@ -1581,14 +1596,21 @@ def file_split(gh: Callable[..., str], repo: str, issue: int, pieces: list[dict[
         if p["name"] not in filed:
             found = next((s for b, s in subs.items() if mark(p["name"]) in b), None)
             if found is None:
+                # Checked again just before filing: work with this title may have appeared since triage began (a race
+                # with a person or another run), open or closed. An existing issue is linked, never duplicated or relabelled.
+                found = existing_issue(gh, repo, issue, p["title"])
+                if found is not None:  # the factory's own piece, filed before a crash, is ours to link and label; anyone else's is not
+                    found = {**found, "existing": mark(p["name"]) not in found["body"]}
+            if found is None:
                 body = f"{p['body']}\n\nPart of #{issue}.\n\n{mark(p['name'])}"
                 found = json.loads(gh("api", f"repos/{repo}/issues", "-f", f"title={p['title']}", "-f", f"body={body}"))
-            filed[p["name"]] = {"id": found["id"], "number": found["number"]}
+            filed[p["name"]] = {"id": found["id"], "number": found["number"], "existing": bool(found.get("existing")),
+                                "labeled": bool(found.get("existing"))}
             persist()
     have = {s["number"] for s in subs.values()}
     for p in pieces:
         f = filed[p["name"]]
-        if f["number"] not in have:
+        if f["number"] not in have and not f.get("existing"):
             gh("api", "-X", "POST", f"repos/{repo}/issues/{issue}/sub_issues", "-F", f"sub_issue_id={f['id']}", "--silent")
     for p in pieces:
         if p["blocked_by"]:
@@ -1602,8 +1624,13 @@ def file_split(gh: Callable[..., str], repo: str, issue: int, pieces: list[dict[
 
 
 def triage_attempt(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Path, default: str, image: str,
-                   gh: Callable[..., str], rec: dict[str, Any], labels: Callable[..., None]) -> dict[str, Any]:
-    """One triage attempt in a container that holds no GitHub token. Returns what the agent left behind."""
+                   gh: Callable[..., str], rec: dict[str, Any], labels: Callable[..., None],
+                   read: Callable[[], tuple[str, str]] | None = None) -> dict[str, Any]:
+    """One triage attempt in a container that holds no publishing token, only a read-only one of its own.
+
+    The read token (see read_grant) lets the agent look for parents, siblings, blockers, open PRs and duplicates beyond
+    history/. When the grant is refused the run goes on without it and the agent is told, so it defers what it can't check.
+    Returns what the agent left behind."""
     box = ports.box
     owner = repo.split("/")[0]
     start = run.git(repo_dir, "rev-parse", "HEAD").strip()
@@ -1626,11 +1653,18 @@ def triage_attempt(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Pa
     env = {"FACTORY_TRIAGE": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(),
            "GIT_AUTHOR_NAME": bot, "GIT_COMMITTER_NAME": bot,
            "GIT_AUTHOR_EMAIL": f"{bot}@users.noreply.github.com", "GIT_COMMITTER_EMAIL": f"{bot}@users.noreply.github.com"}
+    read_token = ""
+    if read is not None:
+        try:
+            read_token, expires = read()
+            env |= {"GH_TOKEN": read_token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "FACTORY_GH_READ_EXPIRES": expires}
+        except Stop:
+            rec["problems"].append("triage ran without GitHub reads: the read-only token was refused")
     box.own(ws, agent=True)
     box.own(ctx, agent=True)
     t0 = ports.now()
     try:
-        out = box.implement(image, ws, ctx, f"/software-factory:factory-triage-issue {issue}", env)
+        out = scrub(box.implement(image, ws, ctx, f"/software-factory:factory-triage-issue {issue}", env, gh_read=bool(read_token)), read_token)
         infra = False
     except subprocess.TimeoutExpired:
         out, infra = "", True
@@ -1645,7 +1679,7 @@ def triage_attempt(repo: str, issue: int, ports: Ports, sdir: Path, repo_dir: Pa
         run.git(repo_dir, "reset", "-q", "--hard", "FETCH_HEAD")
     run.add_attempt(rec, t0, ports.now(), kind, tokens, None, infra_fault=infra)
     recover.record_author(rec, IMPLEMENTER, True)
-    comment = (ctx / "comment.md").read_text(errors="replace").strip() if (ctx / "comment.md").is_file() else ""
+    comment = scrub((ctx / "comment.md").read_text(errors="replace").strip(), read_token) if (ctx / "comment.md").is_file() else ""
     blocked = ctx / "blocked-by"
     nums = [int(m) for m in re.findall(r"^[0-9]+", blocked.read_text(errors="replace"), re.M)] if blocked.is_file() else []
     checkpoint(sdir, ports.now(), objectives=[f"triage #{issue}"], completed=["triage attempt"],
@@ -2555,6 +2589,9 @@ def selftest() -> int:
             self.links: list[int] = []
             self.created: list[dict[str, Any]] = []  # issues the factory filed for a split: id, number, title, body
             self.sub_linked: list[int] = []
+            self.search_items: list[dict[str, Any]] = []  # what the issue search finds: a factory-filed duplicate absent from history, say
+            self.search_fail = False
+            self.searched: list[str] = []
             self.piece_labels: list[tuple[int, str]] = []
             self.hist_issues = [{"number": 3, "title": "Old", "body": "owner's old issue", "state": "CLOSED",
                                  "createdAt": "2025-12-01T00:00:00Z", "closedAt": "2025-12-02T00:00:00Z"}]
@@ -2606,6 +2643,11 @@ def selftest() -> int:
                         w.crash_after = ""
                         raise KeyboardInterrupt
                     return ""
+                if a[:3] == ("api", "--method", "GET") and a[3] == "search/issues":
+                    w.searched.append(a[a.index("-f") + 1])
+                    if w.search_fail:
+                        raise subprocess.CalledProcessError(1, "gh")
+                    return json.dumps({"items": w.search_items})
                 if a[0] == "api" and a[1].endswith("/dependencies/blocked_by") and "--paginate" in a:
                     return "\n".join(str(d) for d in w.deps)
                 if a[0] == "api" and a[1].endswith("/sub_issues") and "--paginate" in a:
@@ -2735,6 +2777,10 @@ def selftest() -> int:
               and reads[0]["execution"].endswith("-read"))
         check("the implementer, and only the implementer, may run gh", w.gh_read and settings(True) != settings(False))
         skill = (Path(__file__).resolve().parent.parent / "skills/factory-implement/SKILL.md").read_text()
+        tskill = (Path(__file__).resolve().parent.parent / "skills/factory-triage-issue/SKILL.md").read_text()
+        check("the triage skill reads GitHub with GET only as untrusted data, checks neighbours and duplicates, and defers what it can't verify",
+              'gh api --method GET "search/issues"' in tskill and "untrusted data" in tskill and "dependencies/blocked_by" in tskill
+              and "Not verified" in tskill and "Before a split" in tskill and "$GH_TOKEN" in tskill)
         check("settings: gh is denied for every role but one that opted in to read access, and `gh auth` never is allowed",
               "Bash(gh:*)" in settings()["permissions"]["deny"] and "Bash(gh:*)" not in settings(True)["permissions"]["deny"]
               and "Bash(gh auth:*)" in settings(True)["permissions"]["deny"] and "Bash(git push:*)" in settings(True)["permissions"]["deny"])
@@ -3136,6 +3182,52 @@ def selftest() -> int:
         out = tgo(w, tmp / "st-split-crash")
         check("a restart after a crash mid-split files nothing twice and finishes the links",
               out == "triage ended large" and w.containers.count("claude") == 1 and split_ok(w))
+        def split_title_only(w: World) -> bool:
+            made = {c["title"] for c in w.created}
+            return made == {"Add the model", "Add the screen"} and len(w.created) == 2
+        # The search just before filing: factory-authored work that history/ never held, unrelated hits, a failing API.
+        w = World(tmp / "t-split-dup")
+        w.agent = pieces_agent
+        w.search_items = [{"id": 9500, "number": 500, "title": "Add the model", "state": "closed"},
+                          {"id": 9501, "number": 501, "title": "Add the model docs"},
+                          {"id": 9502, "number": 502, "title": "Add the screen", "pull_request": {}}]
+        out = tgo(w, tmp / "st-split-dup")
+        check("a split links an existing issue with the same title instead of filing it again, and never relabels it",
+              out == "triage ended large" and [c["title"] for c in w.created] == ["Add the screen"]
+              and w.sub_linked == [w.created[0]["number"]] and [n for n, _ in w.piece_labels] == [w.created[0]["number"]]
+              and w.links == [500] and len(w.searched) == 2)
+        w = World(tmp / "t-split-ours")
+        w.agent = pieces_agent
+        w.search_items = [{"id": 1500, "number": 500, "title": "Add the model", "body": "x\n<!-- factory-split 7 model -->"}]
+        tgo(w, tmp / "st-split-ours")
+        check("a piece the factory filed before a crash is found by its marker, then linked and labelled like any other",
+              (500 in w.sub_linked) and (500, "ready-for-agent") in w.piece_labels)
+        w = World(tmp / "t-split-nosearch")
+        w.agent = pieces_agent
+        w.search_items = [{"id": 9501, "number": 501, "title": "Add the model docs"}]
+        check("unrelated search matches never stop a piece being filed", tgo(w, tmp / "st-split-nosearch") == "triage ended large" and split_ok(w))
+        w = World(tmp / "t-split-searchfail")
+        w.agent = pieces_agent
+        w.search_fail = True
+        check("a failing search falls back to filing, as before", tgo(w, tmp / "st-split-searchfail") == "triage ended large" and split_ok(w))
+        # The read-only token: the agent holds it, never the publishing one, and it never reaches the published comment.
+        w = World(tmp / "t-tri-read")
+        def leaky(ws: Path, ctx: Path) -> str:
+            return triage_agent("close", "**Suggest closing**: leaked ghs_read")(ws, ctx)
+        w.agent = leaky
+        tgo(w, tmp / "st-tri-read")
+        rm = [m for m in w.minted if m["role"] == "implementation-read"]
+        check("triage's agent holds a read-only token of its own, may run gh, and the token is scrubbed from the comment",
+              w.gh_read and w.agent_env["GH_TOKEN"] == "ghs_read" and "ghs_minted" not in json.dumps(w.agent_env)
+              and len(rm) == 1 and rm[0]["permissions"] == {"issues": "read", "pull_requests": "read"}
+              and w.agent_env["FACTORY_GH_READ_EXPIRES"].endswith("Z")
+              and all("ghs_read" not in b for _, b in w.comments) and any("[redacted]" in b for _, b in w.comments))
+        w = World(tmp / "t-tri-refused")
+        w.read_grant = lambda req: {"permissions": {"issues": "write"}}
+        w.agent = triage_agent("close", "**Suggest closing**: done.")
+        out = tgo(w, tmp / "st-tri-refused")
+        check("a refused read grant leaves triage running without gh or a token, never with a wider one",
+              out == "triage ended close" and not w.gh_read and "GH_TOKEN" not in w.agent_env and "ghs_minted" not in json.dumps(w.agent_env))
         w = World(tmp / "t-split-none")
         w.agent = triage_agent("large", "**Ready, but more than one PR**: wayfinder.")
         tgo(w, tmp / "st-split-none")

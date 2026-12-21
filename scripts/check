@@ -1008,6 +1008,28 @@ EOF
   r=$(list true o/secret); [[ $r == 'repos=[] | '* && $r != *secret* ]] || { echo "only a private repo: $r"; exit 1; }
 )
 
+echo "== run-agent: gh is denied without a read token, and with one the agent holds only that token and may not use gh auth"
+(
+  python3 -I - <<'PY'
+import json, os, subprocess, tempfile, yaml
+steps = yaml.safe_load(open(".github/actions/run-agent/action.yml"))["runs"]["steps"]
+script = next(s for s in steps if s.get("id") == "settings")["run"]
+def settings(token):
+    with tempfile.NamedTemporaryFile("r") as out:
+        subprocess.run(["bash", "-c", script], check=True, capture_output=True,
+                       env={**os.environ, "READ_TOKEN": token, "GITHUB_OUTPUT": out.name})
+        return json.loads(out.read().split("json=", 1)[1])
+none, read = settings(""), settings("ghs_read")
+assert "Bash(gh:*)" in none["permissions"]["deny"] and "GH_TOKEN" not in none["env"], none
+deny = read["permissions"]["deny"]
+assert "Bash(gh:*)" not in deny and "Bash(gh auth:*)" in deny and "Bash(git push:*)" in deny, read
+assert read["env"]["GH_TOKEN"] == "ghs_read" and read["env"]["FACTORY_GH_READ_EXPIRES"].endswith("Z"), read
+claude = next(s for s in steps if s.get("id") == "claude")
+assert claude["with"]["settings"] == "${{ steps.settings.outputs.json }}" and "github-token" not in json.dumps(read)
+print("run-agent settings ok")
+PY
+)
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint
