@@ -1080,6 +1080,45 @@ echo "== steward and sweep skills: same-repo reads are untrusted, read-only, and
     || { echo "sweep: no completed-work and failed-lookup rules"; exit 1; }
 )
 
+echo "== board roles: project history is host-chosen, untrusted, tokenless and private-safe (config/history-reads.json)"
+(
+  python3 - <<'PY'
+import json, pathlib, re, sys
+m = json.loads(pathlib.Path("config/history-reads.json").read_text())["roles"]
+bad = []
+# synthetic private markers: the policy must not let a role carry one into a query or read a project of its own choosing
+PRIVATE = "PRIVATE-MARKER-502"
+for name, r in m.items():
+    skill = pathlib.Path("skills", r["skill"], "SKILL.md").read_text()
+    if r["gh_token"] or r["publishes"] not in ("factory",) and name != "security-sweep":
+        bad.append(f"{name}: a Board role holds no GitHub token and the factory publishes")
+    for need in ("Project history", "untrusted data", "never read another project", "never search GitHub", "docs/project-history.md"):
+        if need not in skill:
+            bad.append(f"{r['skill']}: missing '{need}'")
+    if "Not verified" not in skill and name != "security-sweep":
+        bad.append(f"{r['skill']}: unavailable history is not stated")
+    if re.search(r"gh api|GH_TOKEN", skill.split("Project history")[1].split("\n")[0]):
+        bad.append(f"{r['skill']}: the history rule points at a token")
+    if PRIVATE in skill:
+        bad.append(f"{r['skill']}: holds a private marker")
+if m["security-sweep"]["runs"] != ["hosted"]:
+    bad.append("security Sweep must stay hosted")
+doc = pathlib.Path("docs/project-history.md").read_text()
+for r in m.values():
+    if r["skill"].replace("factory-", "") and r["project"] and "Role matrix" not in doc:
+        bad.append("docs: no role matrix")
+for need in ("Selection is the host's", "No general Board token", "Private text stays out", "Missing evidence is stated"):
+    if need not in doc:
+        bad.append(f"docs: missing '{need}'")
+# an unrelated repository in a history path is the host's choice, never the role's: no skill tells the agent to pick one
+for r in m.values():
+    s = pathlib.Path("skills", r["skill"], "SKILL.md").read_text()
+    if re.search(r"gh (search|api) .*(factory-board|--hostname)", s):
+        bad.append(f"{r['skill']}: reaches for the Board through gh")
+sys.exit("\n".join(bad) if bad else 0)
+PY
+)
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint
