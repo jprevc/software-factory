@@ -175,3 +175,56 @@ def test_no_audit_or_an_audit_that_changed_nothing_records_nothing() -> None:
     audit("2026-12-07", {"changed": [], "summary": "fine"}, timedelta(days=5))
     assert gate.collect(now=NOW) == 0
     assert states()["improve"] == "waiting"
+
+
+def configured() -> sweeps.Settings:
+    DiscoveryRepo.objects.get_or_create(repo=LEAD, defaults={"enabled_at": NOW})
+    return sweeps.Settings("owner", (), {LEAD: Config()})
+
+
+def test_an_unconfigured_idle_scheduler_collects_nothing_with_rollout_off() -> None:
+    discovered(LEAD, status="cancelled")
+    gate.step(repos=[])
+    sweeps.step(now=NOW, settings=sweeps.Settings())
+    assert not GateEvidence.objects.exists() and not initiative.discovery_paused()
+
+
+def test_evidence_is_collected_and_a_failure_pauses_once_with_rollout_off() -> None:
+    rollout.set_enabled(False)
+    settings = configured()
+    discovered(LEAD, status="done")
+    sweeps.step(now=NOW, settings=settings)
+    assert GateEvidence.objects.filter(item="task-to-pr", outcome="pass").exists() and not initiative.discovery_paused()
+    discovered(LEAD, status="cancelled", n=2)
+    sweeps.step(now=NOW, settings=settings)  # before it can queue a new Sweep
+    assert initiative.discovery_paused() and "A discovered Task through to a PR" in gate.reason()
+    assert not Task.objects.filter(role="research").exists()
+    reason = gate.reason()
+    gate.step(repos=[])
+    sweeps.step(now=NOW, settings=settings)
+    assert gate.reason() == reason and InboxEntry.objects.filter(key="gate:pause").count() <= 1
+    assert Task.objects.filter(status="cancelled").count() == 1  # existing work untouched
+
+
+def test_the_scheduler_gate_step_keeps_watching_but_never_expands_with_rollout_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = configured()
+    monkeypatch.setattr(sweeps, "load_settings", lambda **_: settings)
+    prove(OTHER)
+    discovered(LEAD, status="cancelled")
+    gate.step(repos=[OTHER])
+    assert initiative.discovery_paused() and not gate.is_on(OTHER)
+    initiative.resume_discovery()  # the Owner settled it: the same failure does not pause again
+    gate.step(repos=[OTHER])
+    assert not initiative.discovery_paused() and not gate.is_on(OTHER)
+
+
+def test_expansion_stays_behind_the_rollout_switch() -> None:
+    settings = configured()
+    prove(OTHER)
+    gate.record("learn", OTHER, "pass", "l")
+    sweeps.step(now=NOW, settings=settings)
+    assert not gate.is_on(OTHER)
+    rollout.set_enabled(True)
+    prove(LEAD)
+    gate.step(repos=[OTHER])
+    assert not initiative.discovery_paused()

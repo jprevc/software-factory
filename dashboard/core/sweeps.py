@@ -91,5 +91,7 @@ def step(*, now: datetime | None = None, settings: Settings | None = None) -> No
     if not settings.repos:
         return
     now = now or timezone.now()
+    if gate.watching(settings):
+        gate.watch(now=now)  # a failure pauses before this pass can start new discovery, with the rollout on or off
     route_finished(settings, now=now)
     queue_due(settings, now=now)

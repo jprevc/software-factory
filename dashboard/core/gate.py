@@ -137,12 +137,29 @@ def reason() -> str:
     return row.discovery_reason if row else ""
 
 
-def step(*, repos: list[str] | None = None, now: datetime | None = None) -> None:
-    """One scheduler pass: collect evidence, pause on a failure, then turn discovery on where it is due. Idle while the Owner's rollout switch is off."""
-    if not rollout.is_enabled():
-        return
-    now = now or timezone.now()
-    collect(now=now)
-    if not pause_on_failure() and not initiative.discovery_paused():
-        enable(learn.run_targets() if repos is None else repos, now=now)
+def watching(settings: "sweeps.Settings | None" = None) -> bool:
+    """True when discovery is configured and the rollout turned it on for a configured repo: evidence and failures matter then, whatever the rollout switch says."""
+    from . import sweeps  # noqa: PLC0415  (sweeps imports this module)
+
+    settings = settings or sweeps.load_settings()
+    return any(is_on(repo) for repo in settings.repos)
+
+
+def watch(*, now: datetime | None = None) -> str:
+    """Collects evidence and pauses discovery on an unjudged failure. Returns the pause reason, or "". Needs no rollout switch: expansion alone sits behind it."""
+    collect(now=now or timezone.now())
+    reason_ = pause_on_failure()
     bump_stamp()
+    return reason_
+
+
+def step(*, repos: list[str] | None = None, now: datetime | None = None) -> None:
+    """One scheduler pass: collect evidence, pause on a failure, then turn discovery on where it is due. Once the Owner's rollout switch is off,
+    discovery already running keeps its evidence and failure pause, and nothing new is turned on."""
+    now = now or timezone.now()
+    if not rollout.is_enabled():
+        if watching():
+            watch(now=now)
+        return
+    if not watch(now=now) and not initiative.discovery_paused():
+        enable(learn.run_targets() if repos is None else repos, now=now)
