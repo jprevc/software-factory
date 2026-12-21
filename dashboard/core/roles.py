@@ -9,7 +9,7 @@ the security Sweep (#516) have their own opt-ins, so neither flag says anything 
 - no hosted job of the role started inside those N runs' window: one executor per job, no duplicate.
 
 Anything short of that is a state the Owner can read: `hosted`, `overlap` (both could run), `orphaned` (neither runs), `canary` (too few clean runs),
-`blocked` (a bad run or a hosted twin), `unverified` (the hosted runs could not be read). Only `local` lets a workflow be retired. The verdict carries
+`blocked` (a bad run or a hosted twin), `unknown` (the executor's opt-ins could not be read), `unverified` (the hosted runs could not be read). Only `local` lets a workflow be retired. The verdict carries
 fixed words and counts: nothing from an incident, finding or log reaches it.
 """
 
@@ -35,6 +35,7 @@ WORDS = {
     "orphaned": "Nothing runs it: the hosted job is gated off and the local opt-in is off.",
     "canary": "Local and gated; waiting for clean local runs.",
     "blocked": "A local run was bad, lacked history, or a hosted job ran in the same window.",
+    "unknown": "The executor's opt-ins could not be read (is FACTORY_EXECUTE_COMMAND set, and does its sudoers line allow `optins`?), so nothing is assumed.",
     "unverified": "The hosted runs could not be read, so a twin cannot be ruled out.",
     "local": "Proven: clean local runs with history and no hosted twin.",
 }
@@ -63,8 +64,8 @@ class Verdict:
 class Ports(Protocol):
     """What the verdict reads outside its own logic: tests stand in for these."""
 
-    def local_on(self, role: str) -> bool:
-        """Whether the role's local opt-in is on."""
+    def local_on(self, role: str) -> bool | None:
+        """Whether the role's local opt-in is on, or None when the executor's account could not be asked."""
 
     def gated(self, role: str) -> bool:
         """Whether the Board's `FACTORY_LOCAL_ROUTES` lists the role, so the hosted job skips."""
@@ -84,6 +85,8 @@ def verdict(role: str, ports: Ports, *, needed: int | None = None) -> Verdict:
     """The private role's state from its switches, the executor's records and the hosted runs of the window."""
     needed = needed or config.current().rollout_clean_runs
     local, gated = ports.local_on(role), ports.gated(role)
+    if local is None:  # a failed read is not an "off": the executor's account may well opt the role in
+        return Verdict(role, "unknown", 0, needed)
     if not local and not gated:
         return Verdict(role, "hosted", 0, needed)
     if gated and not local:
@@ -167,24 +170,12 @@ class HostPorts:  # pragma: no cover - the live ports read the host's files and 
     def _board(self) -> str:
         return rollout.board_repo()
 
-    def local_on(self, role: str) -> bool:
-        """The role's own opt-in, the one the executor and the scheduler read."""
+    def local_on(self, role: str) -> bool | None:
+        """The role's own opt-in as the executor's account reads it (`factory-execute optins`); None when that could not be asked.
+        The dashboard's own home says nothing about it, so it is never a fallback."""
         from . import security_sweeps
 
-        board = self._board().lower()
-        told = opted_in(role, board, self._rollout.optins(), role == "incident" or security_sweeps.load_settings().on)
-        if told is not None:  # the executor's own account answered: the dashboard's home says nothing about it
-            return told
-        if role == "incident":
-            try:
-                return board != "" and board in {x.strip().lower() for x in _config_file("FACTORY_EXECUTE_BOARD_INCIDENTS", "board-incidents").read_text().splitlines()}
-            except OSError:
-                return False
-        host = _config_file("FACTORY_EXECUTE_SECURITY_SWEEP", "security-sweep")
-        try:
-            return security_sweeps.load_settings().on and host.read_text().strip().lower() == board != ""
-        except OSError:
-            return False
+        return opted_in(role, self._board().lower(), self._rollout.optins(), role == "incident" or security_sweeps.load_settings().on)
 
     def gated(self, role: str) -> bool:
         """Whether the Board's variable lists the role."""
