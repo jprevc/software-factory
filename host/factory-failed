@@ -33,7 +33,8 @@ from pathlib import Path
 from types import ModuleType
 
 POLL_SOCKET = "/run/factory-poll-failure/report.sock"
-POLL_ROUTES = ("triage", "implement", "steward")
+# Every route with a `factory-execute-poll@<route>.timer` in units.manifest, and the executor's routes plus `incidents`: `scripts/check` keeps all three equal.
+POLL_ROUTES = ("triage", "implement", "steward", "update", "sweep", "board", "incidents")
 NTFY = Path(os.environ.get("FACTORY_NTFY", Path.home() / ".local/bin/notify-ntfy.sh"))
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "factory-failed"
 WINDOW = float(os.environ.get("FACTORY_FAILED_WINDOW_HOURS", "6")) * 3600
