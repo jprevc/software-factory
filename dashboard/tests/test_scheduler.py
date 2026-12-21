@@ -240,3 +240,29 @@ def test_the_tasks_page_shows_pause_recovery_and_evidence(workers: FakeWorkers) 
     scheduler.pause(reason="away")
     page = WebClient().get("/tasks", HTTP_HOST="bosgame:8600").content.decode()
     assert "Owner action required" in page and "Last confirmed: pushed agent/1" in page and "Paused: away" in page
+
+
+@pytest.mark.parametrize(("fields", "number", "expected"), [
+    ({"role": "research"}, 0, "sweep"),
+    ({"role": "research", "origin": "discovery"}, 0, "probe"),
+    ({"role": "research", "origin": "discovery"}, 7, "probe"),
+    ({"role": "implementation", "origin": "discovery"}, 7, "implementation"),
+    ({"role": "implementation"}, 7, "task"),
+    ({"role": "implementation"}, 0, "task"),  # an incident's Task
+    ({"role": "research", "requested_by": "session-1"}, 0, "task"),  # delegated research is not a Sweep
+    ({"role": "security"}, 1 << 30, "security-sweep"),
+])
+def test_the_worker_names_each_task_kind_from_what_the_scheduler_recorded(fields: dict[str, Any], number: int, expected: str) -> None:
+    assert worker.kind(make_task(number, **fields)) == expected
+
+
+def test_the_worker_hands_its_kind_to_the_launcher(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    out = tmp_path / "env"
+    monkeypatch.setenv(worker.COMMAND_ENV, f"sh -c 'echo $FACTORY_TASK_KIND $FACTORY_TASK_NUMBER > {out}'")
+    process_ref = worker.start(make_task(0, role="research", origin="discovery"))
+    for _ in range(100):
+        if out.exists() and out.read_text():
+            break
+        import time
+        time.sleep(0.05)
+    assert process_ref and out.read_text().split() == ["probe", "0"]

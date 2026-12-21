@@ -58,8 +58,8 @@ put "$HERE/factory-exec-run" /usr/local/libexec/factory-exec-run 755
 run=/usr/local/libexec/factory-exec-run
 {
   printf '%s ALL=(%s) NOPASSWD: /usr/local/libexec/factory-install-units *\n' "$OWNER" "$EXEC_ACCOUNT"
-  # Only the three Task values cross; sudo drops the rest of the Owner's environment and the wrapper checks each value.
-  printf 'Defaults:%s env_keep += "FACTORY_TASK_ID FACTORY_TASK_REPO FACTORY_TASK_NUMBER"\n' "$OWNER"
+  # Only the four Task values cross; sudo drops the rest of the Owner's environment and the wrapper checks each value.
+  printf 'Defaults:%s env_keep += "FACTORY_TASK_ID FACTORY_TASK_REPO FACTORY_TASK_NUMBER FACTORY_TASK_KIND"\n' "$OWNER"
   printf '%s ALL=(%s) NOPASSWD: %s worker, %s optins, %s cutover *, %s rollback *, %s poll *, %s wake *, %s release *\n' \
     "$OWNER" "$EXEC_ACCOUNT" "$run" "$run" "$run" "$run" "$run" "$run" "$run"
 } >"$tmp/sudoers"
