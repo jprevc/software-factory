@@ -21,7 +21,7 @@ Agents can't push `.github/workflows/` (ADR 0014), so the Owner applies this by 
 
 ## Deferred: still has a consumer
 
-- `security-sweep.yml` and the `sweep.yml`-shared `.github/actions/app-repos`: the security sweep has no local run.
+- `security-sweep.yml` and the `sweep.yml`-shared `.github/actions/app-repos`: the security sweep has a local run behind its own opt-in (`docs/security-sweep-local.md`), not yet cut over.
 - `board.yml` incident `triage` and `implement`, with `board-checkout`, `board-publish` and `audit-check`: no local replacement.
 - `self.yml`: software-factory's own triage, steward, implement and update are still hosted.
 - `FACTORY_LOCAL_ROUTES`, `FACTORY_MODEL` and the app secrets: the deferred items above still read them.

@@ -10,7 +10,7 @@ Board roles work on private material (incidents, findings, operator notes, sessi
 | Incident implement | hosted | the incident's repos | the same `history/` | no GitHub; no incident text in commits or PRs | the factory (PRs) |
 | Audit | hosted, local | the factory repo | `$FACTORY_BOARD/history/<factory repo>/` | session reports stay in `comment.md` | the factory (PR, Board comment) |
 | Retro | hosted, local | repos listed in the retro | `history/<repo>/` for each listed repo | other repos change by issue only | the factory (issues, PR, comment) |
-| Security Sweep | hosted only | the swept repo | `history/` is the Board's `security/` plus the repo's public history | no token, findings are code facts only | the workflow (Board issues) |
+| Security Sweep | hosted, and local when the host opted in | the swept repo | `history/` is the Board's `security/` plus the repo's public history | no token, findings are code facts only | the workflow (Board issues) |
 
 Machine-readable form: `config/history-reads.json`; `scripts/check` holds the skills to it.
 
@@ -29,6 +29,6 @@ Machine-readable form: `config/history-reads.json`; `scripts/check` holds the sk
 `scripts/project-history` is the one writer: for a repo the host names, it reads issues and PRs with a read token and writes `history/<owner>__<repo>/{issues,pulls}/<n>.md`. Every item has its title, state, labels and dates; the body only when the Owner or a bot wrote it; comments are never read. A failed read leaves no files for that repo.
 
 - Hosted: the `.github/actions/project-history` action, called by `board.yml` (triage, implement, audit, retro, with the app token that already reads those repos plus Issues read) and `security-sweep.yml` (the swept repo's read token, into `$FACTORY_SECURITY/history/` beside `security/`).
-- Local: `host/factory-execute` calls the same code (`board_history`) for audit (the factory repo) and retro (the listed repos), with the token it minted for each.
+- Local: `host/factory-execute` calls the same code (`board_history`) for audit (the factory repo), retro (the listed repos) and the opted-in security Sweep (the swept repo), with the token it minted for each.
 
 `scripts/check` and `factory-execute selftest` hold the filter to fixtures: synthetic private markers, an unrelated repo and an unavailable read.

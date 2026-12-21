@@ -5,6 +5,6 @@
     "implement-board": {"skill": "factory-implement",     "runs": ["hosted"],          "project": "the incident's repos", "reads": "history", "gh_token": false, "publishes": "factory"},
     "audit":          {"skill": "factory-audit",          "runs": ["hosted", "local"], "project": "the factory repo",     "reads": "history", "gh_token": false, "publishes": "factory"},
     "retro":          {"skill": "factory-retro",          "runs": ["hosted", "local"], "project": "the retro's repos",    "reads": "history", "gh_token": false, "publishes": "factory"},
-    "security-sweep": {"skill": "factory-security-sweep", "runs": ["hosted"],          "project": "the swept repo",       "reads": "history", "gh_token": false, "publishes": "factory"}
+    "security-sweep": {"skill": "factory-security-sweep", "runs": ["hosted", "local"], "project": "the swept repo",       "reads": "history", "gh_token": false, "publishes": "factory"}
   }
 }
