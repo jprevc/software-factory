@@ -54,7 +54,7 @@ Local replacement: `host/factory-steward`, with `host/factory-review` for review
 
 <!-- rollout: update -->
 
-Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wake@update` on a push to the default branch and by the poll timer in case a wake was missed. The local steward answers conflicts and CI. Status: **to transfer**. Depends on it: every app repo's agent PRs that fall behind.
+Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wake@update` on a push to the default branch and by the poll timer in case a wake was missed. The local steward answers conflicts and CI. Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: every app repo's agent PRs that fall behind.
 
 | Hosted job | Role |
 |---|---|
@@ -65,7 +65,7 @@ Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wa
 
 <!-- rollout: sweep -->
 
-Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) for the pitch sweep, which reports each run as `sweep:<hour>`. The security sweep has no local run: its findings never leave Actions, so `security-sweep.yml` keeps running whatever `FACTORY_LOCAL_ROUTES` says. Status: **to transfer**. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
+Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) for the pitch sweep, which reports each run as `sweep:<hour>`. The security sweep has no local run: its findings never leave Actions, so `security-sweep.yml` keeps running whatever `FACTORY_LOCAL_ROUTES` says. Status: **transferred** for the pitch sweep. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
 
 | Hosted job or schedule | Role |
 |---|---|
@@ -79,7 +79,7 @@ Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `fac
 
 <!-- rollout: board -->
 
-Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation have no local replacement. Status: **to transfer**. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
+Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation have no local replacement. Status: **transferred** for audit and learning. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
 
 | Hosted job | Role |
 |---|---|

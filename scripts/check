@@ -1080,6 +1080,18 @@ echo "== steward and sweep skills: same-repo reads are untrusted, read-only, and
     || { echo "sweep: no completed-work and failed-lookup rules"; exit 1; }
 )
 
+echo "== retired workflows: the router copy drops update and keeps the rest"
+uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+from pathlib import Path
+import yaml
+
+live = set(yaml.safe_load(Path(".github/workflows/factory.yml").read_text())["jobs"])
+copy = set(yaml.safe_load(Path("docs/agents/factory-router-retired.yml").read_text())["jobs"])
+assert "update" not in copy, "the router copy still has the update job"
+assert copy == live - {"update"}, f"router copy differs from the live router beyond update: {sorted(copy ^ live)}"
+print("router copy ok")
+PY
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint
