@@ -28,13 +28,14 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
     "planning": READ_CAPABILITIES | {"experiment", "update_decision_tickets"},
     "implementation": READ_CAPABILITIES | {"edit_local", "push_branch", "create_pr"},
     "review": READ_CAPABILITIES | {"experiment", "inspect_revision"},
+    "security": READ_CAPABILITIES,  # the local security Sweep: it reads the repo, and the executor files its findings on the Board
 }
 # What no role, override or Owner setting can hand to an agent: the Owner merges, and workflows, policy and deployments stay off its tokens.
 NEVER_GRANTED = frozenset({"workflow_write", "merge", "change_policy", "deploy", "change_scheduler"})
 # role -> (preferred tier, minimum tier)
 # What an interactive session may delegate: bounded research, validation and investigation, never work that edits or publishes.
 SUPPORTING_ROLES = frozenset({"research", "review"})
-ROLE_TIERS = {"research": ("advanced", "advanced"), "planning": ("expert", "expert"), "implementation": ("expert", "advanced"), "review": ("expert", "advanced")}
+ROLE_TIERS = {"research": ("advanced", "advanced"), "planning": ("expert", "expert"), "implementation": ("expert", "advanced"), "review": ("expert", "advanced"), "security": ("advanced", "advanced")}
 BASE_DEFAULTS: dict[str, Any] = {"profile": "default", "mode": "automatic", "priority": 5, "advice": "automatic", "budget_runs": 3}
 SETTING_KEYS = frozenset({*BASE_DEFAULTS, "tier", "minimum_tier", "permissions"})
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")

@@ -1113,8 +1113,8 @@ for name, r in m.items():
         bad.append(f"{r['skill']}: the history rule points at a token")
     if PRIVATE in skill:
         bad.append(f"{r['skill']}: holds a private marker")
-if m["security-sweep"]["runs"] != ["hosted"]:
-    bad.append("security Sweep must stay hosted")
+if m["security-sweep"]["runs"] != ["hosted", "local"]:
+    bad.append("security Sweep runs hosted and, opted in, local")
 doc = pathlib.Path("docs/project-history.md").read_text()
 for r in m.values():
     if r["skill"].replace("factory-", "") and r["project"] and "Role matrix" not in doc:

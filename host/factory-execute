@@ -13,6 +13,7 @@ stubs, a local bare repo as the remote, and no docker or network.
   factory-execute run REPO ISSUE   claim, implement, check, publish, open the PR once, review it with Codex
   factory-execute triage REPO ISSUE  claim, triage the issue, post the verdict once and set the labels the hosted triage sets
   factory-execute sweep REPO TASK  the scheduler's worker for a Sweep Task: run factory-sweep, report its findings with `scheduler complete`
+  factory-execute security-sweep REPO TASK  the worker for a security Sweep Task: file each verified weakness as a Security finding on the private Board
   factory-execute worker           the same, for the Task the scheduler started this worker for ($FACTORY_WORKER_COMMAND)
   factory-execute verify REPO TREE  run the offline checks on the planned default branch tree before cutover
   factory-execute wake ROUTE  consume event hints for cut-over repos
@@ -41,6 +42,8 @@ Config, from the environment:
   FACTORY_EXECUTE_SCHEDULER_SOCKET  the Owner's report socket (host/factory-scheduler-report); `factory-exec-run` sets it for the worker
   FACTORY_EXECUTE_SCHEDULER     the dashboard's `manage.py scheduler` command, as the sweep worker reports with it (default: uv run in this checkout's dashboard)
   FACTORY_EXECUTE_SWEEP_SLOTS   how many findings a Sweep may return (default 5)
+  FACTORY_EXECUTE_SECURITY_SWEEP  the host's opt-in for the local security Sweep: a file holding the private Board's owner/name (default ~/.config/factory-relay/security-sweep).
+                                Without it a security Sweep Task ends as failed at once. Nothing else (FACTORY_LOCAL_ROUTES, the sweep or board routes) turns it on
   FACTORY_EXECUTE_STEWARD_BUDGET  the task budget in USD shared by every steward round of a PR (default 10)
   FACTORY_RUN_TARGETS           the repos a run may target (factory-run's)
   FACTORY_EXECUTE_STOP_AFTER    `push`: exit right after the push lands, before it is recorded (the restart drill)
@@ -1866,8 +1869,128 @@ def sweep_attempt(repo: str, task: int, ports: Ports, state: Path, token: str, t
         return None
 
 
+SECURITY_NUMBER = 1 << 30  # the Task number the dashboard gives a security Sweep (core/security_sweeps.py): no issue has it, and the exec-run pattern passes it
+SECURITY_RESULT_RE = re.compile(r"FACTORY_RESULT: (filed|none)\b")
+SEVERITY_COLORS = {"critical": "b60205", "high": "d93f0b", "medium": "fbca04", "low": "c2e0c6"}
+SECURITY_FOOTER = ("\n---\nSwept commit: https://github.com/{repo}/commit/{sha}\n\nYour moves: fix it by hand. Add `incident` to hand it to loop 2, "
+                   "which accepts a public branch before the fix merges. Close it as not planned to decline it.\n")
+
+
+def security_board(env: Mapping[str, str] = os.environ) -> str:
+    """The private Board this host files Security findings on: the one line of the opt-in file (FACTORY_EXECUTE_SECURITY_SWEEP,
+    default ~/.config/factory-relay/security-sweep). Its absence is the host's own switch for the local security Sweep, apart from the
+    dashboard's: neither turns the other on. Raises Stop when it is missing or not one `owner/name`."""
+    path = Path(env.get("FACTORY_EXECUTE_SECURITY_SWEEP", str(Path.home() / ".config/factory-relay/security-sweep")))
+    lines = [x.strip() for x in path.read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")] if path.is_file() else []
+    if len(lines) != 1 or not run.REPO_RE.match(lines[0]):
+        raise Stop("refused: the local security Sweep is not opted in on this host")
+    return lines[0]
+
+
+def security_findings(directory: Path) -> list[tuple[str, str, str]]:
+    """The (title, severity, body) of each well-formed finding the agent wrote, in numeric order: the hosted publisher's rules.
+    A finding that is not a regular file, has no `# title` and `severity:` head or names an unknown severity is dropped."""
+    out: list[tuple[str, str, str]] = []
+    names = sorted((p.name for p in directory.iterdir() if re.fullmatch(r"[0-9]+\.md", p.name)), key=lambda n: int(n[:-3])) if directory.is_dir() else []
+    for name in names[:100]:
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        lines = path.read_text(errors="replace").splitlines()
+        if len(lines) < 2 or not lines[0].startswith("# ") or not lines[1].startswith("severity: "):
+            continue
+        title, severity = lines[0][2:].strip()[:250], lines[1][len("severity: "):].strip()
+        if title and severity in SEVERITY_COLORS:
+            out.append((title, severity, "\n".join(lines[2:])[:60000]))
+    return out
+
+
+def security_sweep(repo: str, board: str, task: int, ports: Ports, state: Path, targets: set[str], sched: Callable[..., None]) -> str:
+    """Runs one claimed security Sweep Task on `repo` and reports it to the scheduler exactly once: `complete` with a count, or `fail` with a
+    reason that holds no agent text. Every finding goes to the private `board` and nowhere else: not the swept repo, not a public log, not the
+    scheduler. A Board that can't be read or written fails the run; a finding never falls back to a public Pitch."""
+    execution = f"{repo.split('/')[1]}-security{task}"
+    try:
+        if repo.lower() == board.lower():
+            raise Stop("the Board is not swept")
+        filed = security_attempt(repo, board, task, ports, state, targets, execution)
+    except Exception as e:  # noqa: BLE001 - whatever went wrong, the Task must end: its text may hold private data, so only its type is kept
+        sched("fail", str(task), "--reason", f"The security Sweep could not finish ({type(e).__name__}).")
+        return "security sweep failed"
+    if filed is None:
+        sched("fail", str(task), "--reason", "The security Sweep ended without a result.")
+        return "security sweep failed"
+    sched("complete", str(task), "--result", json.dumps({"filed": filed}))
+    return "security sweep done"
+
+
+def security_attempt(repo: str, board: str, task: int, ports: Ports, state: Path, targets: set[str], execution: str) -> int | None:
+    """The security Sweep's run: how many findings it filed on the Board, or None when the agent ended without a result.
+    The agent's container holds no token. The swept repo's token reads contents, issues and PRs; the Board's write token is minted only after
+    the agent is done, so a long run can't outlive it."""
+    box, name = ports.box, repo.split("/")[1]
+    sdir = state / repo.replace("/", "__") / f"security-{task}"
+    sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    wanted = {"contents": "read", "issues": "read", "pull_requests": "read"}
+    token = run.mint(run.token_request(repo, execution, "implementation", targets, ports.now(), wanted=wanted), ports.minter, ports.now())
+    board_read = run.mint(run.token_request(board, f"{execution}-board", "implementation", targets, ports.now(), wanted={"issues": "read"}),
+                          ports.minter, ports.now())
+    # Every finding already on the Board for this repo, open or closed: the agent compares against them and so do we.
+    listed = json.loads(ports.gh(board_read, "issue", "list", "-R", board, "--state", "all", "--label", "security", "--label", f"app:{name}",
+                                 "--limit", "1000", "--json", "number,title,body,state,stateReason,comments"))
+    repo_dir = fresh_dir(sdir / "repo", box)
+    ports.clone(repo, token, repo_dir)
+    default = run.git(repo_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
+    revision = run.git(repo_dir, "rev-parse", "HEAD").strip()
+    image = box.prepare(repo_dir)
+    ctx = fresh_dir(sdir / "context", box)
+    (ctx / "security").mkdir()
+    (ctx / "findings").mkdir()
+    for i in listed:
+        thread = "".join(f"\n---\n{(c.get('author') or {}).get('login', '')}:\n{c.get('body', '')}" for c in i.get("comments", []))
+        (ctx / "security" / f"issue-{int(i['number'])}.md").write_text(
+            f"# #{i['number']} {i['title']}\nstate: {i.get('state', '')} {i.get('stateReason') or ''}\n\n{i.get('body', '')}\n{thread}")
+    board_history(ports, lambda r: token, [repo], ctx)
+    ws = fresh_dir(sdir / "workspace", box)
+    run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
+    run.git(ws, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
+    run.git(ws, "remote", "set-head", "origin", default)
+    env = {"FACTORY_SECURITY": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token()}
+    box.own(ws, agent=True)
+    box.own(ctx, agent=True)
+    try:
+        out = scrub(box.implement(image, ws, ctx, "/software-factory:factory-security-sweep 0", env), token)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        box.own(ws, agent=False)
+        box.own(ctx, agent=False)
+    found = SECURITY_RESULT_RE.findall(out)
+    private_text(sdir / "security.log", "\n".join(out.splitlines()[-200:]))
+    if not found:
+        return None
+    if found[-1] == "none":
+        return 0
+    wtoken = run.mint(run.token_request(board, f"{execution}-file", "implementation", targets, ports.now(), wanted={"issues": "write"}),
+                      ports.minter, ports.now())
+    have = {str(i["title"]).strip().casefold() for i in listed}
+    filed = 0
+    for title, severity, body in security_findings(ctx / "findings"):
+        title, body = scrub(title, token), scrub(body, token)
+        if title.casefold() in have:
+            continue  # the Board already holds it, or this run already filed it: filing twice would be noise the Owner has to close
+        for label, color, desc in (("security", "d73a4a", "A Security finding"), (f"app:{name}", "ededed", ""), (f"severity:{severity}", SEVERITY_COLORS[severity], "")):
+            with contextlib.suppress(subprocess.SubprocessError):  # already exists, as the hosted publisher allows
+                ports.gh(wtoken, "label", "create", label, "-R", board, "--color", color, "--description", desc)
+        ports.gh(wtoken, "issue", "create", "-R", board, "--title", title, "--label", "security", "--label", f"app:{name}",
+                 "--label", f"severity:{severity}", "--body", body + SECURITY_FOOTER.format(repo=repo, sha=revision))
+        have.add(title.casefold())
+        filed += 1
+    return filed
+
+
 AUDIT_RESULT_RE = re.compile(r"FACTORY_RESULT: ([a-z-]+)")
-AUDIT_NO_RESULT = "🏭 The audit ended without a result. Its record stays private on the executor host."
+AUDIT_NO_RESULT ="🏭 The audit ended without a result. Its record stays private on the executor host."
 ATTRIBUTION_RE = re.compile(r"Generated with \[Claude Code\]|^Co-Authored-By: ", re.I)
 
 
@@ -2173,7 +2296,10 @@ def worker_argv(env: Mapping[str, str]) -> list[str]:
     task = env.get("FACTORY_TASK_ID", "")
     if not task.isdigit():
         raise Stop("refused: the scheduler named no Task")
-    return ["sweep", env.get("FACTORY_TASK_REPO", ""), task] if env.get("FACTORY_TASK_NUMBER") == "0" else ["fail", task]
+    number = env.get("FACTORY_TASK_NUMBER")
+    if number == str(SECURITY_NUMBER):
+        return ["security-sweep", env.get("FACTORY_TASK_REPO", ""), task]
+    return ["sweep", env.get("FACTORY_TASK_REPO", ""), task] if number == "0" else ["fail", task]
 
 
 def scheduler_command(*args: str) -> None:  # pragma: no cover - the live scheduler is an Owner step
@@ -4210,6 +4336,141 @@ def selftest() -> int:
         check("a finding with a score out of range is dropped",
               sweep_opportunity(good("dashboard")) is not None and sweep_opportunity(good("dashboard", impact=True)) is None)
 
+        # ---- security sweep: synthetic findings go to the private Board only, once, and a failure never leaks or double-files ----
+        board = "acme/board"
+        sec_targets = {repo, board}
+        secret_text = "SYNTHETIC-FINDING-TEXT"
+
+        def secured(tag: str, agent: Callable[[Path, Path], str], listed: list[dict[str, Any]] | None = None, board_down: bool = False,
+                    create_fails_at: int = 0, swept_repo: str = repo, task: int = 91) -> tuple[World, str, list[tuple[str, ...]], dict[str, Any]]:
+            w = World(tmp / f"ss-{tag}")
+            w.agent = agent
+            p = w.ports()
+            real_gh = p.gh
+            seen: dict[str, Any] = {"calls": [], "mints": [], "ctx": {}}
+
+            def gh(token: str, *a: str) -> str:
+                seen["calls"].append((token, a))
+                if a[:2] == ("issue", "list") and board in a:
+                    if board_down:
+                        raise subprocess.CalledProcessError(1, "gh")
+                    return json.dumps(listed or [])
+                if a[:2] == ("label", "create"):
+                    raise subprocess.CalledProcessError(1, "gh")  # already exists: the publisher goes on
+                if a[:2] == ("issue", "create"):
+                    n = len([c for c in seen["calls"] if c[1][:2] == ("issue", "create")])
+                    if create_fails_at == n:
+                        raise subprocess.CalledProcessError(1, "gh")
+                    return f"https://github.com/{board}/issues/{n}\n"
+                return real_gh(token, *a)
+            p.gh = gh
+            real_minter = p.minter
+
+            def minter(req: Mapping[str, Any]) -> Mapping[str, Any]:
+                seen["mints"].append((req["repository"], dict(req["permissions"])))
+                return {**real_minter(req), "repositories": [{"full_name": req["repository"]}]}
+            p.minter = minter
+            sent: list[tuple[str, ...]] = []
+            out = security_sweep(swept_repo, board, task, p, tmp / f"sec-{tag}", sec_targets, lambda *a: sent.append(a))
+            seen["ctx"] = tmp / f"sec-{tag}" / "acme__sandbox" / f"security-{task}" / "context"
+            return w, out, sent, seen
+
+        def sec_agent(result: str, files: Mapping[str, str] | None = None) -> Callable[[Path, Path], str]:
+            def agent(ws: Path, ctx: Path) -> str:
+                for n, text in (files or {}).items():
+                    (ctx / "findings" / n).write_text(text)
+                return json.dumps({"type": "result", "result": result, "usage": {"input_tokens": 3, "output_tokens": 4}})
+            return agent
+
+        def finding_file(title: str, sev: str = "high") -> str:
+            return f"# {title}\nseverity: {sev}\n\n## What I found\n{secret_text}\n"
+
+        existing = [{"number": 5, "title": "Already: filed", "body": "OLD", "state": "CLOSED", "stateReason": "NOT_PLANNED",
+                     "comments": [{"author": {"login": "acme"}, "body": "declined"}]}]
+        files = {"1.md": finding_file("A: new weakness"), "2.md": finding_file("Already: filed"), "3.md": "no head\n",
+                 "4.md": finding_file("B: odd severity", "urgent"), "10.md": finding_file("C: second new", "low")}
+        w, out, sent, seen = secured("filed", sec_agent("FACTORY_RESULT: filed", files), existing)
+        created = [c for c in seen["calls"] if c[1][:2] == ("issue", "create")]
+        sctx = seen["ctx"]
+        check("a security sweep files each new, well-formed finding once on the Board, in numeric order, and skips repeats and malformed ones",
+              out == "security sweep done" and [c[1][c[1].index("--title") + 1] for c in created] == ["A: new weakness", "C: second new"]
+              and all(c[1][c[1].index("-R") + 1] == board for c in created))
+        check("each finding carries the security, app and severity labels, the swept commit and the Owner's three moves",
+              created[0][1].count("--label") == 3 and "severity:high" in created[0][1] and "app:sandbox" in created[0][1] and "severity:low" in created[1][1]
+              and "Swept commit: https://github.com/acme/sandbox/commit/" in created[0][1][-1] and "Your moves" in created[0][1][-1])
+        check("the scheduler is told only a count: no finding text, title or token",
+              sent == [("complete", "91", "--result", '{"filed": 2}')] and secret_text not in json.dumps(sent) and "weakness" not in json.dumps(sent) and "ghs_" not in json.dumps(sent))
+        check("nothing is written to the swept repo: every write names the Board",
+              all(c[1][c[1].index("-R") + 1] == board for c in seen["calls"] if c[1][:2] in (("issue", "create"), ("label", "create"))))
+        check("the agent sees the Board's earlier findings, open or closed, with comments, and runs with no token and no gh",
+              "declined" in (sctx / "security/issue-5.md").read_text() and "NOT_PLANNED" in (sctx / "security/issue-5.md").read_text()
+              and w.agent_env.get("FACTORY_SECURITY") == "/factory" and not (set(w.agent_env) & {"GH_TOKEN", "GITHUB_TOKEN"})
+              and w.containers == ["claude"] and not w.gh_read)
+        check("tokens: the swept repo's is read-only, the Board's read token only reads issues, and the write token is minted after the agent",
+              seen["mints"] == [(repo, {"contents": "read", "issues": "read", "pull_requests": "read"}), (board, {"issues": "read"}), (board, {"issues": "write"})])
+        check("the sweep's record is owner-only and holds no finding", (sctx.parent / "security.log").stat().st_mode & 0o777 == 0o600
+              and secret_text not in (sctx.parent / "security.log").read_text())
+
+        w, out, sent, seen = secured("none", sec_agent("FACTORY_RESULT: none", {"1.md": finding_file("Ignored")}))
+        check("a sweep with nothing to file is a success that writes nothing, even if the agent left a file",
+              out == "security sweep done" and sent[0][3] == '{"filed": 0}' and not [c for c in seen["calls"] if c[1][:2] == ("issue", "create")]
+              and seen["mints"][-1][1] != {"issues": "write"})
+
+        w, out, sent, seen = secured("down", sec_agent("FACTORY_RESULT: filed", files), board_down=True)
+        check("an unreachable Board fails the run before the agent starts, with nothing to fall back to",
+              out == "security sweep failed" and w.containers == [] and sent[0][:3] == ("fail", "91", "--reason") and len(sent) == 1
+              and "CalledProcessError" in sent[0][3])
+
+        def sec_times_out(ws: Path, ctx: Path) -> str:
+            raise subprocess.TimeoutExpired("claude", 1)
+        for name, ag in {"no result line": sec_agent("working"), "a run out of time": sec_times_out}.items():
+            w, out, sent, seen = secured(name.replace(" ", "-"), ag)
+            check(f"a security sweep with {name} is reported failed once and files nothing",
+                  out == "security sweep failed" and len(sent) == 1 and sent[0][0] == "fail"
+                  and not [c for c in seen["calls"] if c[1][:2] == ("issue", "create")])
+
+        w, out, sent, seen = secured("half", sec_agent("FACTORY_RESULT: filed", files), existing, create_fails_at=2)
+        first = [c[1][c[1].index("--title") + 1] for c in seen["calls"] if c[1][:2] == ("issue", "create")]
+        check("a Board write that fails midway fails the run once, and the finding filed before it is not lost",
+              out == "security sweep failed" and len(sent) == 1 and sent[0][0] == "fail" and first == ["A: new weakness", "C: second new"])
+        retry = existing + [{"number": 6, "title": "A: new weakness", "body": "", "state": "OPEN", "stateReason": None, "comments": []}]
+        w, out, sent, seen = secured("retry", sec_agent("FACTORY_RESULT: filed", files), retry)
+        check("a retry after that failure files only what the Board still lacks",
+              out == "security sweep done" and sent[0][3] == '{"filed": 1}'
+              and [c[1][c[1].index("--title") + 1] for c in seen["calls"] if c[1][:2] == ("issue", "create")] == ["C: second new"])
+
+        w, out, sent, seen = secured("board-itself", sec_agent("FACTORY_RESULT: none"), swept_repo=board)
+        check("the Board itself is never swept", out == "security sweep failed" and w.containers == [] and sent[0][0] == "fail")
+        w = World(tmp / "ss-refused")
+        sent = []
+        check("a repo that is no target ends the Task as failed, not running",
+              security_sweep("acme/other", board, 92, w.ports(), tmp / "sec-refused", sec_targets, lambda *a: sent.append(a)) == "security sweep failed"
+              and sent[0][0] == "fail" and "Denied" in sent[0][3])
+
+        with tempfile.TemporaryDirectory() as sdirs:
+            optin = Path(sdirs) / "security-sweep"
+            env = {"FACTORY_EXECUTE_SECURITY_SWEEP": str(optin)}
+            refused = [stops(lambda: security_board(env), "not opted in")]  # absent
+            for text in ("# the Board\n", "not a repo\n"):  # empty of a Board, then malformed
+                optin.write_text(text)
+                refused.append(stops(lambda: security_board(env), "not opted in"))
+            check("the host's opt-in is its own file: absent, empty or malformed refuses", all(refused))
+            optin.write_text("# the Board\nacme/board\n")
+            check("a one-line opt-in names the Board", security_board({"FACTORY_EXECUTE_SECURITY_SWEEP": str(optin)}) == "acme/board")
+            check("a local-routes or sweep setting alone does not opt in",
+                  stops(lambda: security_board({"FACTORY_LOCAL_ROUTES": "sweep board", "FACTORY_EXECUTE_SECURITY_SWEEP": str(Path(sdirs) / "none")}), "not opted in"))
+        check("the worker maps the security Sweep Task to its own run, apart from the pitch sweep",
+              worker_argv({"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": str(SECURITY_NUMBER)}) == ["security-sweep", repo, "5"]
+              and worker_argv({"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": "0"}) == ["sweep", repo, "5"])
+        with tempfile.TemporaryDirectory() as fdir:
+            fd = Path(fdir)
+            (fd / "1.md").write_text(finding_file("Real"))
+            (fd / "secret").write_text(finding_file("Linked"))
+            (fd / "2.md").symlink_to(fd / "secret")
+            (fd / "notes.md").write_text(finding_file("Not numbered"))
+            check("only regular, numbered, well-formed finding files are read",
+                  [t for t, _, _ in security_findings(fd)] == ["Real"] and security_findings(fd / "missing") == [])
+
     print("FAIL: " + ", ".join(fails) if fails else "all fixtures pass")
     return 1 if fails else 0
 
@@ -4310,6 +4571,23 @@ def dispatch(argv: list[str]) -> int:
         if argv[0] == "fail":  # a Task this worker has no run for ends now rather than holding the slot until the Owner finds it
             scheduler_command("fail", argv[1], "--reason", "The local worker only runs Sweeps; this Task has no local run yet.")
             return 1
+    if len(argv) == 3 and argv[0] == "security-sweep":
+        # The host's own opt-in comes first: without it the Task ends now, so a dashboard that queued one never leaves it holding the slot.
+        try:
+            board = security_board()
+        except Stop as e:
+            print(str(e), file=sys.stderr)
+            scheduler_command("fail", argv[2], "--reason", "This host has not opted in to the local security Sweep.")
+            return 1
+        state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
+        tf = Path(os.environ.get("FACTORY_RUN_TARGETS", str(Path.home() / ".config/factory-relay/run-targets")))
+        try:
+            print(security_sweep(argv[1], board, int(argv[2]), real_ports(f"{argv[1].split('/')[-1]}-security{argv[2]}"), state,
+                                 run.parse_targets(tf.read_text()), scheduler_command))
+        except (Stop, run.Denied) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return 0
     if len(argv) == 3 and argv[0] in ("run", "triage", "steward", "verify", "sweep"):
         state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
         tf = Path(os.environ.get("FACTORY_RUN_TARGETS", str(Path.home() / ".config/factory-relay/run-targets")))

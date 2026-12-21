@@ -65,7 +65,7 @@ Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wa
 
 <!-- rollout: sweep -->
 
-Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) for the pitch sweep, which reports each run as `sweep:<hour>`. The security sweep has no local run: its findings never leave Actions, so `security-sweep.yml` keeps running whatever `FACTORY_LOCAL_ROUTES` says. Status: **transferred** for the pitch sweep. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
+Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) for the pitch sweep, which reports each run as `sweep:<hour>`. The security sweep has a tested local run behind its own opt-in ([security-sweep-local.md](security-sweep-local.md)), off until the coordinated cutover: its findings still never leave the private Board, and `security-sweep.yml` keeps running whatever `FACTORY_LOCAL_ROUTES` says. Status: **transferred** for the pitch sweep. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
 
 | Hosted job or schedule | Role |
 |---|---|
