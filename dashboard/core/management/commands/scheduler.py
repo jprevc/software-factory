@@ -8,7 +8,15 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandParser
 from django.utils import timezone
 
-from core import dispatch, gate, initiative, retirement, rollout, scheduler, security_sweeps
+from core import (
+    dispatch,
+    gate,
+    initiative,
+    retirement,
+    rollout,
+    scheduler,
+    security_sweeps,
+)
 from core.local import FACTORY_REPO
 
 
