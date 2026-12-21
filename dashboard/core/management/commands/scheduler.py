@@ -7,7 +7,8 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from core import dispatch, gate, initiative, rollout, scheduler
+from core import dispatch, gate, initiative, retirement, rollout, scheduler
+from core.local import FACTORY_REPO
 
 
 class Command(BaseCommand):
@@ -91,6 +92,10 @@ class Command(BaseCommand):
                 rollout.step()
             except Exception as e:  # a GitHub or executor failure must never stop the scheduler; the next pass repeats the step
                 self.stderr.write(f"rollout: {type(e).__name__}")
+            try:
+                retirement.step(retirement.HostPorts(), FACTORY_REPO)
+            except Exception as e:  # the same rule: the deletions repeat on the next pass
+                self.stderr.write(f"retirement: {type(e).__name__}")
             try:
                 gate.step()
             except Exception as e:  # the same rule: a failed pass repeats on the next one
