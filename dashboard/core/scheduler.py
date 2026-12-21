@@ -10,7 +10,7 @@ from datetime import datetime
 
 from django.utils import timezone
 
-from . import delegation, dispatch, dispatcher, security_sweeps, sweeps, worker
+from . import delegation, dispatch, dispatcher, sweeps, worker
 from .models import SchedulerControl, Task
 
 LIVE = [Task.Status.QUEUED, Task.Status.BLOCKED, Task.Status.PARKED]
@@ -183,7 +183,6 @@ def tick(scheduler_id: str) -> Task | None:
     reconcile_workers()
     resume_waiting()
     sweeps.step()
-    security_sweeps.step()
     task = claim_next(scheduler_id)
     if task is None:
         return None

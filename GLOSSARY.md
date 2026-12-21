@@ -122,7 +122,7 @@ The private record of one Sweep looking at one area of an App repo: the evidence
 How the dashboard routes what a Sweep found: implement it as a reviewed PR when the evidence is clear and the change reversible, investigate when the evidence is thin, ask the Owner (in the inbox) for an open product choice, a conflicting commitment or a one-way door, or dismiss it, always with a recorded reason. Complexity alone never asks. Work in another repo is a separate Task there with its own permissions, tests and PR. Discovered work draws on one shared budget, never starts more discovery, links at most two deep, and stops entirely while the Owner has paused discovery (existing Tasks and PRs carry on). Code: `dashboard/core/initiative.py`.
 
 **Sweep**:
-One Run that reads an App repo the way its maintainer would, ranks what it would change (bugs, docs, features, standards, refactors, names, dead code, slop) and files the best as Pitches, at most as many as the repo has free slots under its cap. Filing nothing is a good result. A **security Sweep** is a separate Run on the Board that looks only for Security findings.
+One Run that reads an App repo the way its maintainer would, ranks what it would change (bugs, docs, features, standards, refactors, names, dead code, slop) and files the best as Pitches, at most as many as the repo has free slots under its cap. Filing nothing is a good result.
 _Avoid_: audit (that is loop 4), scan, review
 
 **Pitch**:
@@ -130,7 +130,7 @@ An issue a Sweep files that argues for one verified change. The Owner approves i
 _Avoid_: suggestion, proposal, finding
 
 **Security finding**:
-A Board issue a security Sweep files for a weakness that could help someone other than the Owner attack an app, its data or its users. It is never a Pitch and never an Incident until the Owner makes it one.
+A private Board issue for a weakness that could help someone other than the Owner attack an app, its data or its users. It is never a Pitch and never an Incident until the Owner makes it one.
 _Avoid_: vulnerability Pitch, security Incident
 
 ## The dashboard
@@ -140,7 +140,7 @@ Anything the dashboard shows the factory working on: an App repo issue, a Pitch,
 _Avoid_: ticket, item, link
 
 **Run**:
-One execution of a factory skill (triage, implement, steward, audit or retro) on one Work item, with its duration, turns, cost estimate and result. A Sweep or a security Sweep is a Run on a whole App repo instead: it has no Work item, it is credited to the swept repo, and it never appears on the Kanban.
+One execution of a factory skill (triage, implement, steward, audit or retro) on one Work item, with its duration, turns, cost estimate and result. A Sweep is a Run on a whole App repo instead: it has no Work item, it is credited to the swept repo, and it never appears on the Kanban.
 _Avoid_: job, session
 
 **Deploy**:
