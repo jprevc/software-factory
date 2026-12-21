@@ -13,7 +13,7 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
-      # The factory's GitHub App: the agents push with it, and update.yml updates branches. Optional: set with factory-token.
+      # The factory's GitHub App: the agents push with it, and the local executor updates branches. Optional: set with factory-token.
       FACTORY_APP_ID:
         required: false
       FACTORY_APP_KEY:
@@ -150,19 +150,6 @@ jobs:
               echo "::warning::#$n is unblocked, but without the factory app's secrets nothing can start it: add ready-for-agent again"
             fi
           done
-
-  # A push to the default branch: factory PRs that are only behind it get "update branch".
-  update:
-    if: >-
-      github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
-      && !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',update,')
-    uses: jprevc/software-factory/.github/workflows/update.yml@main
-    secrets:
-      FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
-      FACTORY_APP_KEY: ${{ secrets.FACTORY_APP_KEY }}
-    permissions:
-      contents: read
-      pull-requests: read
 
   steward:
     if: >-
