@@ -5,6 +5,7 @@ After=network-online.target factory-dashboard.service
 Wants=factory-dashboard.service
 
 [Service]
+EnvironmentFile=-%h/.config/factory-relay/host.env
 Type=oneshot
 ExecStart=%h/.local/bin/factory-report weekly
 TimeoutStartSec=5min
