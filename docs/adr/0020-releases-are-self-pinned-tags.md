@@ -1,3 +1,5 @@
+Partly superseded by [0028](0028-the-factory-moves-routes-by-itself.md): this repo's own routes run on the local executor, not through a Caller. A Release is still how an Adopter's hosted Caller pins the factory.
+
 # Adopters call a Release; a Release is a tag that names itself
 
 An Adopter's Caller calls `jprevc/software-factory/.github/workflows/factory.yml@v1` instead of a fork. A **Release** `vX.Y.Z` is a commit that `main` never contains: on it, every own ref (`jprevc/software-factory/...@main`) is rewritten to `@vX.Y.Z`. The major tag `vN` is moved to the latest compatible Release. The skills follow the same ref, because `run-agent` loads the `software-factory` plugin from its own checkout (`github.action_path`), not from the marketplace URL. The Owner's own App repos and `self.yml` keep calling `@main`, so every merge is still dogfooded before it is released.

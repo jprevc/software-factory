@@ -1,6 +1,6 @@
 # How the software factory works
 
-The reference for each loop: what starts it, what runs, which labels move, and where the limits are. For what the factory is and how to set it up, start with the [README](../README.md). Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md), and the reasons behind the design are in [`adr/`](adr/).
+The reference for each loop: what starts it, what runs, which labels move, and where the limits are. The factory's routes (triage, implement, the steward, branch updates, the pitch sweep, the Board's audit and retro) run on the **local executor** on the factory host, not on GitHub Actions. The hosted workflows in `.github/workflows/` are the retired path: each route is skipped for any repo whose `FACTORY_LOCAL_ROUTES` lists it, which is every route on every App repo now. They stay until the Owner approves their removal ([`agents/retired-workflows.md`](agents/retired-workflows.md)), and are what [restoring](restoring-and-pausing.md) falls back on. Where a section below names a workflow, read it as the old hosted mechanism; the local executor does the same work from the same skills. [`retirement.md`](retirement.md) lists each hosted job and what replaced it. For what the factory is and how to set it up, start with the [README](../README.md). Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md), and the reasons behind the design are in [`adr/`](adr/).
 
 ```
 LOOP 1  wayfinder / prototype (human) ─► ready-for-agent issues
@@ -21,11 +21,11 @@ LOOP 5  sweep (daily, under a cap) ─► factory-sweep ─► Pitch issues ─�
 
 ## Loop 1: ticket → PR
 
-Label one of **your own** issues `ready-for-agent`. A GitHub Actions run picks it up and opens a PR (its body starts with a short **Problem**: what was wrong, in plain words, and what changes; then Matt Pocock's `pr` template), or puts questions on the issue, or hands it back to you. None of your machines need to be on.
+Label one of **your own** issues `ready-for-agent`. The local executor (woken by a signed event, or by its 10-minute poll if the event is missed) picks it up on the factory host, in an isolated container, and opens a PR (its body starts with a short **Problem**: what was wrong, in plain words, and what changes; then Matt Pocock's `pr` template), or puts questions on the issue, or hands it back to you. Your own machine need not be on; the factory host does.
 
 ### Triage first: `needs-triage`
 
-An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and `.github/workflows/triage.yml` runs `skills/factory-triage-issue` on it. The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
+An issue written in the moment is a hypothesis. Label it `needs-triage` instead, and the executor's `triage` route runs `skills/factory-triage-issue` on it (hosted: `.github/workflows/triage.yml`). The agent checks whether it is still a problem (the code, commits since the issue, the repo's closed issues and merged PRs), reproduces a bug with a red test, and compares the cause with the fix you proposed. It answers with one comment, and the issue leaves `needs-triage`:
 
 - **Ready for an agent**: an agent brief (current and desired behaviour, interfaces, acceptance criteria, out of scope) and `ready-for-agent`, and implement starts in the same run, building from the brief and the red test (on `agent/<n>`, if any). Your review of the PR is the gate. Triage gives this verdict only when the code or the repo's docs settle every open decision.
 - **Ready, but more than one PR**: the brief as far as it goes, and `ready-for-human`. You decide: `/wayfinder` to plan it, `later` to park it, or `ready-for-agent` to start it anyway.
@@ -38,7 +38,7 @@ An issue written in the moment is a hypothesis. Label it `needs-triage` instead,
 Its `ready` verdict is the go-ahead, as your `ready-for-agent` label is; the router starts implement after triage in the same run, because a label set with the workflow's token starts no workflow. To read a brief before anything starts, use Matt Pocock's `/triage` in a live session instead. The agent has no GitHub access in this run. The workflow gives it the issue and your recent issues and PRs (and the factory's) as files, then posts its comment, sets the labels and pushes the red test. To run it again, add `needs-triage` again.
 
 - `skills/factory-implement`: the headless contract. It ends with a PR, with `needs-info` (questions on the issue) or with `ready-for-human` (stuck).
-- `.github/workflows/implement.yml`: the shared workflow. It:
+- `host/factory-execute` (`implement` route; hosted: `.github/workflows/implement.yml`): the executor. It:
   - claims the issue (`agent-working`) and branches `agent/<n>`;
   - runs the repo's `.github/factory-setup.sh`;
   - runs Claude with this plugin and mattpocock-skills;
@@ -58,7 +58,7 @@ Only issues opened by the repo owner run, because on a public repo anyone can op
 
 ### The steward: it keeps a PR until merge
 
-`.github/workflows/steward.yml` runs `skills/factory-steward` on an open PR from a branch of the repo itself, never a fork's, that is either an Agent PR (`agent/*`, loop 1's and loop 2's alike) or your own PR, such as one a local session opened (ADR 0015). Bots' PRs, such as Dependabot's, are left alone. It runs when:
+The executor's `steward` route (`host/factory-steward`; hosted: `.github/workflows/steward.yml`) runs `skills/factory-steward` on an open PR from a branch of the repo itself, never a fork's, that is either an Agent PR (`agent/*`, loop 1's and loop 2's alike) or your own PR, such as one a local session opened (ADR 0015). Bots' PRs, such as Dependabot's, are left alone. It runs when:
 
 - you submit a review or comment on it;
 - the repo's CI fails on its head commit;
@@ -148,17 +148,17 @@ In practice a local run reaches `api.github.com` through the one egress proxy, a
 
 ## Wiring
 
-### How an app repo calls the factory
+### How an app repo calls the factory (retired hosted path)
 
-Each app repo has one file, `.github/workflows/factory.yml`, a verbatim copy of `skills/setup-software-factory/factory.yml` with the repo's CI workflow names filled in. It forwards every event the factory might need (labels, comments, reviews, closed PRs, CI results, pushes to the default branch) to the router `.github/workflows/factory.yml` in this repo, with the most permissions any factory job needs. The router decides what runs: triage, implement, the steward, and later loop 3. Each job re-checks its event and asks only for its own permissions. A change to the factory, even a new job or loop, is a change to this repo only; the app repos' file changes only if the factory ever needs an event it doesn't forward.
+The local executor needs no file in an app repo: it finds repos in its own `run-targets`. The Caller below is what a hosted route used, and stays in each app repo, inert for any route in `FACTORY_LOCAL_ROUTES`, until the workflows are retired. Each app repo has one file, `.github/workflows/factory.yml`, a verbatim copy of `skills/setup-software-factory/factory.yml` with the repo's CI workflow names filled in. It forwards every event the factory might need (labels, comments, reviews, closed PRs, CI results, pushes to the default branch) to the router `.github/workflows/factory.yml` in this repo, with the most permissions any factory job needs. The router decides what runs: triage, implement, the steward, and later loop 3. Each job re-checks its event and asks only for its own permissions. A change to the factory, even a new job or loop, is a change to this repo only; the app repos' file changes only if the factory ever needs an event it doesn't forward.
 
 ### The factory on its own repo
 
-The factory runs on this repo like on an app repo: `needs-triage` and `ready-for-agent` issues, the steward on its PRs, the audit's PRs from loop 4. Its trigger is `.github/workflows/self.yml`, a copy of the app repos' file under another name, because `.github/workflows/factory.yml` here is the router. Its check is `scripts/check` (CI: `.github/workflows/check.yml`, plus `actionlint`). A merged change reaches every app repo at once, so review factory PRs with that blast radius in mind.
+The factory runs on this repo like on an app repo, on the local executor (its hosted trigger, `.github/workflows/self.yml`, is the retired path): `needs-triage` and `ready-for-agent` issues, the steward on its PRs, the audit's PRs from loop 4. Its trigger is `.github/workflows/self.yml`, a copy of the app repos' file under another name, because `.github/workflows/factory.yml` here is the router. Its check is `scripts/check` (CI: `.github/workflows/check.yml`, plus `actionlint`). A merged change reaches every app repo at once, so review factory PRs with that blast radius in mind.
 
 ### Adding an app repo
 
-Install the plugin once (`claude plugin marketplace add jprevc/software-factory`, then `claude plugin install software-factory@software-factory`). Then, in the app repo, run:
+A new repo joins the local executor with `host/factory-onboard OWNER/REPO` ([`host/README.md`](../host/README.md#onboard-a-hosted-repository)). The steps below set up the hosted path, which is what a restore uses. Install the plugin once (`claude plugin marketplace add jprevc/software-factory`, then `claude plugin install software-factory@software-factory`). Then, in the app repo, run:
 
 ```
 /software-factory:setup-software-factory
@@ -181,6 +181,10 @@ touch ~/.local/state/software-factory/paused         # kill switch
 
 Logs: `~/.local/state/software-factory/` (`dispatch.log`, `runs/*.jsonl`). `systemd/` has a timer for unattended local runs; Actions makes it unnecessary.
 
+## Pausing and restoring
+
+See [`restoring-and-pausing.md`](restoring-and-pausing.md).
+
 ## Billing
 
-On Actions, runs use the `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`: your subscription. Locally, they use whatever `claude` is logged in with (`claude auth status` → `authMethod: claude.ai`). Never set `ANTHROPIC_API_KEY` in either place, or the runs bill the API instead. The `$` figures in logs and `FACTORY_BUDGET_USD` are Claude Code's API-price estimate of the tokens a run used. Nothing is charged; the cap only stops runaway runs. Factory runs count against the same subscription usage limits as interactive sessions.
+On the local executor, runs use the host's own Claude login, a subscription. On Actions (a restore), runs use the `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`: your subscription. Locally, they use whatever `claude` is logged in with (`claude auth status` → `authMethod: claude.ai`). Never set `ANTHROPIC_API_KEY` in either place, or the runs bill the API instead. The `$` figures in logs and `FACTORY_BUDGET_USD` are Claude Code's API-price estimate of the tokens a run used. Nothing is charged; the cap only stops runaway runs. Factory runs count against the same subscription usage limits as interactive sessions.

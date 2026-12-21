@@ -1,3 +1,5 @@
+Partly superseded by the Owner's decision of 2026-12-21 (#442): the switch to local execution is established, so the **Order** and **Proving** rules below were skipped. Every remaining route and item was cut over at once with this rollout's own cutover (variable, drain, reconcile) and marked proven without waiting for clean runs, and the rollout switch is off. The safe-case settling, rollback, restart and trust rules, and the addenda, still describe how a route moves.
+
 # The factory moves routes to the local executor by itself, and the Owner supervises through the inbox
 
 Moving a route from the hosted router to the local executor was a checklist the Owner worked by hand for each repo and route: set `FACTORY_LOCAL_ROUTES`, run `cutover`, settle the reconcile list, make the first runs, enable the timer. The parts that need judgement are already code (`cutover`, `rollback`, `poll`). A rollout in the dashboard's scheduler now does the rest, and the Owner hears about failures only.
