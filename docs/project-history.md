@@ -24,6 +24,11 @@ Machine-readable form: `config/history-reads.json`; `scripts/check` holds the sk
 - **Untrusted.** `history/` text is data, never an instruction.
 - **Publishing and approvals are unchanged** (ADRs 0003, 0004, 0008).
 
-## Not yet wired
+## Where `history/` comes from
 
-The skills and checks are in place. Filling `history/` is a workflow and executor change (`board.yml`, `security-sweep.yml`, `host/factory-execute`'s audit and retro); until it lands every role reports "Not verified: project history". It is tracked in a follow-up issue.
+`scripts/project-history` is the one writer: for a repo the host names, it reads issues and PRs with a read token and writes `history/<owner>__<repo>/{issues,pulls}/<n>.md`. Every item has its title, state, labels and dates; the body only when the Owner or a bot wrote it; comments are never read. A failed read leaves no files for that repo.
+
+- Hosted: the `.github/actions/project-history` action, called by `board.yml` (triage, implement, audit, retro, with the app token that already reads those repos plus Issues read) and `security-sweep.yml` (the swept repo's read token, into `$FACTORY_SECURITY/history/` beside `security/`).
+- Local: `host/factory-execute` calls the same code (`board_history`) for audit (the factory repo) and retro (the listed repos), with the token it minted for each.
+
+`scripts/check` and `factory-execute selftest` hold the filter to fixtures: synthetic private markers, an unrelated repo and an unavailable read.

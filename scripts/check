@@ -1131,6 +1131,45 @@ sys.exit("\n".join(bad) if bad else 0)
 PY
 )
 
+echo "== project history: owner and bot text only, one chosen repo, nothing left when a read fails (scripts/project-history)"
+python3 - <<'PY'
+import importlib.machinery, importlib.util, json, subprocess, sys, tempfile
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("ph", "scripts/project-history")
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("ph", loader))
+loader.exec_module(mod)
+mk = {"labels": [{"name": "bug"}], "createdAt": "2026-01-01T00:00:00Z", "closedAt": None, "state": "OPEN"}
+def fake(down=()):
+    def gh(*a):
+        repo = a[a.index("-R") + 1]
+        if repo in down:
+            raise subprocess.CalledProcessError(1, "gh")
+        if a[0] == "issue":
+            return json.dumps([{**mk, "number": 1, "title": "Mine", "body": "OWNER TEXT", "author": {"login": "acme"}},
+                               {**mk, "number": 2, "title": "Theirs", "body": "STRANGER TEXT PRIVATE-MARKER", "author": {"login": "mallory"}}])
+        return json.dumps([{**mk, "number": 3, "title": "Bot", "body": "BOT TEXT", "author": {"login": "x[bot]"}, "mergedAt": "2026-01-02T00:00:00Z", "headRefName": "b"}])
+    return gh
+bad = []
+with tempfile.TemporaryDirectory() as d:
+    out = Path(d)
+    if not mod.write(fake(), "acme/app", out, exclude=1) or not mod.write(fake(down={"acme/lib"}), "acme/lib", out):
+        pass
+    files = {str(f.relative_to(out)): f.read_text() for f in sorted(out.rglob("*.md"))}
+    text = "".join(files.values())
+    if sorted(files) != ["acme__app/issues/2.md", "acme__app/pulls/3.md"]:
+        bad.append(f"unexpected files {sorted(files)}")
+    if "OWNER TEXT" in text or "STRANGER" in text or "PRIVATE-MARKER" in text or "BOT TEXT" not in text or "merged 2026-01-02" not in text:
+        bad.append("owner/bot filter wrong")
+    if (out / "acme__lib").exists():
+        bad.append("an unavailable read left files behind")
+    if mod.write(fake(down={"acme/lib"}), "acme/lib", out):
+        bad.append("an unavailable read reported success")
+    mod.write(fake(), "acme/app", out)  # a rerun replaces, never merges
+    if mod.write(fake(down={"acme/app"}), "acme/app", out) or (out / "acme__app").exists():
+        bad.append("a failed rerun kept stale history")
+sys.exit("\n".join(bad) if bad else 0)
+PY
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint

@@ -89,6 +89,7 @@ OWNER_LABEL = "local-executor"
 IMPLEMENTER, REVIEWER = "claude", "codex"
 STOP = "Owner action required: review this PR interactively (the unattended review could not run); record those Owner minutes privately."
 RENDER = HERE.parent / ".github/actions/issue-context/render"
+PROJECT_HISTORY = HERE.parent / "scripts/project-history"
 RESULT_RE = re.compile(r"FACTORY_RESULT: (pr|needs-info|stuck)\b")
 CLOSING_RE = r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #{n}\b"
 STEWARD_RE = re.compile(r"FACTORY_RESULT: (pushed|replied|stuck)\b")
@@ -1426,6 +1427,18 @@ def history_files(gh: Callable[..., str], repo: str, issue: int, owner: str) -> 
     return files
 
 
+def board_history(ports: Ports, token: Callable[[str], str], repos: list[str], ctx: Path) -> None:
+    """Fills `ctx/history/<owner>__<repo>/` for the repos the executor chose (docs/project-history.md): the Owner's and bots' text, no
+    comments, no Board text. A repo whose read fails gets no files, so the role says "Not verified: project history"."""
+    loader = importlib.machinery.SourceFileLoader("project_history", str(PROJECT_HISTORY))
+    spec = importlib.util.spec_from_loader("project_history", loader)
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    loader.exec_module(mod)
+    (ctx / "history").mkdir(exist_ok=True)
+    for r in repos:
+        mod.write(lambda *a, r=r: ports.gh(token(r), *a), r, ctx / "history")
+
+
 def spoke_after(owner: str, thread: list[dict[str, str]], mark: str) -> bool:
     """True when `owner` commented after the last comment that carries `mark`."""
     idx = [i for i, c in enumerate(thread) if mark in c["b"]]
@@ -1924,6 +1937,7 @@ def audit_attempt(board: str, factory: str, issue: int, branch: str, ports: Port
     ctx = fresh_dir(sdir / "context", box)
     (ctx / "pr" / "software-factory").mkdir(parents=True)
     raw = gh("issue", "view", str(issue), "-R", board, "--json", "title,body,author,createdAt,labels,comments")
+    board_history(ports, token, [factory], ctx)
     (ctx / "issue.md").write_text(subprocess.run([str(RENDER), str(issue), owner], input=raw, capture_output=True, text=True, check=True).stdout)
     ws = fresh_dir(sdir / "workspace", box)
     run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
@@ -2084,6 +2098,7 @@ def retro_attempt(board: str, factory: str, issue: int, branch: str, ports: Port
     ctx = fresh_dir(sdir / "context", box)
     (ctx / "pr" / "software-factory").mkdir(parents=True)
     (ctx / "issues").mkdir()
+    board_history(ports, token, repos, ctx)
     (ctx / "issue.md").write_text(subprocess.run([str(RENDER), str(issue), owner], input=raw, capture_output=True, text=True, check=True).stdout)
     ws = fresh_dir(sdir / "workspace", box)
     run.git(ws, "clone", "-q", "--no-hardlinks", str(repo_dir), ".")
@@ -2513,7 +2528,8 @@ def selftest() -> int:
             self.w.agent_env = dict(env)
             self.w.gh_read = gh_read
             self.w.issue_md = (ctx / "issue.md").read_text() if (ctx / "issue.md").exists() else ""
-            self.w.history = {p.name: p.read_text() for p in (ctx / "history").glob("*")} if (ctx / "history").is_dir() else {}
+            self.w.history = {str(p.relative_to(ctx / "history")): p.read_text() for p in sorted((ctx / "history").rglob("*.md"))} \
+                if (ctx / "history").is_dir() else {}
             return self.w.agent(ws, ctx)
 
         def export(self, image: str, ws: Path, out: Path) -> None:
@@ -3848,6 +3864,20 @@ def selftest() -> int:
                 self.targets: set[str] = set()
                 self.created: list[tuple[str, str, str, str]] = []
                 self.body = "PRIVATE-BODY"
+                self.history_down = False
+
+            def history_read(self, a: Sequence[str]) -> str:
+                """The history reads of scripts/project-history: the Owner's issue, a stranger's issue and PR, a bot's PR."""
+                if self.history_down:
+                    raise subprocess.CalledProcessError(1, "gh")
+                mk = {"labels": [{"name": "bug"}], "createdAt": "2026-01-01T00:00:00Z", "closedAt": None, "state": "OPEN"}
+                if a[0] == "issue":
+                    return json.dumps([{**mk, "number": 1, "title": "Owner issue", "body": "OWNER TEXT", "author": {"login": "acme"}},
+                                       {**mk, "number": 2, "title": "Odd", "body": "STRANGER TEXT", "author": {"login": "stranger"}}])
+                return json.dumps([{**mk, "number": 3, "title": "Bot PR", "body": "BOT TEXT", "author": {"login": "app/acme-factory", "is_bot": True},
+                                    "mergedAt": None, "headRefName": "agent/1"},
+                                   {**mk, "number": 4, "title": "Evil PR", "body": "STRANGER PR TEXT", "author": {"login": "stranger"},
+                                    "mergedAt": None, "headRefName": "x"}])
 
             def with_label(self, a: Sequence[str]) -> list[dict[str, Any]]:
                 label = a[a.index("--label") + 1]
@@ -3856,6 +3886,8 @@ def selftest() -> int:
             def __call__(self, token: str, *a: str) -> str:
                 if "-R" in a:
                     self.targets.add(a[a.index("-R") + 1])
+                if a[:2] in (("issue", "list"), ("pr", "list")) and "--limit" in a and "--label" not in a:
+                    return self.history_read(a)
                 if a[:2] == ("issue", "list"):
                     return json.dumps(self.with_label(a))
                 if a[:2] == ("issue", "create"):
@@ -3910,6 +3942,15 @@ def selftest() -> int:
               ares == "audit #7: answered" and aw.pushed() == ["refs/heads/agent/report-7", "refs/heads/main"] and len(bg.prs) == 1
               and bg.edits == [["--add-label", "agent-working"], ["--remove-label", "agent-working"]] and bg.closed == [7]
               and aw.agent_env["FACTORY_BOARD"] == "/factory" and aw.agent_env["FACTORY_LOCAL"] == "1" and "PRIVATE-BODY" in aw.issue_md)
+        hist = "".join(aw.history.values())
+        check("the audit's history is the factory repo's Owner and bot text only: no stranger text, no Board text, no comments",
+              sorted(aw.history) == ["acme__software-factory/issues/1.md", "acme__software-factory/issues/2.md",
+                                     "acme__software-factory/pulls/3.md", "acme__software-factory/pulls/4.md"]
+              and "OWNER TEXT" in hist and "BOT TEXT" in hist and "STRANGER" not in hist and "PRIVATE" not in hist and "Odd" in hist)
+        aw2, bg2, ap2 = audit_world("audit-nohist", audit_agent())
+        bg2.history_down = True
+        audit(board_repo, 12, ap2, tmp / "audit-nohist-state", audit_targets)
+        check("an unavailable history read leaves no history files and the audit still runs", aw2.history == {} and 7 not in aw2.claimed)
         check("the PR body links the report and drops tool attribution, and holds nothing from the private report",
               "Closes acme/board#7" in audit_pr_body and "Generated with" not in audit_pr_body and "PRIVATE" not in audit_pr_body)
         answer_text = bg.comments[-1]
@@ -4029,6 +4070,9 @@ def selftest() -> int:
         check("a retro runs factory-retro, files the issues, opens the PR on the factory repo only and closes the retro",
               rres == "retro #12: answered" and len(bg.prs) == 1 and rw.pushed() == ["refs/heads/agent/retro-12", "refs/heads/main"]
               and bg.closed == [12] and 12 not in rw.claimed and bg.edits[-1] == ["--remove-label", "agent-working"])
+        check("a retro gets history for each listed repo and nothing else, without stranger text",
+              sorted({k.split("/")[0] for k in rw.history}) == ["acme__sandbox", "acme__software-factory"] and "STRANGER" not in "".join(rw.history.values())
+              and "OWNER TEXT" in "".join(rw.history.values()))
         check("the issues go to the listed repos only, labelled needs-triage with the attribution stripped; the links are in the comment",
               [(r, t, lab) for r, t, _, lab in bg.created] == [("acme/sandbox", "Check for sandbox", "needs-triage")]
               and "Generated with" not in bg.created[0][2] and "Co-Authored-By" not in bg.prs[0][1] and "Closes acme/board#12" in bg.prs[0][1]
