@@ -6,3 +6,5 @@ uv.lock
 # A uv.lock comes with its pyproject.toml, and with .python-version when the repo has one.
 pyproject.toml
 .python-version
+# A toolchain.json names nested uv projects, Python versions and a digest-pinned actionlint image for an offline check.
+toolchain.json

@@ -36,6 +36,7 @@ import time
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ISO = Path(os.environ.get("FACTORY_ISOLATION_DIR", HERE / "isolation"))
@@ -49,6 +50,10 @@ PROXY_PORT = 3128
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PY_VERSION = re.compile(r"^\d+\.\d+(\.\d+)?$")
 UV_COMPANIONS = ("pyproject.toml", ".python-version")
+TOOLCHAIN = "toolchain.json"
+TOOLCHAIN_DIR = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
+TOOLCHAIN_PY = re.compile(r"^3\.\d+$")
+ACTIONLINT_IMAGE = re.compile(r"^rhysd/actionlint@sha256:[0-9a-f]{64}$")
 APT_LINE = re.compile(r"^[a-z0-9][a-z0-9+.-]*(=[A-Za-z0-9.+~:-]+)?$")
 Docker = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -163,11 +168,37 @@ def serve_proxy(capture: bool) -> int:
 
 # ---- repository extensions ----
 
+def toolchain_spec(text: str | None) -> dict[str, Any]:
+    """The parsed toolchain.json, or {} when absent. Raises ValueError unless it holds only the keys below.
+
+    uv_projects: directories (one level) with their own uv.lock, synced into a uv cache at build time.
+    python: interpreters to install (3.N). actionlint_image: a digest-pinned image the binary is copied from.
+    """
+    if text is None:
+        return {}
+    try:
+        spec = json.loads(text)
+    except ValueError:
+        raise ValueError(f"{TOOLCHAIN} is not JSON") from None
+    if not isinstance(spec, dict) or set(spec) - {"uv_projects", "python", "actionlint_image"}:
+        raise ValueError(f"{TOOLCHAIN} holds a key other than uv_projects, python and actionlint_image")
+    for key, rx in (("uv_projects", TOOLCHAIN_DIR), ("python", TOOLCHAIN_PY)):
+        v = spec.get(key, [])
+        if not isinstance(v, list) or not all(isinstance(x, str) and rx.match(x) for x in v):
+            raise ValueError(f"{TOOLCHAIN} {key} holds something other than {'directory names' if key == 'uv_projects' else 'versions like 3.12'}")
+    img = spec.get("actionlint_image")
+    if img is not None and not (isinstance(img, str) and ACTIONLINT_IMAGE.match(img)):
+        raise ValueError(f"{TOOLCHAIN} actionlint_image is not a rhysd/actionlint image pinned by digest")
+    return spec
+
+
 def validate_manifests(files: dict[str, str]) -> None:
     """Raise ValueError unless every manifest is in an allow-listed format with allow-listed content."""
     formats = {ln.strip() for ln in (ISO / "extension-formats").read_text().splitlines()
                if ln.strip() and not ln.startswith("#")}
     for name, text in files.items():
+        if "/" in name:
+            continue  # nested lockfiles are checked below, against what toolchain.json names
         if name not in formats:
             raise ValueError(f"manifest {name} is not an allow-listed format")
         if name == "apt.list":
@@ -183,6 +214,22 @@ def validate_manifests(files: dict[str, str]) -> None:
                 raise ValueError(f"{name} is not TOML") from None
         if name == ".python-version" and not PY_VERSION.match(text.strip()):
             raise ValueError(".python-version holds something other than a version")
+    tc = toolchain_spec(files.get(TOOLCHAIN))
+    nested = {f"{d}/{n}" for d in tc.get("uv_projects", []) for n in ("uv.lock", "pyproject.toml", ".python-version")}
+    for name, text in files.items():
+        if "/" in name:
+            if name not in nested:
+                raise ValueError(f"manifest {name} is not named by {TOOLCHAIN}")
+            if not name.endswith(".python-version"):
+                try:
+                    tomllib.loads(text)
+                except tomllib.TOMLDecodeError:
+                    raise ValueError(f"{name} is not TOML") from None
+            elif not PY_VERSION.match(text.strip()):
+                raise ValueError(f"{name} holds something other than a version")
+    for d in tc.get("uv_projects", []):
+        if f"{d}/uv.lock" not in files or f"{d}/pyproject.toml" not in files:
+            raise ValueError(f"{TOOLCHAIN} names {d}, which lacks its uv.lock and pyproject.toml")
     if "uv.lock" in files and "pyproject.toml" not in files:
         raise ValueError("uv.lock extends the image only with its pyproject.toml")
     if "uv.lock" not in files and any(n in files for n in UV_COMPANIONS):
@@ -199,6 +246,15 @@ def repo_manifests(read: Callable[[str], str | None]) -> dict[str, str]:
     found = {n: t for n in formats if (t := read(n)) is not None}
     if "uv.lock" not in found:
         found = {n: t for n, t in found.items() if n not in UV_COMPANIONS}
+    try:
+        projects = toolchain_spec(found.get(TOOLCHAIN)).get("uv_projects", [])
+    except ValueError:
+        projects = []  # validate_manifests refuses it, with the reason
+    # The nested lockfiles are part of the manifest set, so a change to one rebuilds the image.
+    for d in projects:
+        for n in ("uv.lock", "pyproject.toml", ".python-version"):
+            if (t := read(f"{d}/{n}")) is not None:
+                found[f"{d}/{n}"] = t
     return found
 
 
@@ -218,8 +274,23 @@ def extension_dockerfile(base_tag: str, files: dict[str, str]) -> str:
     checkout. At run time the environment is read-only and uv is offline and never syncs.
     """
     out = [f"FROM {base_tag}", "USER root", "WORKDIR /build"]
-    for name in sorted(files):
+    for name in sorted(n for n in files if "/" not in n):
         out.append(f"COPY {name} /build/{name}")
+    tc = toolchain_spec(files.get(TOOLCHAIN))
+    if "actionlint_image" in tc:
+        out.append(f"COPY --from={tc['actionlint_image']} /usr/local/bin/actionlint /usr/local/bin/actionlint")
+    if tc.get("python") or tc.get("uv_projects"):
+        # A seed uv cache, filled with network here. At run time uv is offline and the check copies the seed to /tmp,
+        # which is writable (the root is read-only): FACTORY_UV_CACHE_SEED names it.
+        out += ["ENV UV_PYTHON_INSTALL_DIR=/opt/extension/python UV_LINK_MODE=copy"]
+        out += [f"RUN uv python install {v}" for v in tc.get("python", [])]
+        if tc.get("uv_projects"):
+            out.append("COPY source/ /build/source/")
+            out.append("RUN set -e; for p in " + " ".join(tc["uv_projects"]) + "; do (cd /build/source/$p"
+                       " && UV_CACHE_DIR=/opt/extension/uv-cache UV_PROJECT_ENVIRONMENT=/tmp/venv-$p uv sync --frozen); done"
+                       " && rm -rf /build/source /tmp/venv-*")
+        out.append("ENV FACTORY_UV_CACHE_SEED=/opt/extension/uv-cache UV_CACHE_DIR=/tmp/uv-cache UV_OFFLINE=1"
+                   " UV_PYTHON_DOWNLOADS=never")
     if "apt.list" in files:
         out.append("RUN apt-get update && grep -v '^#' apt.list | xargs -r apt-get install -y --no-install-recommends"
                    " && rm -rf /var/lib/apt/lists/*")
@@ -705,6 +776,45 @@ def selftest() -> int:
     expect("a uv extension syncs the locked project at build time and stays offline at run time",
            "COPY source/ /workspace/" in df and "uv sync --frozen" in df and "UV_OFFLINE=1" in df and "UV_NO_SYNC=1" in df
            and df.index("uv sync") < df.index("UV_OFFLINE=1"))
+    # toolchain.json: nested uv projects, interpreters and a pinned actionlint, for an offline check.
+    img = "rhysd/actionlint@sha256:" + "a" * 64
+    tc = {TOOLCHAIN: json.dumps({"uv_projects": ["dash", "tools"], "python": ["3.12"], "actionlint_image": img}),
+          "dash/uv.lock": "version = 1\n", "dash/pyproject.toml": "[project]\n", "tools/uv.lock": "version = 1\n",
+          "tools/pyproject.toml": "[project]\n"}
+    validate_manifests(tc)
+    tree = {**tc, "dash/.python-version": "3.12\n", "README.md": "x"}
+    expect("toolchain.json brings the nested lockfiles it names, and no others",
+           set(repo_manifests(tree.get)) == {*tc, "dash/.python-version"} and "README.md" not in repo_manifests(tree.get))
+    for label, files in (("an unknown toolchain key", {**tc, TOOLCHAIN: json.dumps({"run": "curl x | sh"})}),
+                         ("a floating actionlint image", {**tc, TOOLCHAIN: json.dumps({"actionlint_image": "rhysd/actionlint:latest"})}),
+                         ("another registry's actionlint", {**tc, TOOLCHAIN: json.dumps({"actionlint_image": "evil/x@sha256:" + "a" * 64})}),
+                         ("a path-like project", {**tc, TOOLCHAIN: json.dumps({"uv_projects": ["../x"]})}),
+                         ("a project without its lockfile", {k: v for k, v in tc.items() if k != "tools/uv.lock"}),
+                         ("a nested file toolchain.json does not name", {**tc, "other/uv.lock": "version = 1\n"}),
+                         ("a nested lockfile that isn't TOML", {**tc, "dash/uv.lock": "= nope"}),
+                         ("a python that is a command", {**tc, TOOLCHAIN: json.dumps({"python": ["3.12; x"]})})):
+        try:
+            validate_manifests(files)
+            expect(f"rejects {label}", False)
+        except ValueError:
+            pass
+    expect("a nested lockfile change rebuilds the image and an unrelated file does not",
+           extension_tag("b", tc) != extension_tag("b", {**tc, "dash/uv.lock": "version = 2\n"})
+           and extension_tag("b", tc) == extension_tag("b", {k: v for k, v in repo_manifests({**tree, "docs.md": "y"}.get).items()
+                                                            if k != "dash/.python-version"}))
+    root = HERE.parent
+    real = repo_manifests(lambda n: (root / n).read_text() if (root / n).is_file() else None)
+    validate_manifests(real)
+    expect("this repo's own toolchain is valid, names both nested projects and installs jq and PyYAML",
+           {"dashboard/uv.lock", "tools/uv.lock", "dashboard/pyproject.toml", "tools/pyproject.toml"} <= set(real)
+           and {"jq", "python3-yaml"} <= set(real["apt.list"].split()))
+    df = extension_dockerfile("b", tc)
+    expect("the toolchain image copies actionlint by digest, seeds the uv cache with network and then goes offline",
+           f"COPY --from={img}" in df and "uv python install 3.12" in df and "for p in dash tools" in df
+           and "COPY dash/" not in df and df.index("uv sync --frozen") < df.index("UV_OFFLINE=1")
+           and "FACTORY_UV_CACHE_SEED=/opt/extension/uv-cache" in df and "USER agent" in df)
+    expect("no toolchain.json leaves the Dockerfile as it was", "uv_cache" not in extension_dockerfile("b", v1)
+           and "UV_OFFLINE" not in extension_dockerfile("b", v1) and "actionlint" not in extension_dockerfile("b", v1))
     repo = {"pyproject.toml": "[project]\n", "apt.list": "jq\n"}
     expect("a pyproject.toml without uv.lock is no extension", repo_manifests(repo.get) == {"apt.list": "jq\n"})
     expect("a uv.lock brings its companions", set(repo_manifests({**uv, "README.md": "x"}.get)) == set(uv))
