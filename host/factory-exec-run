@@ -15,7 +15,7 @@
 set -euo pipefail
 
 repo_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
-route_re='^(triage|implement|steward)$'
+route_re='^(triage|steward|implement|update|sweep|board)$'
 num_re='^[0-9]+$'
 bad() { echo "factory-exec-run: refused: $*" >&2; exit 2; }
 check() { [[ $1 =~ $2 ]] || bad "$3"; }

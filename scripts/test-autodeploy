@@ -183,6 +183,14 @@ expect '[[ $out == *"args=worker"* && $out == *FACTORY_TASK_ID=5* && $out == *FA
 out=$(xr "$XR" cutover a/b triage); expect '[[ $out == *"args=cutover a/b triage"* && $out != *FACTORY_TASK* ]]' "cutover: $out"
 out=$(xr "$XR" release a/b 12); expect '[[ $out == *"args=release a/b 12"* ]]' "release: $out"
 out=$(xr "$XR" poll steward); expect '[[ $out == *"args=poll steward"* ]]' "poll: $out"
+# Every item the rollout moves must pass, or its cutover and rollback are refused on the host.
+items=$(python3 -c 'import ast, sys; t = ast.parse(open(sys.argv[1]).read()); print(" ".join(e.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id in ("ROUTES", "GLOBAL_ITEMS") for e in n.value.elts))' "$ROOT/dashboard/core/rollout.py")
+expect '[[ $(wc -w <<<"$items") -ge 6 ]]' "could not read the rollout's items: $items"
+for item in $items; do
+  for verb in cutover rollback; do
+    out=$(xr "$XR" $verb a/b "$item") || true; expect '[[ $out == *"args=$verb a/b $item"* ]]' "$verb $item refused: $out"
+  done
+done
 for args in "cutover a/b nope" "cutover a/b;id triage" "poll triage extra" "release a/b x" "wake ../x" "run a/b 1" "" "worker extra"; do
   # shellcheck disable=SC2086 # the words are the arguments
   out=$(xr FACTORY_TASK_ID=5 FACTORY_TASK_REPO=a/b FACTORY_TASK_NUMBER=0 "$XR" $args) && rc=0 || rc=$?
