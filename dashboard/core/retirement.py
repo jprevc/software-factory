@@ -1,10 +1,10 @@
 """Retirement (Stage 8, #441): one Owner approval publishes the workflow change, then the unused variables are deleted.
 
 The Owner's exact approval of the workflow change (`host/factory-publish`, ADR 0014) is the only manual gate, and the Now list shows it as one
-entry. Nothing is deleted until that approval has been spent on a publication *and* the merged tree no longer contains the retired workflows.
+entry linking to its page (`publication.py`), where the Owner reads the diff and approves with one click. Nothing is deleted until that approval has been spent on a publication *and* the merged tree no longer contains the retired workflows.
 A variable is deleted only when the inventory (`docs/retirement.md`) lists it and nothing in the live tree reads it any more.
-Secrets and credentials are never deleted here: no agent token can, so the entry lists them by name with the one `gh secret delete` command
-per repo for the Owner's own session.
+Secrets and credentials are never deleted here: no agent token can. `plan` names the unused ones, and the interactive session deletes them
+after the Owner confirms; the Owner never runs a command.
 """
 
 import json
@@ -41,7 +41,7 @@ class Plan:
 
     unused: list[str] = field(default_factory=list)  # variables nothing reads: to delete after approval
     kept: list[str] = field(default_factory=list)  # variables something still reads
-    secrets: list[str] = field(default_factory=list)  # secrets nothing reads: the Owner deletes them
+    secrets: list[str] = field(default_factory=list)  # secrets nothing reads: the session deletes them after the Owner confirms
     pending_publication: bool = False  # the retired workflows are still in the tree
 
 
@@ -105,12 +105,6 @@ def approved(audit: Path, repo: str) -> bool:
         if isinstance(rec, dict) and rec.get("outcome") == "published" and rec.get("repository") == repo.lower() and rec.get("approver"):
             return True
     return False
-
-
-def secret_commands(secrets: list[str], repos: list[str]) -> list[str]:
-    """One `gh secret delete` command per repo, naming every unused secret; never a value."""
-    names = " ".join(secrets)
-    return [f"for s in {names}; do gh secret delete $s --repo {r}; done" for r in repos] if secrets else []
 
 
 def step(ports: Ports, repo: str, *, audit: Path | None = None, root: Path | None = None) -> list[tuple[str, str]]:

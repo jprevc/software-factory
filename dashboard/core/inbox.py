@@ -165,9 +165,9 @@ def _rollout_seen() -> list[Seen]:
 
 
 def _retirement_seen() -> list[Seen]:
-    """One entry for the whole retirement: the single approval of the workflow change, then the secrets only the Owner can delete.
+    """One entry while the retired workflows are still in the tree: the single approval of the workflow change, on its own page.
 
-    The text is fixed except names from this repo's own inventory; it never carries a value.
+    The text is fixed; it never carries a value. The unused secrets are not an entry: the session deletes them after the Owner confirms.
     """
     try:
         p = retirement.plan()
@@ -176,11 +176,7 @@ def _retirement_seen() -> list[Seen]:
     if p.pending_publication:
         return [Seen("retirement:approve", "proposal", title="Retirement: approve one workflow publication",
                      summary="One approval publishes the router change, the removal of update.yml and sweep.yml, and the project-history callers. "
-                             "The unused variables are deleted after it merges.", material="pending")]
-    if p.secrets:
-        cmds = "; ".join(retirement.secret_commands(p.secrets, retirement.HostPorts().repos()))
-        return [Seen("retirement:secrets", "proposal", title="Retirement: delete the unused secrets",
-                     summary=f"{', '.join(p.secrets)}. No agent token can delete them. Run in your own session: {cmds}", material=",".join(p.secrets))]
+                             "Read the diff on its page and approve with one click. The unused variables are deleted after it merges.", material="pending")]
     return []
 
 

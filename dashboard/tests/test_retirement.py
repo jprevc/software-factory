@@ -81,12 +81,6 @@ def test_approved_deletes_unused_and_keeps_variable_in_use(tmp_path: Path) -> No
     assert ("a/x", "FACTORY_LOCAL_ROUTES") not in fake.deleted
 
 
-def test_secrets_are_listed_with_one_command_per_repo() -> None:
-    cmds = retirement.secret_commands(["A", "B"], ["a/x", "a/y"])
-    assert cmds == ["for s in A B; do gh secret delete $s --repo a/x; done", "for s in A B; do gh secret delete $s --repo a/y; done"]
-    assert retirement.secret_commands([], ["a/x"]) == []
-
-
 @pytest.mark.django_db
 def test_one_inbox_entry_asks_for_the_approval(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(retirement, "ROOT", tree(tmp_path, retired=True))
@@ -96,9 +90,19 @@ def test_one_inbox_entry_asks_for_the_approval(monkeypatch: pytest.MonkeyPatch, 
 
 
 @pytest.mark.django_db
-def test_after_publication_the_entry_lists_secrets_not_the_approval(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_after_publication_no_entry_asks_the_owner_for_anything(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The unused secrets are the session's to delete after the Owner confirms: no entry hands the Owner a command.
     monkeypatch.setattr(retirement, "ROOT", tree(tmp_path, retired=False))
-    monkeypatch.setattr(retirement.HostPorts, "repos", lambda self: ["a/x"])
     inbox.refresh()
-    entry = inbox.InboxEntry.objects.get(resolved_at=None)
-    assert entry.key == "retirement:secrets" and "FACTORY_OLD_TOKEN" in entry.summary and "gh secret delete" in entry.summary
+    assert not inbox.InboxEntry.objects.filter(resolved_at=None, key__startswith="retirement:").exists()
+
+
+@pytest.mark.django_db
+def test_the_entry_links_to_the_approval_page(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from django.conf import settings
+    from django.test import Client
+
+    monkeypatch.setattr(retirement, "ROOT", tree(tmp_path, retired=True))
+    inbox.refresh()
+    page = Client().get("/now/body", HTTP_HOST=settings.CANONICAL_HOST).content.decode()
+    assert 'href="/retirement/approve"' in page and "gh secret delete" not in page
