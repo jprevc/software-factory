@@ -4,8 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Environment="FACTORY_EXECUTE_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run"
 EnvironmentFile=-%h/.config/factory-relay/host.env
+Environment="FACTORY_EXECUTE_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run"
+Environment="FACTORY_EXECUTE_OUTCOMES=/var/lib/factory-outcomes/outcomes.jsonl"
 ExecStart=/bin/sh -c 'cd "$${FACTORY_CHECKOUT:-$$HOME/Documents/git/software-factory}/dashboard" && exec .venv/bin/gunicorn factory_dashboard.wsgi --worker-class gthread --workers 2 --threads 4 --bind 0.0.0.0:8600'
 Restart=on-failure
 RestartSec=30

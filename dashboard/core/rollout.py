@@ -402,16 +402,16 @@ def board_repo() -> str:
     return board if isinstance(board, str) else ""
 
 
-EXEC_BRIDGE = Path("/usr/local/libexec/factory-exec-run")
+INSTALLED_WRAPPER = Path("/usr/local/libexec/factory-exec-run")
 
 
 def _executor() -> list[str]:
-    """How to run factory-execute: `$FACTORY_EXECUTE_COMMAND`, else (on a bootstrapped host) the bridge as `factory-exec`, so the dashboard and
-    `manage.py roles` read the executor's account even with only host.env; else the checkout's own copy."""
+    """The command that runs `factory-execute`: the variable, else the installed sudo bridge to `factory-exec` (so `manage.py` in a shell asks the
+    account the executor really runs as, as the services do), else the checkout's own script (one account)."""
     if os.environ.get("FACTORY_EXECUTE_COMMAND"):
         return shlex.split(os.environ["FACTORY_EXECUTE_COMMAND"])
-    if EXEC_BRIDGE.exists():
-        return ["/usr/bin/sudo", "-n", "-u", "factory-exec", str(EXEC_BRIDGE)]
+    if INSTALLED_WRAPPER.exists():
+        return ["/usr/bin/sudo", "-n", "-u", "factory-exec", str(INSTALLED_WRAPPER)]
     return [str(Path(__file__).resolve().parents[2] / "host" / "factory-execute")]
 
 
