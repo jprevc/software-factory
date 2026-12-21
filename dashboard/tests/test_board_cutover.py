@@ -91,3 +91,15 @@ def test_the_outcome_variable_wins_and_the_shared_directory_is_the_fallback(two_
     shared = Path("/var/lib/factory-outcomes/outcomes.jsonl")
     assert fallback == (shared if shared.exists() else Path.home() / ".local" / "state" / "factory-execute" / "outcomes.jsonl")
     assert os.environ.get("FACTORY_EXECUTE_OUTCOMES") is None
+
+
+def test_a_dashboard_with_no_command_set_asks_the_bridge_on_a_bootstrapped_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FACTORY_EXECUTE_COMMAND", raising=False)
+    monkeypatch.setattr(rollout, "EXEC_BRIDGE", tmp_path / "missing")
+    assert rollout._executor() == [str(Path(rollout.__file__).resolve().parents[2] / "host" / "factory-execute")]  # not bootstrapped: the checkout's copy
+    bridge = tmp_path / "factory-exec-run"
+    bridge.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(rollout, "EXEC_BRIDGE", bridge)
+    assert rollout._executor() == ["/usr/bin/sudo", "-n", "-u", "factory-exec", str(bridge)]  # the Owner's environment alone crosses to factory-exec
+    monkeypatch.setenv("FACTORY_EXECUTE_COMMAND", "echo hi")
+    assert rollout._executor() == ["echo", "hi"]  # an explicit command still wins

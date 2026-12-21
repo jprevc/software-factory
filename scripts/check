@@ -213,6 +213,7 @@ grep -q '^Restart=' "$u" || { echo "$u: no Restart="; bad=1; }
 grep -qx 'KillMode=process' "$u" || { echo "$u: a restart would kill the running worker (needs KillMode=process)"; bad=1; }
 grep -qxF 'Environment="FACTORY_WORKER_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run worker"' "$u" || { echo "$u: FACTORY_WORKER_COMMAND is not the worker run as factory-exec"; bad=1; }
 grep -qxF 'Environment="FACTORY_EXECUTE_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run"' "$u" || { echo "$u: FACTORY_EXECUTE_COMMAND is not factory-execute run as factory-exec"; bad=1; }
+grep -qxF 'Environment="FACTORY_EXECUTE_COMMAND=/usr/bin/sudo -n -u factory-exec /usr/local/libexec/factory-exec-run"' host/systemd/factory-dashboard.service || { echo "factory-dashboard.service: FACTORY_EXECUTE_COMMAND is not the bridge, so the roles view reads the Owner's home"; bad=1; }
 grep -qxF 'Environment="FACTORY_EXECUTE_OUTCOMES=/var/lib/factory-outcomes/outcomes.jsonl"' "$u" || { echo "$u: FACTORY_EXECUTE_OUTCOMES is not the group-readable outcome file"; bad=1; }
 grep -q 'manage.py scheduler run' "$u" || { echo "$u: does not run manage.py scheduler run"; bad=1; }
 grep -qx 'owner factory-scheduler.service enabled' host/units.manifest || { echo "host/units.manifest does not enable factory-scheduler.service"; bad=1; }

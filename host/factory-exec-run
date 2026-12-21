@@ -8,6 +8,7 @@
 #   factory-exec-run cutover|rollback REPO ROUTE
 #   factory-exec-run poll|wake ROUTE
 #   factory-exec-run release REPO ISSUE
+#   factory-exec-run optins                 read-only: the Board names and outcome path this account opts in
 #
 # Every argument is checked against a fixed pattern. The command runs with a clean environment: the
 # account's own home and Docker, the outcome directory the Owner can read, and the socket the worker
@@ -30,8 +31,9 @@ case "$verb:$#" in
     args=(worker) ;;
   cutover:3 | rollback:3) check "$2" "$repo_re" repo; check "$3" "$route_re" route; args=("$verb" "$2" "$3") ;;
   poll:2 | wake:2) check "$2" "$route_re" route; args=("$verb" "$2") ;;
+  optins:1) args=(optins) ;;
   release:3) check "$2" "$repo_re" repo; check "$3" "$num_re" issue; args=("$verb" "$2" "$3") ;;
-  *) bad "usage: worker | cutover|rollback REPO ROUTE | poll|wake ROUTE | release REPO ISSUE" ;;
+  *) bad "usage: worker | cutover|rollback REPO ROUTE | poll|wake ROUTE | release REPO ISSUE | optins" ;;
 esac
 
 home=$(getent passwd "$(id -un)" | cut -d: -f6)

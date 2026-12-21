@@ -402,8 +402,17 @@ def board_repo() -> str:
     return board if isinstance(board, str) else ""
 
 
+EXEC_BRIDGE = Path("/usr/local/libexec/factory-exec-run")
+
+
 def _executor() -> list[str]:
-    return shlex.split(os.environ.get("FACTORY_EXECUTE_COMMAND") or str(Path(__file__).resolve().parents[2] / "host" / "factory-execute"))
+    """How to run factory-execute: `$FACTORY_EXECUTE_COMMAND`, else (on a bootstrapped host) the bridge as `factory-exec`, so the dashboard and
+    `manage.py roles` read the executor's account even with only host.env; else the checkout's own copy."""
+    if os.environ.get("FACTORY_EXECUTE_COMMAND"):
+        return shlex.split(os.environ["FACTORY_EXECUTE_COMMAND"])
+    if EXEC_BRIDGE.exists():
+        return ["/usr/bin/sudo", "-n", "-u", "factory-exec", str(EXEC_BRIDGE)]
+    return [str(Path(__file__).resolve().parents[2] / "host" / "factory-execute")]
 
 
 def executor_optins() -> dict[str, Any] | None:  # pragma: no cover - asks the live executor
