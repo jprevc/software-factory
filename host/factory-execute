@@ -55,6 +55,7 @@ import base64
 import contextlib
 import datetime as dt
 import fcntl
+import functools
 import importlib.machinery
 import importlib.util
 import json
@@ -5091,7 +5092,7 @@ def selftest() -> int:
               and worker_argv(wk("task", 0)) == ["fail", "5"] and worker_argv(wk("task", 9)) == ["fail", "5"]
               and worker_argv(wk("security-sweep", SECURITY_NUMBER)) == ["security-sweep", repo, "5"])
         check("a kind that does not fit its number, or an unknown kind, is refused before anything runs",
-              all(stops(lambda k=k, n=n: worker_argv(wk(k, n)), "refused") for k, n in [
+              all(stops(functools.partial(worker_argv, wk(k, n)), "refused") for k, n in [
                   ("sweep", 3), ("implementation", 0), ("security-sweep", 0), ("sweep", SECURITY_NUMBER), ("probe", SECURITY_NUMBER),
                   ("task", SECURITY_NUMBER), ("implementation", SECURITY_NUMBER), ("bogus", 0)])
               and stops(lambda: worker_argv({**wk("sweep", 0), "FACTORY_TASK_NUMBER": ""}), "no Task number"))
