@@ -190,7 +190,7 @@ def _roles_seen(*, ports: roles.Ports | None = None) -> list[Seen]:
         return []
     found = roles.verdicts(ports or roles.HostPorts())
     moving = [found[r] for r in roles.PRIVATE if found[r].state != "hosted"]
-    stuck = [v for v in moving if v.state in ("overlap", "orphaned", "blocked", "unverified")]
+    stuck = [v for v in moving if v.state in ("overlap", "orphaned", "blocked", "unknown", "unverified")]
     if stuck:
         return [Seen("retirement:roles", "failure", urgent=True, title="A private role is half-moved to the local worker",
                      summary="; ".join(f"{v.role}: {v.state}. {v.reason}" for v in stuck), material=",".join(f"{v.role}:{v.state}" for v in stuck))]

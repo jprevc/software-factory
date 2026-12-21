@@ -402,8 +402,17 @@ def board_repo() -> str:
     return board if isinstance(board, str) else ""
 
 
+INSTALLED_WRAPPER = Path("/usr/local/libexec/factory-exec-run")
+
+
 def _executor() -> list[str]:
-    return shlex.split(os.environ.get("FACTORY_EXECUTE_COMMAND") or str(Path(__file__).resolve().parents[2] / "host" / "factory-execute"))
+    """The command that runs `factory-execute`: the variable, else the installed sudo bridge to `factory-exec` (so `manage.py` in a shell asks the
+    account the executor really runs as, as the services do), else the checkout's own script (one account)."""
+    if os.environ.get("FACTORY_EXECUTE_COMMAND"):
+        return shlex.split(os.environ["FACTORY_EXECUTE_COMMAND"])
+    if INSTALLED_WRAPPER.exists():
+        return ["/usr/bin/sudo", "-n", "-u", "factory-exec", str(INSTALLED_WRAPPER)]
+    return [str(Path(__file__).resolve().parents[2] / "host" / "factory-execute")]
 
 
 def executor_optins() -> dict[str, Any] | None:  # pragma: no cover - asks the live executor

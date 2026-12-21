@@ -20,10 +20,11 @@ class Fake:
         self.gate: set[str] = set()
         self.records: list[dict[str, Any]] = []
         self.twins: int | None = 0
+        self.unreadable = False
         self.asked: list[datetime] = []
 
-    def local_on(self, role: str) -> bool:
-        return role in self.local
+    def local_on(self, role: str) -> bool | None:
+        return None if self.unreadable else role in self.local
 
     def gated(self, role: str) -> bool:
         return role in self.gate
@@ -193,3 +194,12 @@ def test_without_the_workflows_in_the_tree_the_inbox_has_no_entry(tmp_path: Path
     p = Fake()
     p.local.add("incident")
     assert inbox._roles_seen(ports=p) == []
+
+
+def test_an_executor_that_could_not_be_read_reports_unknown_not_hosted() -> None:
+    p = Fake()
+    p.unreadable = True
+    assert state(p) == "unknown"
+    p.gate = {"incident"}
+    assert state(p) == "unknown"
+    assert "could not be read" in roles.report(roles.verdicts(p))[-2]
