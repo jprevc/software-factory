@@ -226,4 +226,11 @@ for n in 3 4 5; do printf '%040d\n' $n >"$CB/src/tree/.factory-commit"; sleep 1;
 expect '[[ $(ls "$CB/h/.local/share/factory-host" | grep -c "^[0-9a-f]\{40\}$") == 3 && ! -e $old ]]' "old trees not pruned: $(ls "$CB/h/.local/share/factory-host")"
 printf 'exec-bin ../evil\n' >"$CB/src/manifest"; out=$(ci) && { echo "autodeploy: a bad command name was accepted"; bad=1; }
 
+echo "-- every sibling a host script loads is installed beside it"
+# Installed copies run from ~/.local/bin (the drill loads factory-execute there), so a sibling the deploy skips is a FileNotFoundError.
+skipped=$(sed -n 's/^SKIP=" \(.*\) "$/\1/p' "$ROOT/host/deploy-factory-host")
+for name in $(grep -ho '_load("[a-z_]*")' "$ROOT"/host/factory-* | sed 's/_load("\(.*\)")/\1/; s/_/-/g' | sort -u); do
+  expect '[[ " $skipped " != *" $name "* ]]' "deploy-factory-host skips $name, but a host script loads it from its own directory"
+done
+
 exit $bad
