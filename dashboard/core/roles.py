@@ -145,6 +145,19 @@ def _config_file(env: str, name: str) -> Path:
     return Path(os.environ.get(env) or Path.home() / ".config" / "factory-relay" / name)
 
 
+def opted_in(role: str, board: str, told: dict[str, Any] | None, sweep_on: bool) -> bool | None:
+    """Whether the executor's own account opts `board` in for `role`, from what `factory-execute optins` told (None: it could not be asked).
+    Both halves count, as the executor enforces both: the role's own file names the Board, and the Owner's board-targets authorize it."""
+    if told is None:
+        return None
+    board = board.lower()
+    if not board or board not in {str(b).lower() for b in told.get("boards", [])}:
+        return False
+    if role == "incident":
+        return board in {str(b).lower() for b in told.get("incident", [])}
+    return sweep_on and str(told.get("security", "")).lower() == board
+
+
 class HostPorts:  # pragma: no cover - the live ports read the host's files and GitHub; the fixtures stand in for them
     """Reads the opt-in files, the Board's variable and the executor's outcome file; counts hosted jobs with `gh`."""
 
@@ -159,6 +172,9 @@ class HostPorts:  # pragma: no cover - the live ports read the host's files and 
         from . import security_sweeps
 
         board = self._board().lower()
+        told = opted_in(role, board, self._rollout.optins(), role == "incident" or security_sweeps.load_settings().on)
+        if told is not None:  # the executor's own account answered: the dashboard's home says nothing about it
+            return told
         if role == "incident":
             try:
                 return board != "" and board in {x.strip().lower() for x in _config_file("FACTORY_EXECUTE_BOARD_INCIDENTS", "board-incidents").read_text().splitlines()}

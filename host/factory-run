@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,9 @@ ROLES: dict[str, dict[str, str]] = {
     "implementation": {"contents": "write", "issues": "write", "pull_requests": "write", "actions": "read", "checks": "read"},
     # What a local implementer's container may hold: direct reads of issues and PRs through gh, nothing it could write with.
     "implementation-read": {"issues": "read", "pull_requests": "read"},
+    # What a private Board's token may hold: its issues and comments, its apps.json and the run list. Never contents or pull requests
+    # write, so a Board grant cannot push, and only a Board the Owner listed in board-targets can ask for it (see token_request).
+    "board": {"issues": "write", "contents": "read", "actions": "read"},
 }
 LEVELS = {"read": 1, "write": 2}
 MAX_TTL = 3600
@@ -72,10 +75,21 @@ def parse_targets(text: str) -> set[str]:
     return out
 
 
+def board_targets_text(env: Mapping[str, str] = os.environ) -> str:
+    """The Owner's list of private Boards (FACTORY_BOARD_TARGETS, default ~/.config/factory-relay/board-targets); empty when absent.
+    It is separate from run-targets: a Board listed here is never an app target, so rollout, learning and app jobs never see it."""
+    path = Path(env.get("FACTORY_BOARD_TARGETS") or Path.home() / ".config/factory-relay/board-targets")
+    return path.read_text() if path.is_file() else ""
+
+
 def token_request(repo: str, execution: str, role: str, targets: set[str], now: dt.datetime,
-                  ttl: int = DEFAULT_TTL, wanted: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """What to ask the minter for. Raises Denied for an unknown target, role, execution id, lifetime or permission."""
-    if not REPO_RE.match(repo) or repo.lower() not in targets:
+                  ttl: int = DEFAULT_TTL, wanted: Mapping[str, str] | None = None, boards: Collection[str] = ()) -> dict[str, Any]:
+    """What to ask the minter for. Raises Denied for an unknown target, role, execution id, lifetime or permission.
+    The `board` role is for a repo in `boards` only; every other role is for a repo in `targets` that is not a Board."""
+    if role == "board":
+        if not REPO_RE.match(repo) or repo.lower() not in boards:
+            raise Denied("repository is not an authorized Board")
+    elif not REPO_RE.match(repo) or repo.lower() not in targets or repo.lower() in boards:
         raise Denied("repository is not an authorized target")
     if role not in ROLES:
         raise Denied(f"unknown role {role!r}")

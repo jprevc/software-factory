@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -405,6 +406,28 @@ def _executor() -> list[str]:
     return shlex.split(os.environ.get("FACTORY_EXECUTE_COMMAND") or str(Path(__file__).resolve().parents[2] / "host" / "factory-execute"))
 
 
+def executor_optins() -> dict[str, Any] | None:  # pragma: no cover - asks the live executor
+    """The executor's opt-ins, as the account it runs as reads them; None when the command is missing, fails or answers anything else."""
+    try:
+        done = subprocess.run([*_executor(), "optins"], capture_output=True, text=True, timeout=60)
+        got = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def outcomes_path(*, asked: Callable[[], dict[str, Any] | None] = executor_optins) -> Path:
+    """The executor's outcome file: the variable, else the path the executor itself reports (it writes to /var/lib/factory-outcomes when it can,
+    which the dashboard's own home would miss), else that directory's file, else the private state directory's."""
+    if os.environ.get("FACTORY_EXECUTE_OUTCOMES"):
+        return Path(os.environ["FACTORY_EXECUTE_OUTCOMES"])
+    told = asked() or {}
+    if isinstance(told.get("outcomes_file"), str) and told["outcomes_file"]:
+        return Path(told["outcomes_file"])
+    shared = Path("/var/lib/factory-outcomes/outcomes.jsonl")
+    return shared if shared.exists() else Path.home() / ".local" / "state" / "factory-execute" / "outcomes.jsonl"
+
+
 class HostPorts:  # pragma: no cover - the live ports reach GitHub and the executor; the fixtures stand in for them
     """The Dashboard app writes the variable; `factory-execute` does the rest."""
 
@@ -460,9 +483,14 @@ class HostPorts:  # pragma: no cover - the live ports reach GitHub and the execu
             return list(ROUTES[:3])
         return [x for x in done.stdout.split() if x in ITEMS] if done.returncode == 0 else list(ROUTES[:3])
 
+    def optins(self) -> dict[str, Any] | None:
+        """What the executor's own account opts in (`factory-execute optins`: Board names and the outcome file's path, nothing else), or
+        None when it can't be asked. The dashboard runs as another account with another home, so its own files say nothing about it."""
+        return executor_optins()
+
     def outcomes(self) -> list[dict[str, Any]]:
         """The last records of the executor's outcome file."""
-        path = Path(os.environ.get("FACTORY_EXECUTE_OUTCOMES") or Path.home() / ".local" / "state" / "factory-execute" / "outcomes.jsonl")
+        path = outcomes_path()
         try:
             lines = path.read_text().splitlines()[-2000:]
         except OSError:
