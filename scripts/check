@@ -910,7 +910,7 @@ echo "== job names: agent jobs are '<kind> (<number>)', and ci_state still exclu
 # The contract is documented in .github/workflows/implement.yml; the dashboard's collect parses it.
 uv run --quiet --no-project --with pyyaml python3 - <<'PY'
 import re, sys, yaml
-agents = {"triage.yml": ["triage"], "implement.yml": ["implement"], "board.yml": ["triage", "implement", "audit", "retro"]}
+agents = {"triage.yml": ["triage"], "implement.yml": ["implement"], "board.yml": ["audit", "retro"]}
 fmt = re.compile(r"^(triage|implement|audit|retro) \(\$\{\{ [^}]*number[^}]* \}\}\)$")
 filt = re.search(r'startswith\("([^"]+)"\)', open("host/factory-autodeploy").read()).group(1)
 bad = 0

@@ -1,14 +1,4 @@
-# Loop 2 on the private factory board. The factory relay files each production incident as an
-# issue there, labelled `incident` and `app:<repo name>`. This workflow:
-#   triage    runs factory-triage on a checkout of the app's repos (the board's apps.json lists
-#             them when there is more than one, such as a plugin). A red test is pushed to
-#             agent/incident-<n> in the repo it belongs to; the diagnosis goes on the board issue.
-#   implement runs factory-implement on the same branch when triage reproduced it, and opens
-#             the PR on the app repo ("Closes <board>#<n>").
-# The owner's comment on an incident is answered too: on one waiting for them it reruns triage
-# (which reads the comment first), on `needs-info` it reruns implement, and with a fix PR open it
-# points at the PR, where the steward answers.
-# Incidents never reach the public repos; only the code change and its PR do.
+# Incident triage and implementation run on the local executor.
 # audit (loop 4) runs factory-audit on the weekly report that factory-report files, labelled `report`.
 # retro (loop 3) runs factory-retro on a `retro` issue the relay files when a PR with the owner's
 #             `factory:` comments closes. It files an issue (needs-triage) in each factory repo whose
@@ -18,7 +8,7 @@
 #   - secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`);
 #   - secrets FACTORY_APP_ID and FACTORY_APP_KEY: the factory's GitHub App (installed on the owner's
 #     repos with Contents, Pull requests and Issues read/write). Each job mints a 1-h token limited to
-#     the incident's repos; only the checkout and publish steps get it, never the agent.
+#     the required repos; only the checkout and publish steps get it, never the agent.
 #     (FACTORY_APP_TOKEN, a fine-grained personal token, still works in their place.)
 #     Only the publish steps use it; the agent never sees it, and it only commits locally.
 name: factory-board
@@ -41,7 +31,7 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
-      # The factory's GitHub App: each job mints a 1-h token for just the incident's repos.
+      # The factory's GitHub App: each job mints a 1-h token for just the required repos.
       FACTORY_APP_ID:
         required: false
       FACTORY_APP_KEY:
@@ -52,294 +42,11 @@ on:
 
 env:
   N: ${{ github.event.issue.number }}
-  BRANCH: agent/incident-${{ github.event.issue.number }}
   FACTORY_BOARD: /tmp/factory-board
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
   HAS_APP: ${{ secrets.FACTORY_APP_KEY != '' }}
 
 jobs:
-  # Decides what this event starts: triage, implement, a pointer to the PR, or nothing.
-  route:
-    # The board is private, so only the owner and the apps installed on it (the relay files as the
-    # factory app) can open issues there.
-    if: >-
-      (github.event.issue.user.login == github.repository_owner || github.event.issue.user.type == 'Bot')
-      && contains(github.event.issue.labels.*.name, 'incident')
-      && !contains(github.event.issue.labels.*.name, 'agent-working')
-      && !contains(github.event.issue.labels.*.name, 'wontfix')
-      && !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',incident,')
-      && (
-        (github.event_name == 'issues' && github.event.label.name == 'incident'
-         && !contains(github.event.issue.labels.*.name, 'ready-for-human'))
-        || (github.event_name == 'issue_comment' && github.event.issue.state == 'open'
-            && github.event.comment.user.login == github.repository_owner)
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-    outputs:
-      mode: ${{ steps.resolve.outputs.mode || steps.route.outputs.mode }}
-      app-repo: ${{ steps.resolve.outputs.repo }}
-      repos: ${{ steps.resolve.outputs.repos }}
-      names: ${{ steps.resolve.outputs.names }}
-    steps:
-      - id: resolve
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
-        run: |
-          mode() { echo "mode=$1" >> "$GITHUB_OUTPUT"; echo "mode: $1"; exit 0; }
-          name=$(jq -r '[.[] | select(startswith("app:")) | ltrimstr("app:")][0] // ""' <<<"$LABELS")
-          if [[ -z $name ]]; then
-            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 No \`app:<repo>\` label, so no repo to work in."
-            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label ready-for-human
-            mode none
-          fi
-          repo=$GITHUB_REPOSITORY_OWNER/$name
-          echo "repo=$repo" >> "$GITHUB_OUTPUT"
-          # The board's apps.json lists an app's repos when it has more than one (a plugin, say).
-          apps=$(gh api "repos/$GITHUB_REPOSITORY/contents/apps.json" -q .content 2>/dev/null | base64 -d || echo '{}')
-          repos=$(jq -c --arg n "$name" --arg r "$repo" '.[$n].repos // [$r]' <<<"$apps" 2>/dev/null || jq -nc --arg r "$repo" '[$r]')
-          echo "repos=$repos" >> "$GITHUB_OUTPUT"
-          echo "names=$(jq -r 'map(split("/")[1]) | join(",")' <<<"$repos")" >> "$GITHUB_OUTPUT"
-          echo "repos: $repos"
-          [[ $GITHUB_EVENT_NAME == issues ]] && mode triage
-          true
-
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app
-        if: steps.resolve.outputs.mode == '' && env.HAS_APP == 'true'
-        with:
-          app-id: ${{ secrets.FACTORY_APP_ID }}
-          private-key: ${{ secrets.FACTORY_APP_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.resolve.outputs.names }}
-          permission-pull-requests: read
-
-      - id: route
-        if: steps.resolve.outputs.mode == ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_TOKEN: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          BODY: ${{ github.event.comment.body }}
-          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
-          repos: ${{ steps.resolve.outputs.repos }}
-        run: |
-          mode() { echo "mode=$1" >> "$GITHUB_OUTPUT"; echo "mode: $1"; exit 0; }
-
-          # A `factory:` comment is a note for improving the factory, not for this incident.
-          grep -qviE '^[[:space:]]*(factory:|$)' <<<"$BODY" || mode none
-          prs=""
-          for r in $(jq -r '.[]' <<<"$repos"); do
-            prs+=$(GH_TOKEN=$APP_TOKEN gh pr list -R "$r" --head "$BRANCH" --state open --json url -q '.[] | .url + " "')
-          done
-          if [[ -n $prs ]]; then
-            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The fix is in review: $prs. Comment there and the steward answers."
-            mode none
-          fi
-          if jq -e 'index("needs-info")' <<<"$LABELS" >/dev/null; then
-            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label needs-info
-            mode implement
-          fi
-          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label ready-for-human
-          mode triage
-
-  triage:
-    name: triage (${{ github.event.issue.number }})
-    needs: route
-    if: needs.route.outputs.mode == 'triage'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    concurrency:
-      group: factory-board-${{ github.event.issue.number }}
-    permissions:
-      issues: write
-    outputs:
-      result: ${{ steps.result.outputs.result }}
-    steps:
-      - name: Claim the issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
-          gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is triaging this: $RUN_URL"
-
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app
-        if: env.HAS_APP == 'true'
-        with:
-          app-id: ${{ secrets.FACTORY_APP_ID }}
-          private-key: ${{ secrets.FACTORY_APP_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ needs.route.outputs.names }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-issues: read
-
-      - uses: jprevc/software-factory/.github/actions/board-checkout@main
-        id: start
-        with:
-          repos: ${{ needs.route.outputs.repos }}
-          app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          branch: ${{ env.BRANCH }}
-          issue: ${{ github.event.issue.number }}
-
-      # The host picks the project and fills history/: the Owner's and bots' text, no comments. The role holds no token.
-      - uses: jprevc/software-factory/.github/actions/project-history@main
-        with:
-          repos: ${{ needs.route.outputs.repos }}
-          token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          dir: ${{ env.FACTORY_BOARD }}
-
-      - uses: jprevc/software-factory/.github/actions/run-agent@main
-        id: agent
-        with:
-          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github-token: ${{ github.token }}
-          allowed-bots: ${{ steps.app.outputs.app-slug }}
-          prompt: /software-factory:factory-triage ${{ github.event.issue.number }}
-          budget-usd: ${{ inputs.triage-budget-usd }}
-
-      - uses: jprevc/software-factory/.github/actions/board-publish@main
-        id: publish
-        if: always() && steps.agent.outcome != 'skipped'
-        with:
-          repos: ${{ steps.start.outputs.repos }}
-          app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          branch: ${{ env.BRANCH }}
-          issue: ${{ github.event.issue.number }}
-
-      - name: Labels from the result
-        id: result
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXEC: ${{ steps.agent.outputs.execution-file }}
-          PUSHED: ${{ steps.publish.outputs.pushed }}
-        run: |
-          result=""
-          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
-            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
-          fi
-          echo "result: ${result:-none}"
-          # "fix" only counts with the red test pushed.
-          if [[ $result == fix && $PUSHED != true ]]; then
-            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 Triage said fix but committed no test; over to you."
-            result=human
-          fi
-          [[ -n $result ]] || gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 Triage ended without a result: $RUN_URL"
-          echo "result=$result" >> "$GITHUB_OUTPUT"
-          if [[ $result == fix ]]; then
-            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working
-          else
-            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working --add-label ready-for-human
-          fi
-
-      - uses: jprevc/software-factory/.github/actions/run-metrics@main
-        if: always()
-        with:
-          execution-file: ${{ steps.agent.outputs.execution-file }}
-          issue: ${{ github.event.issue.number }}
-          kind: triage
-
-  implement:
-    name: implement (${{ github.event.issue.number }})
-    needs: [route, triage]
-    if: >-
-      always()
-      && (needs.triage.outputs.result == 'fix'
-          || (needs.route.outputs.mode == 'implement' && needs.triage.result == 'skipped'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    concurrency:
-      group: factory-board-${{ github.event.issue.number }}
-    permissions:
-      issues: write
-    steps:
-      - name: Claim the issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
-          if [[ ${{ needs.route.outputs.mode }} == implement ]]; then
-            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is implementing this with your answers: $RUN_URL"
-          fi
-
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app
-        if: env.HAS_APP == 'true'
-        with:
-          app-id: ${{ secrets.FACTORY_APP_ID }}
-          private-key: ${{ secrets.FACTORY_APP_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ needs.route.outputs.names }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-issues: read
-
-      - uses: jprevc/software-factory/.github/actions/board-checkout@main
-        id: start
-        with:
-          repos: ${{ needs.route.outputs.repos }}
-          app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          branch: ${{ env.BRANCH }}
-          issue: ${{ github.event.issue.number }}
-
-      # The host picks the project and fills history/: the Owner's and bots' text, no comments. The role holds no token.
-      - uses: jprevc/software-factory/.github/actions/project-history@main
-        with:
-          repos: ${{ needs.route.outputs.repos }}
-          token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          dir: ${{ env.FACTORY_BOARD }}
-
-      - uses: jprevc/software-factory/.github/actions/run-agent@main
-        id: agent
-        with:
-          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github-token: ${{ github.token }}
-          allowed-bots: ${{ steps.app.outputs.app-slug }}
-          prompt: /software-factory:factory-implement ${{ github.event.issue.number }}
-          budget-usd: ${{ inputs.implement-budget-usd }}
-
-      - uses: jprevc/software-factory/.github/actions/board-publish@main
-        id: publish
-        if: always() && steps.agent.outcome != 'skipped'
-        with:
-          repos: ${{ steps.start.outputs.repos }}
-          app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
-          branch: ${{ env.BRANCH }}
-          issue: ${{ github.event.issue.number }}
-
-      - name: Labels from the result
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXEC: ${{ steps.agent.outputs.execution-file }}
-          PR_URL: ${{ steps.publish.outputs.pr-url }}
-        run: |
-          result=""
-          if [[ -n ${EXEC:-} && -f $EXEC ]]; then
-            result=$(grep -o 'FACTORY_RESULT: [a-z-]*' "$EXEC" | tail -1 | cut -d' ' -f2 || true)
-          fi
-          echo "result: ${result:-none}, PR: ${PR_URL:-none}"
-          add=ready-for-human
-          case $result in
-            pr) [[ -n $PR_URL ]] && add="" ;;
-            needs-info) add=needs-info ;;
-            stuck) ;;
-            *) gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory run ended without a result: $RUN_URL" ;;
-          esac
-          gh issue edit "$N" -R "$GITHUB_REPOSITORY" --remove-label agent-working ${add:+--add-label "$add"}
-
-      - uses: jprevc/software-factory/.github/actions/run-metrics@main
-        if: always()
-        with:
-          execution-file: ${{ steps.agent.outputs.execution-file }}
-          issue: ${{ github.event.issue.number }}
-          kind: implement
-
   # Loop 4: factory-report files the weekly report on the board, labelled `report`. factory-audit
   # reads it, changes the factory where a number has a cause in this repo (a PR on the factory
   # repo), and answers on the issue with what it changed and what it suggests for your own sessions.
