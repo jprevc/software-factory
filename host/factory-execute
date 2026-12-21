@@ -802,8 +802,8 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
         branch, base = info["headRefName"], info["baseRefName"]
         if info["state"] != "OPEN":
             raise Stop(f"refused: #{pr} is not open")
-        if not run.BRANCH_RE.match(branch):
-            raise Stop(f"refused: {branch} is not an agent/<n> branch")
+        if not (run.BRANCH_RE.match(branch) or run.INCIDENT_BRANCH_RE.match(branch)):
+            raise Stop(f"refused: {branch} is not an agent/<n> or agent/incident-<n> branch")
         sdir = state / repo.replace("/", "__") / f"pr-{pr}"
         sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
         sf = sdir / "steward.json"
@@ -1127,7 +1127,7 @@ def pending_rounds(gh: Callable[..., str], repo: str, state: Path, *, feedback_o
     actors = {a.format(owner=owner).lower() for a in FACTORY_ACTORS}
     found = []
     for p in json.loads(gh("pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,headRefName,isDraft,headRefOid,mergeable,isCrossRepository")):
-        if p["isCrossRepository"] or not run.BRANCH_RE.match(p["headRefName"]):
+        if p["isCrossRepository"] or not (run.BRANCH_RE.match(p["headRefName"]) or run.INCIDENT_BRANCH_RE.match(p["headRefName"])):
             continue
         sf = state / repo.replace("/", "__") / f"pr-{p['number']}" / "steward.json"
         seen = json.loads(sf.read_text())["seen"] if sf.exists() else []
@@ -3944,7 +3944,10 @@ def selftest() -> int:
         check("a PR already claimed locally is refused", stops(lambda: sgo(w, sw, sst), "already claimed") and not w.containers)
         w, sw, sst = swait(tmp, "s10")
         sw.branch = "feature/x"
-        check("a branch that is not agent/<n> is refused", stops(lambda: sgo(w, sw, sst), "not an agent/<n> branch") and not w.containers)
+        check("a branch that is not agent/<n> is refused", stops(lambda: sgo(w, sw, sst), "not an agent/<n> or agent/incident-<n> branch") and not w.containers)
+        w, sw, sst = swait(tmp, "s10b")
+        sw.branch = "agent/report-7"
+        check("a report branch is still refused", stops(lambda: sgo(w, sw, sst), "not an agent/<n> or agent/incident-<n> branch") and not w.containers)
 
         # ---- cutover: drain, reconcile, replay once, poll and rollback ----
         class CG:
@@ -4086,6 +4089,11 @@ def selftest() -> int:
         check("the timer's tick takes the feedback no round consumed", poll("steward", lambda r: cg, lambda r: rn, cs) == ["acme/sandbox: replay steward #7: done"] and len(rn.calls) == 2)
         comments, cg.issue_comments = cg.issue_comments, []
         cg.branch_runs = [{"databaseId": 42, "headSha": "abc", "conclusion": "failure"}]
+        cg.prs[0]["headRefName"] = "agent/incident-7"
+        check("an incident branch's failed CI wakes stewardship", waiting(cg, repo, "steward", cs) == [("steward", 7, "steward:7:ci:42")])
+        cg.prs[0]["headRefName"] = "agent/report-7"
+        check("a report branch never wakes the steward", not waiting(cg, repo, "steward", cs))
+        cg.prs[0]["headRefName"] = "agent/7"
         cg.prs[0]["isCrossRepository"] = True
         check("fork branches never wake the steward", not waiting(cg, repo, "steward", cs))
         cg.prs[0]["isCrossRepository"] = False
