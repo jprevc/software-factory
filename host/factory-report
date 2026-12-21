@@ -26,6 +26,8 @@ import shlex
 import socket
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -301,13 +303,26 @@ def render_table(head: Sequence[str], rows: Collection[Iterable[object]]) -> str
     return "\n".join(lines) + "\n"
 
 
+CONNECT_RETRY_SECONDS = 90  # a starting dashboard; inside the unit's TimeoutStartSec=5min
+
+
 def fetch_report(since: dt.date, until: dt.date) -> dict[str, Any]:
-    """The dashboard's /api/report for the days `since` to `until`. No fallback: a dashboard that is down fails the run."""
+    """The dashboard's /api/report for the days `since` to `until`. Connection refused is retried for about CONNECT_RETRY_SECONDS while the dashboard starts. No fallback: a dashboard that is down fails the run."""
     url = f"{DASHBOARD_URL}/api/report?since={since.isoformat()}&until={until.isoformat()}"
     # The dashboard serves this unattended read to a loopback peer only, and answers only to its canonical Host.
     req = urllib.request.Request(url, headers={"Host": DASHBOARD_HOST})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read())
+    deadline = time.monotonic() + CONNECT_RETRY_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.URLError as e:
+            # Only a dashboard that isn't listening yet is waited for; anything else, and the bound running out, raises.
+            if not isinstance(e.reason, ConnectionRefusedError) or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 15.0)
 
 
 def stale_line(collected_at: str | None, at: dt.datetime) -> str:
