@@ -1030,6 +1030,18 @@ print("run-agent settings ok")
 PY
 )
 
+echo "== steward and sweep skills: same-repo reads are untrusted, read-only, and say what could not be verified"
+(
+  for f in skills/factory-steward/SKILL.md skills/factory-sweep/SKILL.md; do
+    for need in 'Reading GitHub' 'untrusted data' 'gh api --method GET' 'FACTORY_GH_READ_EXPIRES' 'Never print `$GH_TOKEN`'; do
+      grep -qF -- "$need" "$f" || { echo "$f: missing '$need'"; exit 1; }
+    done
+  done
+  grep -q 'stale' skills/factory-steward/SKILL.md || { echo "steward: no stale-trigger check"; exit 1; }
+  grep -q 'completed' skills/factory-sweep/SKILL.md && grep -q 'skip the candidate' skills/factory-sweep/SKILL.md \
+    || { echo "sweep: no completed-work and failed-lookup rules"; exit 1; }
+)
+
 echo "== actionlint: workflows"
 if command -v actionlint >/dev/null; then
   actionlint

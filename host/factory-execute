@@ -850,10 +850,17 @@ def steward(repo: str, pr: int, ports: Ports, state: Path, targets: set[str], ch
             env = {"FACTORY_STEWARD": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(),
                    "GIT_AUTHOR_NAME": bot, "GIT_COMMITTER_NAME": bot,
                    "GIT_AUTHOR_EMAIL": f"{bot}@users.noreply.github.com", "GIT_COMMITTER_EMAIL": f"{bot}@users.noreply.github.com"}
+            # A read-only token of its own lets the agent look at the linked issue, the PR and related changes; it never holds the publishing one.
+            read_token = ""
+            try:
+                read_token, expires = read_grant(repo, execution, targets, ports)
+                env |= {"GH_TOKEN": read_token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "FACTORY_GH_READ_EXPIRES": expires}
+            except Stop:
+                pass  # the round runs on the feed alone, and the skill says what it could not verify
             box.own(ws, agent=True)
             box.own(ctx, agent=True)
             try:
-                out = box.implement(image, ws, ctx, f"/software-factory:factory-steward {pr} local /factory", env)
+                out = scrub(box.implement(image, ws, ctx, f"/software-factory:factory-steward {pr} local /factory", env, gh_read=bool(read_token)), read_token)
             except subprocess.TimeoutExpired:
                 out = ""
             kind = (STEWARD_RE.findall(out) or ["none"])[-1]
@@ -1787,7 +1794,7 @@ def sweep(repo: str, task: int, ports: Ports, state: Path, targets: set[str], sc
         req = run.token_request(repo, execution, "implementation", targets, ports.now(),
                                 wanted={"contents": "read", "issues": "read", "pull_requests": "read"})
         token = run.mint(req, ports.minter, ports.now())
-        result = sweep_attempt(repo, task, ports, state, token)
+        result = sweep_attempt(repo, task, ports, state, token, targets, execution)
     except Exception as e:  # noqa: BLE001 - whatever went wrong, the Task must end: its text may hold private data, so only its type is kept
         sched("fail", str(task), "--reason", f"The Sweep could not finish ({type(e).__name__}).")
         return "sweep failed"
@@ -1798,7 +1805,7 @@ def sweep(repo: str, task: int, ports: Ports, state: Path, targets: set[str], sc
     return "sweep done"
 
 
-def sweep_attempt(repo: str, task: int, ports: Ports, state: Path, token: str) -> str | None:
+def sweep_attempt(repo: str, task: int, ports: Ports, state: Path, token: str, targets: set[str], execution: str) -> str | None:
     """The Sweep's agent run: its findings JSON, or None when it ended without a result or without readable findings."""
     box, owner = ports.box, repo.split("/")[0]
     sdir = state / repo.replace("/", "__") / f"sweep-{task}"
@@ -1815,10 +1822,17 @@ def sweep_attempt(repo: str, task: int, ports: Ports, state: Path, token: str) -
     run.git(ws, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
     run.git(ws, "remote", "set-head", "origin", default)
     env = {"FACTORY_SWEEP": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token()}
+    # A read-only token of its own lets the agent check completed issues, open PRs and related work outside the snapshot.
+    read_token = ""
+    try:
+        read_token, expires = read_grant(repo, execution, targets, ports)
+        env |= {"GH_TOKEN": read_token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "FACTORY_GH_READ_EXPIRES": expires}
+    except Stop:
+        pass  # the Sweep runs on the snapshot alone, and the skill skips what it cannot verify
     box.own(ws, agent=True)
     box.own(ctx, agent=True)
     try:
-        out = box.implement(image, ws, ctx, "/software-factory:factory-sweep 0", env)
+        out = scrub(box.implement(image, ws, ctx, "/software-factory:factory-sweep 0", env, gh_read=bool(read_token)), read_token)
     except subprocess.TimeoutExpired:
         return None
     finally:
@@ -1834,7 +1848,7 @@ def sweep_attempt(repo: str, task: int, ports: Ports, state: Path, token: str) -
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        return sweep_result(path.read_text(errors="replace"), revision)
+        return sweep_result(scrub(path.read_text(errors="replace"), read_token), revision)
     except ValueError:
         return None
 
@@ -3392,6 +3406,9 @@ def selftest() -> int:
         check("the round is charged to the shared budget and its events are recorded as handled",
               stt["spent"] == 1.5 and "comment:inline-3" in stt["seen"] and stt["pending"] is None and not w.claimed)
         check("the agent never held the minted token", "ghs_minted" not in w.agent_env.values() and w.agent_env["FACTORY_STEWARD"] == "/factory")
+        check("the steward's agent may run gh with a read-only token of its own, never the publishing one",
+              w.gh_read and w.agent_env["GH_TOKEN"] == "ghs_read" and "ghs_minted" not in json.dumps(w.agent_env)
+              and w.agent_env["FACTORY_GH_READ_EXPIRES"].endswith("Z") and "GITHUB_TOKEN" not in w.agent_env)
         check("the round does nothing twice on a rerun", stops(lambda: sgo(w, sw, sst), "nothing open") and w.containers == ["claude", "check"] and len(sw.inline) == 2)
 
         w, sw, sst = swait(tmp, "s2")
@@ -4065,7 +4082,8 @@ def selftest() -> int:
             real_minter = p.minter
 
             def minter(req: Mapping[str, Any]) -> Mapping[str, Any]:
-                seen["perms"] = dict(req["permissions"])
+                if not req["execution"].endswith("-read"):
+                    seen["perms"] = dict(req["permissions"])
                 return real_minter(req)
             p.minter = minter
             sent: list[tuple[str, ...]] = []
@@ -4108,6 +4126,9 @@ def selftest() -> int:
         check("the sweep's token is read-only and the agent's container never holds it",
               seen["perms"] == {"contents": "read", "issues": "read", "pull_requests": "read"} and w.agent_env.get("FACTORY_SWEEP") == "/factory"
               and "ghs_minted" not in json.dumps(w.agent_env) and w.containers == ["claude"])
+        check("the sweep's agent may run gh with a read-only token of its own, never the sweep's token, and the skill treats what it reads as untrusted",
+              w.gh_read and w.agent_env["GH_TOKEN"] == "ghs_read" and w.agent_env["FACTORY_GH_READ_EXPIRES"].endswith("Z")
+              and "GITHUB_TOKEN" not in w.agent_env)
         check("the sweep's record is owner-only", (sctx.parent / "sweep.log").stat().st_mode & 0o777 == 0o600)
 
         w, out, sent, _ = swept("none", sweep_agent("FACTORY_RESULT: none"))
