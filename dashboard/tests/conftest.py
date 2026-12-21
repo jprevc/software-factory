@@ -50,3 +50,11 @@ def fresh_capacity() -> None:
     attempt = CapacityAttempt.objects.create(provider="claude", at=now, ok=True, source="claude-haiku-probe", probe=True)
     for window in ("five_hour", "seven_day"):
         CapacitySample.objects.create(attempt=attempt, provider="claude", window=window, observed_at=now, remaining=0.5, source="claude-haiku-probe")
+
+
+@pytest.fixture(autouse=True)
+def no_real_retirement(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The live tree still holds the retired workflows; no page test should show the Owner's real approval entry.
+    from core import retirement
+
+    monkeypatch.setattr(retirement, "ROOT", tmp_path / "no-tree")
