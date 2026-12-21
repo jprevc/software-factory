@@ -121,14 +121,13 @@ def test_roles_are_judged_apart_so_a_partial_migration_keeps_the_other_workflow(
     for n in range(NEEDED):
         p.run("incident", n)
     found = roles.verdicts(p)
-    assert found["incident"].local and found["security"].state == "hosted"
-    # board.yml also carries audit and retro, which ride the rollout's `board` item; security-sweep.yml carries only `security`.
+    assert found["incident"].local and "security" not in found
     assert roles.retirable(found) == [] and roles.holding(found)["board.yml"] == ["audit", "retro"]
     for item in ("board", "sweep"):
         RolloutRoute.objects.create(repo=rollout.FACTORY_REPO, route=item, state=RolloutRoute.State.PROVEN)
     found = roles.verdicts(p)
-    assert roles.retirable(found) == ["sweep.yml", "board.yml"] and list(roles.holding(found)) == ["security-sweep.yml"]
-    assert roles.authority("pitch", found) == "local" and roles.authority("security", found) == "hosted"
+    assert roles.retirable(found) == ["sweep.yml", "board.yml"] and not roles.holding(found)
+    assert roles.authority("pitch", found) == "local"
 
 
 def test_the_board_and_sweep_flags_alone_prove_only_audit_retro_and_pitch() -> None:
@@ -141,17 +140,17 @@ def test_the_board_and_sweep_flags_alone_prove_only_audit_retro_and_pitch() -> N
 
 def test_the_report_has_fixed_words_only() -> None:
     p = Fake()
-    canary(p, "security")
-    p.run("security", 1)
+    canary(p)
+    p.run("incident", 1)
     lines = roles.report(roles.verdicts(p))
-    assert "security: canary (1/" in " ".join(lines) and all("Private" not in x for x in lines)
+    assert "incident: canary (1/" in " ".join(lines) and all("Private" not in x for x in lines)
 
 
-def test_the_inventory_groups_follow_each_private_role_separately() -> None:
+def test_incident_evidence_updates_only_the_incident_group() -> None:
     doc = ("### Incidents\n\n<!-- rollout: incident -->\n\nLocal: x. Status: **to transfer**. Depends on it: y.\n\n"
-           "### Security\n\n<!-- rollout: security -->\n\nLocal: x. Status: **transferred**. Depends on it: y.\n")
-    new = rollout.sync_inventory(doc, private={"incident": True, "security": False})
-    assert "Status: **transferred**. Depends on it: y.\n\n### Security" in new and new.endswith("Status: **to transfer**. Depends on it: y.\n")
+           "### Audit\n\n<!-- rollout: board -->\n\nLocal: x. Status: **transferred**. Depends on it: y.\n")
+    new = rollout.sync_inventory(doc, private={"incident": True})
+    assert new == doc.replace("**to transfer**", "**transferred**", 1)
     assert rollout.sync_inventory(doc) == doc  # no verdicts passed, no rollout row: the Owner's text stays
 
 
@@ -167,15 +166,14 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_the_inbox_says_nothing_until_a_role_starts_and_shouts_for_a_half_moved_one(tree: Path) -> None:
     p = Fake()
     assert inbox._roles_seen(ports=p) == []
-    p.local.add("security")
+    p.local.add("incident")
     [seen] = inbox._roles_seen(ports=p)
-    assert seen.urgent and seen.kind == "failure" and "security: overlap" in seen.summary
+    assert seen.urgent and seen.kind == "failure" and "incident: overlap" in seen.summary
 
 
 def test_the_inbox_shows_canary_progress_then_that_the_workflows_can_go(tree: Path) -> None:
     p = Fake()
     canary(p)
-    canary(p, "security")
     p.run("incident", 1)
     [seen] = inbox._roles_seen(ports=p)
     assert not seen.urgent and "incident: 1/" in seen.summary
@@ -202,4 +200,4 @@ def test_an_executor_that_could_not_be_read_reports_unknown_not_hosted() -> None
     assert state(p) == "unknown"
     p.gate = {"incident"}
     assert state(p) == "unknown"
-    assert "could not be read" in roles.report(roles.verdicts(p))[-2]
+    assert any(line.startswith("incident:") and "could not be read" in line for line in roles.report(roles.verdicts(p)))

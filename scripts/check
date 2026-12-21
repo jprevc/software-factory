@@ -995,30 +995,8 @@ echo "== usage-gate: over, under and missing readings with a stubbed claude"
   r=$(gate "$tmp/junk");  [[ $r == "go=true | "*"::warning::"* ]] || { echo "junk: $r"; exit 1; }
 )
 
-echo "== app-repos: public-only leaves private repos out, and never names them, with a stubbed gh"
-(
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  mkdir "$tmp/bin"
-  cat > "$tmp/bin/gh" <<'EOF'
-#!/usr/bin/env bash
-for a in "$@"; do case $a in
-  /installation/repositories) printf '%s\n' "o/pub-b false" "o/secret true" "o/pub-a false" "o/plain false"; exit ;;
-  repos/o/plain/*) exit 1 ;;
-  repos/o/pub-b/contents/.github/workflows/factory.yml) echo 'uses: jprevc/software-factory/.github/workflows/factory.yml@v1' | base64; exit ;;
-  repos/*/contents/.github/workflows/factory.yml) echo 'uses: jprevc/software-factory/.github/workflows/factory.yml@main' | base64; exit ;;
-  repos/*) exit 1 ;;
-esac; done
-EOF
-  chmod +x "$tmp/bin/gh"
-  list() { # <public-only> <only> → "<repos= line> | <log>"
-    out=$(PUBLIC_ONLY=$1 ONLY=$2 PATH=$tmp/bin:$PATH GITHUB_OUTPUT=$tmp/o .github/actions/app-repos/list 2>&1); echo "$(tail -1 "$tmp/o") | $out"; : >"$tmp/o"
-  }
-  r=$(list true "");  [[ $r == 'repos=["o/pub-a","o/pub-b"] | '* && $r != *secret* ]] || { echo "public-only: $r"; exit 1; }
-  r=$(list false ""); [[ $r == 'repos=["o/pub-a","o/pub-b","o/secret"] | '* ]] || { echo "all: $r"; exit 1; }
-  # pub-b calls the router at @v1 (an Adopter's Caller): it is still listed, and factory-token's router match takes any ref.
-  grep -q '^ROUTER = "software-factory/.github/workflows/factory.yml@"$' bin/factory-token || { echo "factory-token ROUTER must match any ref"; exit 1; }
-  r=$(list true o/secret); [[ $r == 'repos=[] | '* && $r != *secret* ]] || { echo "only a private repo: $r"; exit 1; }
-)
+echo "== factory-token accepts versioned router refs"
+grep -q '^ROUTER = "software-factory/.github/workflows/factory.yml@"$' bin/factory-token || { echo "factory-token ROUTER must match any ref"; exit 1; }
 
 echo "== run-agent: gh is denied without a read token, and with one the agent holds only that token and may not use gh auth"
 (
@@ -1064,19 +1042,17 @@ bad = []
 PRIVATE = "PRIVATE-MARKER-502"
 for name, r in m.items():
     skill = pathlib.Path("skills", r["skill"], "SKILL.md").read_text()
-    if r["gh_token"] or r["publishes"] not in ("factory",) and name != "security-sweep":
+    if r["gh_token"] or r["publishes"] not in ("factory",):
         bad.append(f"{name}: a Board role holds no GitHub token and the factory publishes")
     for need in ("Project history", "untrusted data", "never read another project", "never search GitHub", "docs/project-history.md"):
         if need not in skill:
             bad.append(f"{r['skill']}: missing '{need}'")
-    if "Not verified" not in skill and name != "security-sweep":
+    if "Not verified" not in skill:
         bad.append(f"{r['skill']}: unavailable history is not stated")
     if re.search(r"gh api|GH_TOKEN", skill.split("Project history")[1].split("\n")[0]):
         bad.append(f"{r['skill']}: the history rule points at a token")
     if PRIVATE in skill:
         bad.append(f"{r['skill']}: holds a private marker")
-if m["security-sweep"]["runs"] != ["hosted", "local"]:
-    bad.append("security Sweep runs hosted and, opted in, local")
 doc = pathlib.Path("docs/project-history.md").read_text()
 for r in m.values():
     if r["skill"].replace("factory-", "") and r["project"] and "Role matrix" not in doc:

@@ -7,7 +7,7 @@ This guide sets up the factory for your own GitHub repos, one stage at a time. *
 | [1. Issues become PRs](#stage-1-issues-become-prs) | Loop 1: triage, implement and the steward, on every repo you connect (hosted on Actions; local once the host in stage 3 runs the routes) | GitHub and a Claude subscription |
 | [2. The board](#stage-2-the-board) | A private repo where loops 2–5 file what must not be public | Stage 1 and the factory's GitHub App |
 | [3. The host](#stage-3-the-host) | Loop 2 (incidents, autodeploy), loop 3 (retros), loop 4 (weekly report) and the dashboard | Stage 2 and an always-on Linux machine |
-| [4. Sweeps](#stage-4-sweeps) | Loop 5: pitches and the security sweep | Stage 2 |
+| [4. Sweeps](#stage-4-sweeps) | Loop 5: pitches | Stage 2 |
 
 What each loop does is in the [README](../README.md#what-it-does), and how each one works in detail is in [How it works](how-it-works.md). The factory grew on one owner's setup. If a step here doesn't match what you see, please [open an issue](https://github.com/jprevc/software-factory/issues).
 
@@ -136,16 +136,16 @@ Each run posts its log link as a comment on the issue or PR. To debug the implem
 
 ## Stage 2: the board
 
-Loops 2–5 file incidents, retros, weekly reports and security findings. These must not appear on public repos, so they go on a private repo of yours: the **board**.
+Loops 2–4 file incidents, retros and weekly reports. These must not appear on public repos, so they go on a private repo of yours: the **board**.
 
 Run, in a terminal where `gh` is logged in and `bin/factory-token --store` has saved your secrets (stage 1, step 4):
 
 ```sh
-bin/factory-board init                 # <you>/factory-board, calling your fork's board.yml and security-sweep.yml from main
+bin/factory-board init                 # <you>/factory-board, calling your fork's board.yml from main
 bin/factory-board init me/my-board --factory me/software-factory   # or name them
 ```
 
-It creates the private repo (with a README), the labels `incident`, `retro`, `report` and `security`, and the caller `.github/workflows/factory.yml`, which runs `board.yml` from your fork on each labelled issue and on your comments on incidents, and the security sweep every day. It sets the secrets with `factory-token`. It prints one line per step: created, repaired or already fine. Run it again any time to repair the board: it refuses a public repo, leaves existing labels alone, and rewrites the caller only when it differs from the template in [`bin/factory-board`](../bin/factory-board).
+It creates the private repo (with a README), the labels `incident`, `retro` and `report`, and the caller `.github/workflows/factory.yml`, which runs `board.yml` from your fork on each labelled issue and on your comments on incidents. It sets the secrets with `factory-token`. It prints one line per step: created, repaired or already fine. Run it again any time to repair the board: it refuses a public repo, leaves existing labels alone, and rewrites the caller only when it differs from the template in [`bin/factory-board`](../bin/factory-board).
 
 Optionally, if one of your apps spans more than one repo (such as an app and its plugin), list them in an `apps.json` at the board's root, so a fix can land in whichever repo the bug is in. See [loop 2](how-it-works.md#loop-2-production--incident--pr-and-merge--deploy).
 
@@ -225,8 +225,6 @@ Install the plugin where you run Claude (`claude plugin install software-factory
 The daily pitch sweep runs on the factory host: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) visits each App repo in `run-targets` and reports each run as `sweep:<hour>`.
 
 [`config/sweep.json`](../config/sweep.json) sets how many undecided pitches a repo may have (`cap`), the usage level above which sweeps skip their turn (`usage_threshold`, in percent), and repos to leave out (`skip`).
-
-The security sweep runs from the board's caller (stage 2), so its logs stay private.
 
 ## Repos owned by an organization
 

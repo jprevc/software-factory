@@ -1,10 +1,5 @@
-"""The private roles of the Board and the security Sweep, each judged on its own evidence (#517, finishing #321).
-
-`board` and `sweep` in the rollout prove only what they carry: audit and retro, and the pitch Sweep. Incident triage and implementation (#515) and
-the security Sweep (#516) have their own opt-ins, so neither flag says anything about them. A role is **local** only when every one of these holds:
-
-- its local opt-in is on (the host's `board-incidents` file for `incident`; `FACTORY_SECURITY_SWEEP` and the host's `security-sweep` file for `security`);
-- the hosted job is gated off: the Board's `FACTORY_LOCAL_ROUTES` lists the role (`incident` or `security`), which the Owner's workflow patch reads;
+"""Incident execution requires an authorized Board, a local opt-in and evidence that
+- the hosted job is gated off: the Board's `FACTORY_LOCAL_ROUTES` lists the role, which the Owner's workflow patch reads;
 - the last N local runs the executor recorded were clean: done, and with filtered project history (#511, #502) for every repo they read;
 - no hosted job of the role started inside those N runs' window: one executor per job, no duplicate.
 
@@ -23,11 +18,11 @@ from typing import Any, Protocol
 
 from . import config, rollout
 
-PRIVATE = ("incident", "security")  # the roles that have their own opt-in and no rollout row
+PRIVATE = ("incident",)  # the roles that have their own opt-in and no rollout row
 ROLES = ("pitch", "audit", "retro", *PRIVATE)
 # The workflow each role runs in while it is hosted, and the roles a workflow carries: it can go only when all of them are local.
-WORKFLOW_ROLES = {"sweep.yml": ("pitch",), "board.yml": ("incident", "audit", "retro"), "security-sweep.yml": ("security",)}
-ROLE_JOBS = {"incident": re.compile(r"\b(triage|implement)\b"), "security": re.compile(r"security-sweep")}  # job names of a hosted twin
+WORKFLOW_ROLES = {"sweep.yml": ("pitch",), "board.yml": ("incident", "audit", "retro")}
+ROLE_JOBS = {"incident": re.compile(r"\b(triage|implement)\b")}  # job names of a hosted twin
 FOLLOWS = {"pitch": "sweep", "audit": "board", "retro": "board"}  # the rollout item whose proof these roles ride on
 WORDS = {
     "hosted": "Runs hosted; the local opt-in is off.",
@@ -148,7 +143,7 @@ def _config_file(env: str, name: str) -> Path:
     return Path(os.environ.get(env) or Path.home() / ".config" / "factory-relay" / name)
 
 
-def opted_in(role: str, board: str, told: dict[str, Any] | None, sweep_on: bool) -> bool | None:
+def opted_in(role: str, board: str, told: dict[str, Any] | None) -> bool | None:
     """Whether the executor's own account opts `board` in for `role`, from what `factory-execute optins` told (None: it could not be asked).
     Both halves count, as the executor enforces both: the role's own file names the Board, and the Owner's board-targets authorize it."""
     if told is None:
@@ -156,9 +151,7 @@ def opted_in(role: str, board: str, told: dict[str, Any] | None, sweep_on: bool)
     board = board.lower()
     if not board or board not in {str(b).lower() for b in told.get("boards", [])}:
         return False
-    if role == "incident":
-        return board in {str(b).lower() for b in told.get("incident", [])}
-    return sweep_on and str(told.get("security", "")).lower() == board
+    return role == "incident" and board in {str(b).lower() for b in told.get("incident", [])}
 
 
 class HostPorts:  # pragma: no cover - the live ports read the host's files and GitHub; the fixtures stand in for them
@@ -173,9 +166,7 @@ class HostPorts:  # pragma: no cover - the live ports read the host's files and 
     def local_on(self, role: str) -> bool | None:
         """The role's own opt-in as the executor's account reads it (`factory-execute optins`); None when that could not be asked.
         The dashboard's own home says nothing about it, so it is never a fallback."""
-        from . import security_sweeps
-
-        return opted_in(role, self._board().lower(), self._rollout.optins(), role == "incident" or security_sweeps.load_settings().on)
+        return opted_in(role, self._board().lower(), self._rollout.optins())
 
     def gated(self, role: str) -> bool:
         """Whether the Board's variable lists the role."""

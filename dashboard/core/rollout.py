@@ -30,8 +30,6 @@ ROUTES = ("triage", "steward", "implement", "update")  # per repo, in this order
 GLOBAL_ITEMS = ("sweep", "board")  # once for the factory, on FACTORY_REPO, after every repo's routes have settled
 ITEMS = (*ROUTES, *GLOBAL_ITEMS)
 KINDS = {"triage": "route", "steward": "route", "implement": "route", "update": "route", "sweep": "schedule", "board": "together"}
-# `sweep` is the nightly pitch sweep and the security sweep: two workflows over the same repo list that move as one item. `board` is the Board's
-# route job with its incident triage, implementation, audit and retrospective, which share one trigger and one set of credentials.
 LEAD = "lead-finder"
 VARIABLE = "FACTORY_LOCAL_ROUTES"
 STATES = {"waiting": "Waiting", "cutting_over": "Cutting over", "proving": "Proving", "proven": "Proven", "rolled_back": "Rolled back"}
@@ -370,7 +368,7 @@ def sync_inventory(text: str, *, private: dict[str, bool] | None = None) -> str:
 
     A group is a heading followed by `<!-- rollout: item[, item] -->`; it reads **transferred** when every item in it is local.
     A group without the marker, or one the rollout has no row for, keeps what the Owner wrote. `private` maps the roles the rollout has no row for
-    (`incident`, `security`, see `roles.py`) to whether each is proven local; a group naming one is judged by it, never by the `board` or `sweep` rows.
+    (`incident`, see `roles.py`) to whether each is proven local; a group naming one is judged by it, never by the `board` or `sweep` rows.
     """
     private = private or {}
     out = []

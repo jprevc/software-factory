@@ -62,17 +62,6 @@ Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wa
 
 Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`), which reports each run as `sweep:<hour>`. Status: **retired** for the pitch sweep: `sweep.yml` is removed (#440). Depends on it: pitches on every App repo. The `sweep` rollout item proves only this role.
 
-### The private security Sweep
-
-<!-- rollout: security -->
-
-Local replacement: the scheduler's `security` Task and `factory-execute security-sweep` ([security-sweep-local.md](security-sweep-local.md), #516). Own opt-in, no rollout row: it is judged by `dashboard/core/roles.py` (`manage.py roles`), never by the `sweep` item, and reads **transferred** only when its switches, runs, history and hosted gate all check out ([private-roles-cutover.md](private-roles-cutover.md)). Status: **to transfer**. Depends on it: the private Board.
-
-| Hosted job | Role |
-|---|---|
-| `security-sweep.yml#list` | Lists the App repos for the security Sweep. |
-| `security-sweep.yml#security-sweep` | Sweeps one repo for security findings. |
-
 ### The Board: audits and retrospectives
 
 <!-- rollout: board -->
@@ -110,8 +99,8 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 
 | Name | Used by | Replacement | Status |
 |---|---|---|---|
-| `FACTORY_LOCAL_ROUTES` | `factory.yml`, per repo; `board.yml` and `security-sweep.yml` on the Board (tokens `board`, `incident`, `security`) | It is the switch itself; written by the dashboard's rollout (ADR 0028). Goes away when no hosted route is left. | **keep** until retirement |
-| `FACTORY_MODEL` | `security-sweep.yml`, `.github/actions/run-agent` | The dashboard's Config tab and the executor's own model setting. | to transfer with the sweeps |
+| `FACTORY_LOCAL_ROUTES` | `factory.yml`, per repo; `board.yml` on the Board (tokens `board`, `incident`) | It is the switch itself; written by the dashboard's rollout (ADR 0028). Goes away when no hosted route is left. | **keep** until retirement |
+| `FACTORY_MODEL` | `.github/actions/run-agent` | The dashboard's Config tab and the executor's own model setting. | to transfer with the sweeps |
 
 ## Secrets and credentials
 
@@ -119,10 +108,10 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 |---|---|---|---|
 | `FACTORY_PING_URL` | `outside-check.yml` | None: the probe's whole point is the view from outside. | **keep** |
 | `CLAUDE_CODE_OAUTH_TOKEN` | every agent job | The executor's own login on the host. | to transfer with its jobs |
-| `FACTORY_APP_ID` | agent jobs, the security sweep, Board | `host/factory-mint` mints tokens on the host. | to transfer with its jobs |
+| `FACTORY_APP_ID` | agent jobs, Board | `host/factory-mint` mints tokens on the host. | to transfer with its jobs |
 | `FACTORY_APP_KEY` | same as `FACTORY_APP_ID` | The key stays with the Owner's `factory-mint` (ADR 0014). | to transfer with its jobs |
 | `FACTORY_APP_TOKEN` | `board.yml` fallback when the App is not set | A fine-grained personal token; no local use. | to transfer; drop it first |
 
 ## What blocks retirement
 
-A hosted job can be removed when every repo that calls it has the route local (or no longer calls it) and the row's status is **transferred**. The private roles (incidents, the security Sweep) are not rollout items: their status comes from `manage.py roles` (switches, clean local runs with history, no hosted twin), and `manage.py rollout_inventory --write` writes it into the groups marked `<!-- rollout: incident -->` and `<!-- rollout: security -->`. Only `self.yml`'s own jobs have no local replacement left.
+A hosted job can be removed when every repo that calls it has the route local (or no longer calls it) and the row's status is **transferred**. Incident handling has a separate gate. Its status comes from `manage.py roles` (switches, clean local runs with history, no hosted twin), and `manage.py rollout_inventory --write` writes it into the group marked `<!-- rollout: incident -->`. Only `self.yml`'s own jobs have no local replacement left.

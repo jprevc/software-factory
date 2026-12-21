@@ -39,33 +39,29 @@ def ask_executor(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
 
 
 def test_the_dashboard_reports_the_opt_ins_of_the_executors_account_not_its_own_home(two_homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = executor_home(two_homes, board_incidents=f"{BOARD}\nacme/unrelated\n", security_sweep=f"{BOARD}\n", board_targets=f"{BOARD}\n",
+    home = executor_home(two_homes, board_incidents=f"{BOARD}\nacme/unrelated\n", board_targets=f"{BOARD}\n",
                          run_targets="acme/app\n")
     ask_executor(monkeypatch, home)
     told = rollout.executor_optins()
     assert told is not None
-    assert told["incident"] == ["acme/board", "acme/unrelated"] and told["security"] == BOARD and told["boards"] == [BOARD]
-    assert set(told) == {"incident", "security", "boards", "outcomes_file"}  # names and one path: no token, no other file's text
-    assert roles.opted_in("incident", BOARD, told, True) is True
-    assert roles.opted_in("security", BOARD, told, True) is True
-    assert roles.opted_in("security", BOARD, told, False) is False  # the dashboard's own switch is still needed
+    assert told["incident"] == ["acme/board", "acme/unrelated"] and told["boards"] == [BOARD]
+    assert set(told) == {"incident", "boards", "outcomes_file"}  # names and one path: no token, no other file's text
+    assert roles.opted_in("incident", BOARD, told) is True
     assert not (Path.home() / ".config").exists()  # nothing was read from the dashboard's own home
 
 
 def test_an_opt_in_without_the_owners_board_targets_authorization_is_not_on(two_homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = executor_home(two_homes, board_incidents=f"{BOARD}\nacme/unrelated\n", security_sweep="acme/unrelated\n", board_targets=f"{BOARD}\n")
+    home = executor_home(two_homes, board_incidents=f"{BOARD}\nacme/unrelated\n", board_targets=f"{BOARD}\n")
     ask_executor(monkeypatch, home)
     told = rollout.executor_optins()
-    assert roles.opted_in("incident", "acme/unrelated", told, True) is False  # opted in, but never authorized: the mint would refuse it
-    assert roles.opted_in("security", "acme/unrelated", told, True) is False
-    assert roles.opted_in("security", BOARD, told, True) is False  # the file names another Board
-    assert roles.opted_in("incident", "", told, True) is False
+    assert roles.opted_in("incident", "acme/unrelated", told) is False  # opted in, but never authorized: the mint would refuse it
+    assert roles.opted_in("incident", "", told) is False
 
 
 def test_an_executor_that_cannot_be_asked_leaves_the_decision_to_the_local_files(two_homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FACTORY_EXECUTE_COMMAND", "false")
     assert rollout.executor_optins() is None
-    assert roles.opted_in("incident", BOARD, None, True) is None
+    assert roles.opted_in("incident", BOARD, None) is None
     monkeypatch.setenv("FACTORY_EXECUTE_COMMAND", "echo not-json")
     assert rollout.executor_optins() is None
 

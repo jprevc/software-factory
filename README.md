@@ -26,7 +26,7 @@ The factory runs five feedback loops. Each one starts from an event on GitHub or
 | **2. Production → fix** | An error in [GlitchTip](https://glitchtip.com) or a container restart | A scrubbed incident on a private board, a diagnosis, a red test and a fix PR. After you merge and CI is green, the app is deployed with automatic rollback. |
 | **3. Review → rules** | A PR comment that starts with `factory:` ("factory: always sort imports with ruff") | The note becomes a lint check or a coding standard in every repo it fits, through the same issue → PR path. |
 | **4. Weekly report → tuning** | A Monday timer | A numbers-only report on cost, outcomes and waste. An audit agent traces the numbers to the skill or workflow line that caused them and opens a PR on the factory itself. |
-| **5. Code → pitches** | A daily sweep, capped by how many pitches await your decision | Verified improvement proposals you approve, park or decline. A private weekly security sweep files weaknesses where only you can see them. |
+| **5. Code → pitches** | A daily sweep, capped by how many pitches await your decision | Verified improvement proposals you approve, park or decline. |
 
 Under the hood, the factory wraps [Matt Pocock's skills](https://github.com/mattpocock/skills) (`triage`, `tdd`, `implement`, `code-review`, `pr`, …) rather than forking them. A factory run produces what a live session would, with its inputs given as files, no questions to a person, and a machine-readable `FACTORY_RESULT` line at the end.
 
@@ -94,7 +94,7 @@ The [setup guide](docs/setup.md) walks through each stage, from creating the Git
 
 | Path | What it holds |
 |---|---|
-| [`skills/`](skills/) | The agent skills: `factory-triage-issue`, `factory-implement`, `factory-steward`, `factory-triage`, `factory-retro`, `factory-audit`, `factory-sweep`, `factory-security-sweep`, and `setup-software-factory` |
+| [`skills/`](skills/) | The agent skills: `factory-triage-issue`, `factory-implement`, `factory-steward`, `factory-triage`, `factory-retro`, `factory-audit`, `factory-sweep`, and `setup-software-factory` |
 | [`.github/workflows/`](.github/workflows/) | The router (`factory.yml`) and the jobs it calls: triage, implement, steward, update, board, sweeps |
 | [`.github/actions/`](.github/actions/) | Shared steps: minting app tokens, running the agent, publishing from the board, collecting run metrics |
 | [`host/`](host/) | The host services: relay, autodeploy, weekly report, webhook receiver, and their systemd units |

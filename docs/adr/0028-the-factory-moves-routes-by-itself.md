@@ -1,3 +1,5 @@
+[ADR 0029](0029-retire-security-sweep.md) retires the Security Sweep.
+
 Partly superseded by the Owner's decision of 2026-12-21 (#442): the switch to local execution is established, so the **Order** and **Proving** rules below were skipped. Every remaining route and item was cut over at once with this rollout's own cutover (variable, drain, reconcile) and marked proven without waiting for clean runs, and the rollout switch is off. The safe-case settling, rollback, restart and trust rules, and the addenda, still describe how a route moves.
 
 # The factory moves routes to the local executor by itself, and the Owner supervises through the inbox

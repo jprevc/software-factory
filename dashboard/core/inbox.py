@@ -186,7 +186,7 @@ def _roles_seen(*, ports: roles.Ports | None = None) -> list[Seen]:
     A role that is `hosted` (not started) or `local` with its workflow already gone says nothing. A half-moved role (both could run, neither runs, a bad
     run or a hosted twin) is urgent, since work can be lost or done twice.
     """
-    if not any((retirement.ROOT / ".github" / "workflows" / wf).exists() for wf in ("board.yml", "security-sweep.yml")):
+    if not (retirement.ROOT / ".github" / "workflows" / "board.yml").exists():
         return []
     found = roles.verdicts(ports or roles.HostPorts())
     moving = [found[r] for r in roles.PRIVATE if found[r].state != "hosted"]
@@ -200,7 +200,7 @@ def _roles_seen(*, ports: roles.Ports | None = None) -> list[Seen]:
                      summary="; ".join(f"{v.role}: {v.clean}/{v.needed} clean local runs" for v in moving if not v.local) or "Waiting on the other roles of the workflow.",
                      material=",".join(f"{v.role}:{v.state}" for v in moving))]
     if moving:
-        return [Seen("retirement:roles-ready", "proposal", title="Retirement: board.yml and security-sweep.yml can go",
+        return [Seen("retirement:roles-ready", "proposal", title="Retirement: board.yml can go",
                      summary="Every private role is proven local. Apply the second retirement patch in docs/agents/retired-workflows.md.", material="ready")]
     return []
 

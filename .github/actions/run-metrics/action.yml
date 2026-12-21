@@ -9,7 +9,7 @@ inputs:
     description: The Work item number. A sweep has none.
     default: ""
   kind:
-    description: implement, triage, steward, audit, retro, sweep or security-sweep
+    description: implement, triage, steward, audit, retro or sweep
     required: true
   repo:
     description: The repo the run is credited to. Defaults to this one; a sweep credits the repo it swept.

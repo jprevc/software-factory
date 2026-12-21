@@ -16,7 +16,6 @@ LOOP 3  a closed PR's `factory:` comments ─► factory-relay ─► retro on t
 LOOP 4  factory-report (weekly) ─► report on the board ─► factory-audit ─► PR to this repo
         + suggestions for your own sessions on the report
 LOOP 5  sweep (daily, under a cap) ─► factory-sweep ─► Pitch issues ─► you approve, park or decline
-        security sweep (weekly, private) ─► security finding on the board
 ```
 
 ## Loop 1: ticket → PR
@@ -138,7 +137,7 @@ Every day the scheduler's Sweep Task on the factory host (`factory-execute sweep
 
 You decide each Pitch: `needs-triage` or `ready-for-agent` approves it, `later` parks it, and closing it as not planned declines it. A declined Pitch is never pitched again, and your reason in the closing comment teaches the next Sweep. A decided Pitch frees a slot, which the next daily run refills. That keeps the backlog at the rate you decide, not at the rate a timer fires.
 
-A weekly **security Sweep** (`skills/factory-security-sweep`, `.github/workflows/security-sweep.yml`) runs in the Board's private Actions and files each verified weakness there as a `security` issue. A weakness never becomes a public Pitch, and the public Sweep drops any security finding it comes across. Before either Sweep starts, a gate step reads the subscription's usage and skips the turn above `usage_threshold`. Why it is built this way: [ADR 0018](adr/0018-sweeps-pitch-from-this-repos-actions.md).
+The daily Sweep drops security findings to keep them out of public Pitches. Existing findings stay on the private Board.
 
 ## What an agent may look at, and what it may do
 

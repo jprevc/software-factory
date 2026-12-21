@@ -1,4 +1,4 @@
-Partly superseded by [0028](0028-the-factory-moves-routes-by-itself.md) (addendum #437, #475): the daily pitch Sweep is the scheduler's Sweep Task (`factory-execute sweep`) and `sweep.yml` is removed. The cap, the Pitch format, the verification rule and "no security finding in public" stand. The security Sweep has its own local role ([`docs/security-sweep-local.md`](../security-sweep-local.md)).
+Partly superseded by [0028](0028-the-factory-moves-routes-by-itself.md) (addendum #437, #475): the daily pitch Sweep is the scheduler's Sweep Task (`factory-execute sweep`) and `sweep.yml` is removed. The cap, the Pitch format, the verification rule and "no security finding in public" stand. The Security Sweep was retired in [0029](0029-retire-security-sweep.md).
 
 # Sweeps pitch from this repo's Actions, and security findings go only to the Board
 
