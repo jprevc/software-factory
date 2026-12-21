@@ -18,7 +18,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from . import gate, retirement, scheduler, sessions
+from . import gate, retirement, roles, scheduler, sessions
 from .collect import bump_stamp
 from .models import (
     AuditEntry,
@@ -180,6 +180,31 @@ def _retirement_seen() -> list[Seen]:
     return []
 
 
+def _roles_seen(*, ports: roles.Ports | None = None) -> list[Seen]:
+    """The private roles mid-migration, or proven with their workflow still in the tree: fixed words, role names and counts only (#517).
+
+    A role that is `hosted` (not started) or `local` with its workflow already gone says nothing. A half-moved role (both could run, neither runs, a bad
+    run or a hosted twin) is urgent, since work can be lost or done twice.
+    """
+    if not any((retirement.ROOT / ".github" / "workflows" / wf).exists() for wf in ("board.yml", "security-sweep.yml")):
+        return []
+    found = roles.verdicts(ports or roles.HostPorts())
+    moving = [found[r] for r in roles.PRIVATE if found[r].state != "hosted"]
+    stuck = [v for v in moving if v.state in ("overlap", "orphaned", "blocked", "unverified")]
+    if stuck:
+        return [Seen("retirement:roles", "failure", urgent=True, title="A private role is half-moved to the local worker",
+                     summary="; ".join(f"{v.role}: {v.state}. {v.reason}" for v in stuck), material=",".join(f"{v.role}:{v.state}" for v in stuck))]
+    held = roles.holding(found)
+    if moving and held:
+        return [Seen("retirement:roles", "proposal", title="Retirement: private roles are on the canary",
+                     summary="; ".join(f"{v.role}: {v.clean}/{v.needed} clean local runs" for v in moving if not v.local) or "Waiting on the other roles of the workflow.",
+                     material=",".join(f"{v.role}:{v.state}" for v in moving))]
+    if moving:
+        return [Seen("retirement:roles-ready", "proposal", title="Retirement: board.yml and security-sweep.yml can go",
+                     summary="Every private role is proven local. Apply the second retirement patch in docs/agents/retired-workflows.md.", material="ready")]
+    return []
+
+
 def _gate_seen() -> list[Seen]:
     """Discovery paused by the Stage 5 gate itself: one entry, in fixed words naming the failed item."""
     why = gate.reason()
@@ -197,7 +222,7 @@ def look(now: datetime) -> list[Seen]:
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
     seen += [_claim_seen(c) for c in WorkClaim.objects.filter(status=WorkClaim.Status.RECONCILING)]
     seen += [_verification_seen(v) for v in Verification.objects.filter(followup="owner", concluded_at__gt=now - OUTCOME_SHOWN).select_related("task")]
-    return seen + _rollout_seen() + _retirement_seen() + _gate_seen()
+    return seen + _rollout_seen() + _retirement_seen() + _roles_seen() + _gate_seen()
 
 
 def _signature(s: Seen) -> str:

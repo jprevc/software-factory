@@ -5,7 +5,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from core import rollout
+from core import roles, rollout
 
 
 class Command(BaseCommand):
@@ -22,7 +22,8 @@ class Command(BaseCommand):
         """Rewrites the statuses; the file's other text stays as written."""
         path = Path(options["path"])
         text = path.read_text()
-        new = rollout.sync_inventory(text)
+        found = roles.verdicts(roles.HostPorts())
+        new = rollout.sync_inventory(text, private={r: found[r].local for r in roles.PRIVATE})
         if options["write"]:
             path.write_text(new)
         self.stdout.write("changed" if new != text else "unchanged")

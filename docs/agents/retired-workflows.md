@@ -4,7 +4,7 @@ Agents can't push `.github/workflows/` (ADR 0014), so the Owner applies this by 
 
 ## Apply
 
-**One approval, one click.** The session prepares one `agent/<n>` branch holding every change below plus #514's `board.yml` and `security-sweep.yml` callers in a checkout on the host at `~/.local/state/factory-relay/publish/software-factory` (or wherever `FACTORY_PUBLISH_WORKDIR` points) (the target is that checkout's branch, or `FACTORY_PUBLISH_TARGET`). The dashboard's Now list shows a single entry, "Retirement: approve one workflow publication", while `update.yml` or `sweep.yml` is still in the tree (`dashboard/core/retirement.py`). It links to `/retirement/approve` (`dashboard/core/publication.py`), which runs `factory-publish`'s own `describe` and shows the repository, target, base, head, the workflow files, the digest and the full patch. The Owner reads it and clicks **Approve and publish**: the POST carries the digest and head the page showed, is refused with nothing signed or pushed if the change moved, and otherwise signs and publishes exactly as `factory-publish approve` and `publish` do. The branch is pushed unforced; the session opens and stewards the PR, which still needs review, CI and the Owner's merge. `host/factory-publish approve` on the command line stays available.
+**One approval, one click.** The session prepares one `agent/<n>` branch holding every change below plus #514's `board.yml` and `security-sweep.yml` callers and the gates of the second patch, in a checkout on the host at `~/.local/state/factory-relay/publish/software-factory` (or wherever `FACTORY_PUBLISH_WORKDIR` points) (the target is that checkout's branch, or `FACTORY_PUBLISH_TARGET`). The dashboard's Now list shows a single entry, "Retirement: approve one workflow publication", while `update.yml` or `sweep.yml` is still in the tree (`dashboard/core/retirement.py`). It links to `/retirement/approve` (`dashboard/core/publication.py`), which runs `factory-publish`'s own `describe` and shows the repository, target, base, head, the workflow files, the digest and the full patch. The Owner reads it and clicks **Approve and publish**: the POST carries the digest and head the page showed, is refused with nothing signed or pushed if the change moved, and otherwise signs and publishes exactly as `factory-publish approve` and `publish` do. The branch is pushed unforced; the session opens and stewards the PR, which still needs review, CI and the Owner's merge. `host/factory-publish approve` on the command line stays available.
 
 **Boundary (Owner decision, 2026-12-21, #441).** The dashboard process holds use of the publish key and `FACTORY_PUBLISH_TOKEN`, but only on an explicit Owner POST (Owner gate and canonical-host Origin check) after the page showed the exact diff and digest. Neither ever reaches a page, a log or an error message. The page publishes only to the factory repo (`FACTORY_REPO`), so that repo is its only target.
 
@@ -20,9 +20,45 @@ Agents can't push `.github/workflows/` (ADR 0014), so the Owner applies this by 
 
 `scripts/check` verifies the copy: it parses, has the `update` job gone and keeps every other job of the live router.
 
-## Deferred: still has a consumer
+## Second patch: the private roles (#517)
 
-- `security-sweep.yml` and the `sweep.yml`-shared `.github/actions/app-repos`: the security sweep has no local run.
-- `board.yml` incident `triage` and `implement`, with `board-checkout`, `board-publish` and `audit-check`: no local replacement.
+The first patch above retires `update.yml` and `sweep.yml`. The Board's incident `route`, `triage` and `implement` jobs and `security-sweep.yml` have local workers now (#515, #516), but neither flag the rollout owns (`board`, `sweep`) says anything about them: `board` proves audit and retro, `sweep` proves the pitch sweep. Each of the two private roles is judged on its own (`manage.py roles`, `dashboard/core/roles.py`), and the order, canary and evidence checks are in [../private-roles-cutover.md](../private-roles-cutover.md). The Owner applies two patches, never before the role they touch shows **canary** there.
+
+**Patch A: the gates.** Inert until the Board's `FACTORY_LOCAL_ROUTES` lists `incident` or `security`, so it can be published at any time and rolled back by deleting the token from the variable. Apply from the repo root with `git apply`:
+
+```diff
+--- a/.github/workflows/board.yml
++++ b/.github/workflows/board.yml
+@@ -67,6 +67,7 @@
+       && contains(github.event.issue.labels.*.name, 'incident')
+       && !contains(github.event.issue.labels.*.name, 'agent-working')
+       && !contains(github.event.issue.labels.*.name, 'wontfix')
++      && !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',incident,')
+       && (
+         (github.event_name == 'issues' && github.event.label.name == 'incident'
+          && !contains(github.event.issue.labels.*.name, 'ready-for-human'))
+--- a/.github/workflows/security-sweep.yml
++++ b/.github/workflows/security-sweep.yml
+@@ -26,6 +26,7 @@
+ jobs:
+   # Today's repo: the App repos sorted, indexed by the day number, so each comes round within the week.
+   list:
++    if: ${{ !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',security,') }}
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+     outputs:
+```
+
+**Patch B: the removal.** Only when `manage.py roles` prints `retirable:` with the workflow named (every role it carries is `local`; the dashboard's Now list then shows "Retirement: board.yml and security-sweep.yml can go"):
+
+1. Delete `.github/workflows/security-sweep.yml`, and `.github/actions/app-repos` once nothing else uses it (`grep -r app-repos .github`).
+2. In `board.yml`, delete the `route`, `triage` and `implement` jobs and the incident-only steps they used. Keep `audit` and `retro` (they ride the `board` item). Delete `board.yml` itself only when both of those are retired too.
+3. In `scripts/check`, delete any block that reads a deleted file; in `docs/retirement.md`, delete the rows of the deleted jobs (`scripts/test-retirement` fails until you do).
+4. Remove the `incident` and `security` tokens from the Board's `FACTORY_LOCAL_ROUTES` once no workflow reads them.
+
+Stale before this section: the first patch's old "Deferred" list called the Board's incidents and the security Sweep "no local replacement" and left `security-sweep.yml` and `app-repos` for ever. Both have local workers; patch B removes them.
+
+## Still hosted after both patches
+
 - `self.yml`: software-factory's own triage, steward, implement and update are still hosted.
-- `FACTORY_LOCAL_ROUTES`, `FACTORY_MODEL` and the app secrets: the deferred items above still read them.
+- `FACTORY_LOCAL_ROUTES`, `FACTORY_MODEL` and the app secrets: `self.yml` and the Board's audit and retro callers still read them.

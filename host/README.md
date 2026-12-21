@@ -286,7 +286,7 @@ Rerun the same command after a crash: it finds the posted comment, the pushed br
 - **Recovery**: a run whose process died leaves `agent-working` and a `running` marker with a dead pid. The next tick releases the claim and the lease, removes the label and tells the Owner to comment to run it again. A claim without such a marker is a hosted job's and is left alone.
 - **Fix PRs**: they sit on `agent/incident-<n>` in the app repo. The pointer comment says to comment on the PR, but the local steward takes `agent/<n>` branches only (`run.BRANCH_RE`), so on a repo whose `steward` route is local an incident PR is not stewarded until the steward learns that branch (a follow-up of the migration).
 - **Rollback**: delete the Board's line (or the file), or `systemctl --user disable --now factory-execute-poll@incidents.timer`. The hosted jobs need no change: they never stopped.
-- **Hosted workflow**: `board.yml`'s `route` job doesn't yet skip an incident the host owns. Until the coordinated migration ticket adds that gate, don't list a Board while its caller still starts incidents hosted. The executor's own guards are the `agent-working` label and the wait on a hosted job.
+- **Hosted workflow**: `board.yml`'s `route` job skips an incident the host owns once the Board's `FACTORY_LOCAL_ROUTES` lists `incident` (the Owner's gate patch, `docs/agents/retired-workflows.md`). Cut over in the order of `docs/private-roles-cutover.md`; before the gate is applied the executor's own guards are the `agent-working` label and the wait on a hosted job.
 
 Audit and retro keep running through the `board` cutover (`local_audits`), unchanged.
 

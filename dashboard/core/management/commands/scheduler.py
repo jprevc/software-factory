@@ -6,15 +6,24 @@ import time
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
+from django.utils import timezone
 
-from core import dispatch, gate, initiative, retirement, rollout, scheduler
+from core import (
+    dispatch,
+    gate,
+    initiative,
+    retirement,
+    rollout,
+    scheduler,
+    security_sweeps,
+)
 from core.local import FACTORY_REPO
 
 
 class Command(BaseCommand):
     """Runs the scheduler, or pauses, resumes, cancels or reprioritizes work, or reports a worker's heartbeat, progress and end."""
 
-    help = "Run the scheduler (`run`), or `pause`, `resume`, `pause-discovery`, `resume-discovery`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`, `fail`."
+    help = "Run the scheduler (`run`), or `pause`, `resume`, `pause-discovery`, `resume-discovery`, `security-sweep`, `cancel`, `priority`, `override`, `lane`, `heartbeat`, `progress`, `complete`, `fail`."
 
     def add_arguments(self, parser: CommandParser) -> None:
         """Declares one subcommand per action."""
@@ -27,6 +36,8 @@ class Command(BaseCommand):
         sub.add_parser("resume", help="start Tasks again after a pause", description="Lift the pause so queued Tasks start again.")
         sub.add_parser("pause-discovery", help="hold new Sweeps and routes; existing Tasks and PRs carry on", description="Pause discovery: no new Sweep or discovered work starts until `resume-discovery`.")
         sub.add_parser("resume-discovery", help="let discovery start again", description="Lift the discovery pause.")
+        sec = sub.add_parser("security-sweep", help="queue a security Sweep now", description="Queue one security Sweep now (today's repo in the rotation, or REPO). Needs FACTORY_SECURITY_SWEEP.")
+        sec.add_argument("repo", nargs="?", default="", help="owner/name of an eligible repo (default: today's pick)")
         cancel = sub.add_parser("cancel", help="cancel a queued Task", description="Cancel a queued Task; running work is left alone.")
         cancel.add_argument("task", type=int, help="id of the Task")
         prio = sub.add_parser("priority", help="change a queued Task's priority", description="Set the priority of a queued Task; running work is left alone.")
@@ -64,6 +75,9 @@ class Command(BaseCommand):
             initiative.pause_discovery()
         elif action == "resume-discovery":
             initiative.resume_discovery()
+        elif action == "security-sweep":
+            queued = security_sweeps.queue_now(security_sweeps.load_settings(), options["repo"] or None, now=timezone.now())
+            self.stdout.write(f"queued {queued.repo}" if queued else "nothing queued")
         elif action == "cancel":
             self.stdout.write("cancelled" if scheduler.cancel(task) else "nothing to cancel")
         elif action == "priority":
