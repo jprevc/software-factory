@@ -6,5 +6,6 @@ Wants=factory-dashboard.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=-%h/.config/factory-relay/host.env
 ExecStart=%h/.local/bin/factory-report weekly
 TimeoutStartSec=5min
