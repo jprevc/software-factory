@@ -20,6 +20,7 @@ stubs, a local bare repo as the remote, and no docker or network.
   factory-execute rollback REPO ROUTE stop the route's poll for the repo; unconsumed Owner feedback stays pending
   factory-execute release REPO N   clear a stale agent-working label the hosted jobs left (the dashboard's rollout runs it)
   factory-execute poll ROUTE       the timer's tick: the work waiting in every repo cut over to ROUTE (implement, triage or steward)
+  factory-execute poll incidents   the timer's tick for the private Board's incidents: triage and implement on each Board in FACTORY_EXECUTE_BOARD_INCIDENTS
   factory-execute steward REPO PR  run one local stewardship round on a PR: the Owner's feedback, current-head CI failures, conflicts
   factory-execute codex-login      log Codex in once for the reviewer, from a container behind the egress proxy
   factory-execute items            the items the executor can take over (those with a local run: the three routes for now), one per line; answers while a run holds the lock
@@ -37,6 +38,8 @@ Config, from the environment:
   FACTORY_EXECUTE_CPUS, _MEMORY, _PIDS, _WALL   bounds per container (2, 3g, 512, 3600 s): one at a time fits the account's cap
   FACTORY_EXECUTE_LOCAL_IMPLEMENT  the repos whose implementation is local, one per line (default ~/.config/factory-relay/local-implement):
                                 a `ready` verdict there also adds local-executor, so the hosted router leaves the issue to `run`
+  FACTORY_EXECUTE_BOARD_INCIDENTS  the private Boards whose incidents run locally, one owner/name per line (default ~/.config/factory-relay/board-incidents).
+                                An opt-in of its own: no cutover or rollout record starts or stops it; an empty or missing file runs nothing
   FACTORY_EXECUTE_OUTCOMES      the outcome file the dashboard's rollout reads (default: /var/lib/factory-outcomes when writable, else the state directory)
   FACTORY_EXECUTE_SCHEDULER_SOCKET  the Owner's report socket (host/factory-scheduler-report); `factory-exec-run` sets it for the worker
   FACTORY_EXECUTE_SCHEDULER     the dashboard's `manage.py scheduler` command, as the sweep worker reports with it (default: uv run in this checkout's dashboard)
@@ -45,6 +48,7 @@ Config, from the environment:
   FACTORY_RUN_TARGETS           the repos a run may target (factory-run's)
   FACTORY_EXECUTE_STOP_AFTER    `push`: exit right after the push lands, before it is recorded (the restart drill)
 """
+import base64
 import contextlib
 import datetime as dt
 import fcntl
@@ -2168,6 +2172,305 @@ def retro_attempt(board: str, factory: str, issue: int, branch: str, ports: Port
     return bool(found)
 
 
+# ---- the Board's incidents: factory-board's `triage` and `implement` jobs, run locally ----
+# Its own opt-in (the boards file, `FACTORY_EXECUTE_BOARD_INCIDENTS`): neither a `board` nor a `sweep` cutover starts or stops it.
+INCIDENT_LABEL = "incident"
+INCIDENT_NOTE_RE = re.compile(r"^\s*(factory:|$)", re.I)  # a `factory:` line is a note for improving the factory, not for the incident
+
+
+class Busy(Stop):
+    """A hosted job holds the incident. Nothing is marked, so the next tick tries again."""
+
+
+def incident_boards(text: str) -> list[str]:
+    """The Boards whose incidents run locally: one owner/name per line of the opt-in file (an empty or missing file is none)."""
+    return sorted(run.parse_targets(text))
+
+
+def incident_repos(gh: Callable[..., str], board: str, name: str) -> list[str]:
+    """The repos of the incident's app: `apps.json` on the Board when it lists more than one (a plugin, say), else the one repo the label names."""
+    owner, main = board.split("/")[0], f"{board.split('/')[0]}/{name}"
+    try:
+        apps = json.loads(base64.b64decode(gh("api", f"repos/{board}/contents/apps.json", "-q", ".content")).decode())
+        repos = [str(r) for r in apps[name]["repos"]]
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        repos = [main]
+    if not repos or not all(REPO_NAME_RE.match(r) for r in repos) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise Stop(f"refused: the repos of {name!r} are not owner/name ({owner})")
+    return repos
+
+
+def incident_trigger(gh: Callable[..., str], board: str, n: int) -> tuple[str, str] | None:
+    """What the hosted router would start on this incident now: its latest `incident` label event or the Owner's latest comment that is more than
+    a `factory:` note, as (`label` or `comment`, `<kind>:<id>`). Only the latest counts: a run answers everything that came before it."""
+    owner = board.split("/")[0].lower()
+    found: list[tuple[str, str]] = []
+    for line in gh("api", "--paginate", f"repos/{board}/issues/{n}/events?per_page=100", "--jq",
+                   f'.[] | select(.event == "labeled" and .label.name == "{INCIDENT_LABEL}") | {{id, at: .created_at}} | tojson').splitlines():
+        e = json.loads(line)
+        found.append((e["at"], f"label:{e['id']}"))
+    for line in gh("api", "--paginate", f"repos/{board}/issues/{n}/comments?per_page=100", "--jq",
+                   ".[] | {id, at: .created_at, user: .user.login, body} | tojson").splitlines():
+        c = json.loads(line)
+        if str(c["user"]).lower() == owner and any(not INCIDENT_NOTE_RE.match(x) for x in str(c["body"] or "").splitlines()):
+            found.append((c["at"], f"comment:{c['id']}"))
+    if not found:
+        return None
+    key = max(found)[1]
+    return key.split(":")[0], key
+
+
+def incident_marker(state: Path, board: str, n: int) -> Path:
+    """Where the last trigger started on the incident is recorded."""
+    return state / "incident-tried" / f"{board.replace('/', '__')}-{n}.json"
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this pid exists."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def local_incidents(gh: Callable[..., str], board: str, runner: Callable[[int, str], str], state: Path,
+                    alive: Callable[[int], bool] = pid_alive) -> list[str]:
+    """One poll of a Board on the incidents opt-in: each open `incident` the hosted router would take, started once per trigger (the label event
+    or the Owner's comment), so a second delivery of the same trigger, a tick, or a run that ended without a result never repeats it. A run
+    a dead process left marked `running` is recovered: its claim is released and the Owner is told."""
+    trusted = trusted_logins(board.split("/")[0])
+    out = []
+    listed = json.loads(gh("issue", "list", "-R", board, "--state", "open", "--label", INCIDENT_LABEL, "--limit", "100", "--json", "number,author,labels"))
+    for i in sorted(listed, key=lambda x: int(x["number"])):
+        n, labels = int(i["number"]), {str(x["name"]) for x in i.get("labels", [])}
+        if str((i.get("author") or {}).get("login", "")).lower() not in trusted or "wontfix" in labels:
+            continue
+        marker = incident_marker(state, board, n)
+        seen = json.loads(marker.read_text()) if marker.is_file() else {}
+        if CLAIM_LABEL in labels:
+            if seen.get("state") == "running" and not alive(int(seen.get("pid", 0))):
+                try:
+                    out.append(runner(n, "recover"))
+                    run.write_private(marker, {**seen, "state": "interrupted"})
+                except (Stop, run.Denied, subprocess.CalledProcessError) as e:  # still marked running: the next tick tries again
+                    out.append(f"incident #{n}: recovery failed ({type(e).__name__})")
+            continue  # held by a hosted job or a live local run
+        if seen.get("state") == "running" and not alive(int(seen.get("pid", 0))):
+            marker.unlink()  # the run died before it claimed the incident: its trigger is still unanswered
+            seen = {}
+        trigger = incident_trigger(gh, board, n)
+        if trigger is None or seen.get("key") == trigger[1] or (trigger[0] == "label" and "ready-for-human" in labels):
+            continue
+        run.write_private(marker, {"key": trigger[1], "state": "running", "pid": os.getpid()})
+        try:
+            res = runner(n, trigger[0])
+        except Busy as e:
+            marker.unlink(missing_ok=True)
+            out.append(f"incident #{n}: waiting ({e})")
+            continue
+        except (Stop, run.Denied) as e:
+            run.write_private(marker, {"key": trigger[1], "state": "refused"})
+            out.append(f"incident #{n}: not run ({e})")
+            continue
+        except Exception:
+            run.write_private(marker, {"key": trigger[1], "state": "failed"})
+            raise
+        run.write_private(marker, {"key": trigger[1], "state": "done"})
+        out.append(res)
+    return out
+
+
+def poll_incidents(boards: list[str], gh_for: Callable[[str], Callable[..., str]], runner_for: Callable[[str], Callable[[int, str], str]],
+                   state: Path) -> list[str]:
+    """The incidents tick: every Board on the opt-in file, nothing at all when the file lists none."""
+    return [f"{b}: {x}" for b in boards for x in local_incidents(gh_for(b), b, runner_for(b), state)]
+
+
+def push_remote(repo: str, repo_dir: Path) -> str:
+    """Where a repo's branch is pushed: its origin, unless the selftest names a remote."""
+    return (os.environ.get("FACTORY_EXECUTE_REMOTE_" + re.sub(r"\W", "_", repo.split("/")[1]).upper())
+            or os.environ.get("FACTORY_EXECUTE_REMOTE") or str(run.git(repo_dir, "remote", "get-url", "origin").strip()))
+
+
+def incident(board: str, issue: int, kind: str, ports: Ports, state: Path, targets: set[str]) -> str:
+    """One trigger on an incident (board.yml's `route`, `triage` and `implement` jobs run locally). `kind` is what started it: `label` (triage),
+    `comment` (an Owner's comment: a pointer to the open fix PR, else implement when it answers `needs-info`, else triage again) or `recover`.
+    Triage that finds a fix goes straight on to implement, as the hosted jobs do. Claim, publish and release are the executor's: the agent
+    commits and writes files, and never holds a token. Only the Board's comment and the PRs on the app's repos leave this host."""
+    owner, branch = board.split("/")[0], f"agent/incident-{issue}"
+    execution = f"{board.split('/')[1]}-incident-{issue}"
+    run.token_request(board, execution, "implementation", targets, ports.now())  # refuses a non-target Board before anything is read
+    held: dict[str, dict[str, Any]] = {}
+
+    def token(r: str) -> str:
+        if r not in held or ports.now() - held[r]["at"] > dt.timedelta(minutes=45):
+            req = run.token_request(r, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+            held[r] = {"token": run.mint(req, ports.minter, ports.now()), "at": ports.now()}
+        return str(held[r]["token"])
+
+    def gh(*a: str, repo: str = board) -> str:
+        return ports.gh(token(repo), *a)
+
+    if kind == "recover":
+        ports.release(board, issue)
+        gh("issue", "edit", str(issue), "-R", board, "--remove-label", CLAIM_LABEL)
+        gh("issue", "comment", str(issue), "-R", board, "--body",
+           "🏭 A local run on this incident was interrupted before it finished. Comment here to run it again.")
+        return f"incident #{issue}: recovered an interrupted run"
+    info = json.loads(gh("issue", "view", str(issue), "-R", board, "--json", "title,body,author,createdAt,labels,comments"))
+    labels = [str(x["name"]) for x in info.get("labels", [])]
+    if (str((info.get("author") or {}).get("login", "")).lower() not in trusted_logins(owner)
+            or INCIDENT_LABEL not in labels or "wontfix" in labels or CLAIM_LABEL in labels):
+        raise Stop(f"refused: #{issue} is not an open incident this executor may take")
+    names = [x[4:] for x in labels if x.startswith("app:")]
+    if not names:
+        gh("issue", "comment", str(issue), "-R", board, "--body", "🏭 No `app:<repo>` label, so no repo to work in.")
+        gh("issue", "edit", str(issue), "-R", board, "--add-label", "ready-for-human")
+        return f"incident #{issue}: no app label"
+    repos = incident_repos(gh, board, names[0])
+    for r in repos:
+        token(r)  # a repo that is not a target refuses the incident before it is claimed
+    if hosted_active(gh, board, issue) or route_active(gh, board, "board"):
+        raise Busy("a hosted board job is still running")
+    mode = "triage"
+    if kind == "comment":
+        prs = [x["url"] for r in repos for x in json.loads(gh("pr", "list", "-R", r, "--head", branch, "--state", "open", "--json", "url", repo=r))]
+        if prs:
+            gh("issue", "comment", str(issue), "-R", board, "--body", f"🏭 The fix is in review: {' '.join(prs)}. Comment there.")
+            return f"incident #{issue}: pointed at the open PR"
+    if not ports.claim(board, issue):
+        raise Stop(f"refused: incident #{issue} is already claimed")
+    try:  # from here the lease is held; the labels change only now that nothing else can have the incident
+        if kind == "comment" and "needs-info" in labels:
+            gh("issue", "edit", str(issue), "-R", board, "--remove-label", "needs-info")
+            mode = "implement"
+        elif kind == "comment":
+            gh("issue", "edit", str(issue), "-R", board, "--remove-label", "ready-for-human")
+        result = incident_stage(board, repos, issue, branch, mode, ports, state, gh, token, execution)
+        done = f"{mode} {result}"
+        if mode == "triage" and result == "fix":
+            done += f", implement {incident_stage(board, repos, issue, branch, 'implement', ports, state, gh, token, execution)}"
+        return f"incident #{issue}: {done}"
+    finally:
+        ports.release(board, issue)
+
+
+def incident_stage(board: str, repos: list[str], issue: int, branch: str, role: str, ports: Ports, state: Path,
+                   gh: Callable[..., str], token: Callable[[str], str], execution: str) -> str:
+    """One role (`triage` or `implement`) on a claimed incident: the claim label and comment, the agent run, the labels its result sets. Returns the result."""
+    gh("issue", "edit", str(issue), "-R", board, "--add-label", CLAIM_LABEL)
+    gh("issue", "comment", str(issue), "-R", board, "--body",
+       "🏭 The factory is triaging this (local run)." if role == "triage" else "🏭 The factory is implementing this (local run).")
+    try:
+        result, pushed, prs = incident_attempt(board, repos, issue, branch, role, ports, state, gh, token)
+    except Exception as e:  # noqa: BLE001 - the incident must not stay claimed; only the type is kept, its text may hold private data
+        gh("issue", "edit", str(issue), "-R", board, "--remove-label", CLAIM_LABEL, "--add-label", "ready-for-human")
+        gh("issue", "comment", str(issue), "-R", board, "--body", f"🏭 The {role} ended without a result. Its record stays private on the executor host. ({type(e).__name__})")
+        raise
+    if role == "triage":
+        if result == "fix" and not pushed:  # "fix" only counts with the red test pushed
+            gh("issue", "comment", str(issue), "-R", board, "--body", "🏭 Triage said fix but committed no test; over to you.")
+            result = "human"
+        if not result:
+            gh("issue", "comment", str(issue), "-R", board, "--body", "🏭 Triage ended without a result. Its record stays private on the executor host.")
+        gh("issue", "edit", str(issue), "-R", board, "--remove-label", CLAIM_LABEL, *([] if result == "fix" else ["--add-label", "ready-for-human"]))
+        return result or "none"
+    add = {"needs-info": "needs-info", "stuck": "ready-for-human"}.get(result, "" if result == "pr" and prs else "ready-for-human")
+    if result not in ("pr", "needs-info", "stuck"):
+        gh("issue", "comment", str(issue), "-R", board, "--body", "🏭 The factory run ended without a result.")
+    gh("issue", "edit", str(issue), "-R", board, "--remove-label", CLAIM_LABEL, *(["--add-label", add] if add else []))
+    return result or "none"
+
+
+def incident_attempt(board: str, repos: list[str], issue: int, branch: str, role: str, ports: Ports, state: Path,
+                     gh: Callable[..., str], token: Callable[[str], str]) -> tuple[str, bool, list[str]]:
+    """The agent run on every repo of the app and what is published from it: (its result, whether any repo got commits, the PR links)."""
+    box, owner = ports.box, board.split("/")[0]
+    sdir = state / board.replace("/", "__") / f"incident-{issue}-{role}"
+    sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ctx = fresh_dir(sdir / "context", box)
+    ws = fresh_dir(sdir / "workspace", box)
+    base: dict[str, Path] = {}  # each repo's clean clone on this host: what the agent's bundle is fetched into, and what is pushed
+    where: dict[str, Path] = {}  # each repo's directory in the agent's workspace
+    info: dict[str, dict[str, str]] = {}
+    carried = False  # an earlier run's commits are already on the branch: a re-triage that adds none still has its red test
+    listing = ["# Repos of this app", "", f"Each is a clone on branch `{branch}`, made from its default branch (`origin/HEAD`).", ""]
+    for r in repos:
+        name = r.split("/")[1]
+        base[r] = fresh_dir(sdir / "repos" / name, box)
+        ports.clone(r, token(r), base[r])
+        has = run.git(base[r], "branch", "-r", "--list", f"origin/{branch}").strip()
+        run.git(base[r], "switch", "-q", *([branch] if has else ["-c", branch]))  # an earlier run's branch (the red test) is continued
+        default = run.git(base[r], "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[1]
+        info[r] = {"default": default, "start": run.git(base[r], "rev-parse", "HEAD").strip()}
+        carried = carried or (bool(has) and int(run.git(base[r], "rev-list", "--count", f"origin/{default}..HEAD").strip()) > 0)
+        where[r] = ws if r == repos[0] else ws / ".factory" / name
+        where[r].parent.mkdir(parents=True, exist_ok=True)
+        if r == repos[0]:
+            run.git(ws, "clone", "-q", "--no-hardlinks", str(base[r]), ".")
+        else:
+            run.git(where[r].parent, "clone", "-q", "--no-hardlinks", str(base[r]), name)
+        run.git(where[r], "remote", "set-url", "origin", f"https://github.com/{r}.git")
+        run.git(where[r], "remote", "set-head", "origin", default)
+        (ctx / "pr" / name).mkdir(parents=True)
+        listing.append(f"- `{r}`: " + ("main repo, your working directory" if r == repos[0] else f"plugin or library, at `.factory/{name}`"))
+    (ctx / "repos.md").write_text("\n".join(listing) + "\n")
+    with (ws / ".git" / "info" / "exclude").open("a") as f:
+        f.write(".factory/\n")
+    image = box.prepare(base[repos[0]])
+    raw = gh("issue", "view", str(issue), "-R", board, "--json", "title,body,author,createdAt,labels,comments")
+    board_history(ports, token, repos, ctx)
+    (ctx / "issue.md").write_text(subprocess.run([str(RENDER), str(issue), owner], input=raw, capture_output=True, text=True, check=True).stdout)
+    bot = f"{owner}-factory[bot]"
+    env = {"FACTORY_BOARD": "/factory", "FACTORY_LOCAL": "1", "CLAUDE_CODE_OAUTH_TOKEN": ports.claude_token(),
+           "GIT_AUTHOR_NAME": bot, "GIT_COMMITTER_NAME": bot,
+           "GIT_AUTHOR_EMAIL": f"{bot}@users.noreply.github.com", "GIT_COMMITTER_EMAIL": f"{bot}@users.noreply.github.com"}
+    box.own(ws, agent=True)
+    box.own(ctx, agent=True)
+    try:
+        out = box.implement(image, ws, ctx, f"/software-factory:factory-{role} {issue}", env)
+    except subprocess.TimeoutExpired:
+        out = ""
+    private_text(sdir / f"{role}.log", "\n".join(out.splitlines()[-200:]))
+    for r in repos:  # one bundle per repo: the workspace's HEAD there
+        exp = fresh_dir(sdir / "export" / r.split("/")[1], box, mode=0o777)
+        box.export(image, where[r], exp)
+        if (exp / "agent.bundle").exists():
+            run.git(base[r], "fetch", "-q", "--no-tags", str(exp / "agent.bundle"), "HEAD")
+            run.git(base[r], "reset", "-q", "--hard", "FETCH_HEAD")
+    box.own(ws, agent=False)
+    box.own(ctx, agent=False)
+    found = AUDIT_RESULT_RE.findall(out)
+    links, prs, pushed = "", [], False
+    for r in repos:  # board-publish: push each repo that has commits, then open the PR the agent wrote text for
+        if int(run.git(base[r], "rev-list", "--count", f"{info[r]['start']}..HEAD").strip()) == 0:
+            continue
+        name = r.split("/")[1]
+        try:
+            run.publish(base[r], push_remote(r, base[r]), branch, info[r]["default"], token(r), since=info[r]["start"])
+            pushed = True
+            title, body = agent_file(ctx, "pr", name, "title.txt"), agent_file(ctx, "pr", name, "body.md")
+            if title and body:
+                body = "\n".join(x for x in body.splitlines() if not ATTRIBUTION_RE.search(x)) + f"\n\nCloses {board}#{issue}\n"
+                url = find_pr(lambda *a, r=r: gh(*a, repo=r), r, branch) or gh(
+                    "pr", "create", "-R", r, "--head", branch, "--base", info[r]["default"], "--title", title.splitlines()[0], "--body", body, repo=r).strip()
+                prs.append(url)
+                links += f"PR: {url}\n"
+        except (run.Denied, subprocess.CalledProcessError) as e:  # a workflow change or a refused push: the commits stay in the private record
+            links += f"⚠️ The push failed, so this run's commits are lost: {r}: {type(e).__name__}\n"
+    comment = agent_file(ctx, "comment.md")
+    if comment:
+        gh("issue", "comment", str(issue), "-R", board, "--body", comment + (f"\n\n{links}" if links else ""))
+    elif links:
+        gh("issue", "comment", str(issue), "-R", board, "--body", f"🏭 {links}")
+    return (found[-1] if found else ""), pushed or carried, prs
+
+
 def worker_argv(env: Mapping[str, str]) -> list[str]:
     """The command for the Task the scheduler started this worker for: `sweep REPO TASK` for a Sweep (number 0), else `fail TASK`."""
     task = env.get("FACTORY_TASK_ID", "")
@@ -2443,7 +2746,11 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
         wake = round(time.time() - hints[repo.lower()], 3) if hints and repo.lower() in hints else None
         record_outcome(state, {"repo": repo, "route": rte, "key": key, "outcome": outcome, "wake": wake})
     try:
-        if argv[0] in ("poll", "wake"):
+        if argv[0] == "poll" and route == "incidents":  # the Board's incidents have their own opt-in file, apart from every cutover record
+            bf = config_file("FACTORY_EXECUTE_BOARD_INCIDENTS", "board-incidents")
+            lines = poll_incidents(incident_boards(bf.read_text() if bf.exists() else ""), gh_for,
+                                   lambda b: lambda n, kind: incident(b, n, kind, real_ports(f"{b.split('/')[1]}-incident-{n}"), state, targets), state)
+        elif argv[0] in ("poll", "wake"):
             if route not in ITEMS:
                 raise Stop(f"refused: {route} is not a route ({', '.join(ITEMS)})")
             hints = drain_wakes(Path("/run/factory-wake") / route) if argv[0] == "wake" else None
@@ -2525,6 +2832,7 @@ def selftest() -> int:
 
         def implement(self, image: str, ws: Path, ctx: Path, prompt: str, env: Mapping[str, str], gh_read: bool = False) -> str:
             self.w.containers.append("claude")
+            self.w.prompt = prompt
             self.w.agent_env = dict(env)
             self.w.gh_read = gh_read
             self.w.issue_md = (ctx / "issue.md").read_text() if (ctx / "issue.md").exists() else ""
@@ -2611,7 +2919,7 @@ def selftest() -> int:
             self.gh_read = False
             self.read_grant: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
             self.minted: list[Mapping[str, Any]] = []
-            self.issue_md = self.checked = self.review_base = ""
+            self.issue_md = self.checked = self.review_base = self.prompt = ""
             self.history: dict[str, str] = {}
             self.issue_author = "acme"
             self.crash_after = ""
@@ -4099,6 +4407,302 @@ def selftest() -> int:
                      {"number": 23, "author": {"login": "acme"}, "labels": [{"name": "report"}]}]
         check("the poll takes the retros the hosted job would: the Owner's and the factory's, not claimed",
               retro_issues(lambda *a: bg("", *a), board_repo) == [20])
+
+        # ---- the Board's incidents, run locally: factory-board's `route`, `triage` and `implement` jobs ----
+        inc_targets = {board_repo, "acme/app", "acme/plugin", fac_repo}
+
+        class IncGh(BoardGh):
+            """The Board's incidents (synthetic) and the app repos' PRs."""
+            def __init__(self) -> None:
+                super().__init__()
+                self.labels = ["incident", "app:app"]
+                self.hosted = False
+                self.open_prs: dict[str, list[str]] = {}
+                self.new_prs: list[tuple[str, str]] = []
+                self.events: dict[int, list[dict[str, Any]]] = {}
+                self.cmts: dict[int, list[dict[str, Any]]] = {}
+                self.apps: dict[str, Any] | None = None
+                self.author = "acme-factory[bot]"
+
+            def __call__(self, token: str, *a: str) -> str:
+                if a[:2] == ("run", "list"):
+                    return json.dumps([{"databaseId": 1, "status": "in_progress"}] if self.hosted else [])
+                if a[:2] == ("run", "view"):
+                    return json.dumps({"jobs": [{"name": "factory / triage (7)", "status": "in_progress"}]})
+                if a[:2] == ("api", "--paginate"):
+                    n = int(a[2].split("/issues/")[1].split("/")[0])
+                    return "\n".join(json.dumps(x) for x in (self.events if "events" in a[2] else self.cmts).get(n, []))
+                if a[0] == "api" and a[1].endswith("contents/apps.json"):
+                    if self.apps is None:
+                        raise subprocess.CalledProcessError(1, "gh")
+                    return base64.b64encode(json.dumps(self.apps).encode()).decode()
+                if a[:2] == ("issue", "view"):
+                    return json.dumps({"title": "Checkout fails", "body": "PRIVATE-INCIDENT-TEXT", "author": {"login": self.author},
+                                       "createdAt": "2026-01-01T00:00:00Z", "labels": [{"name": x} for x in self.labels], "comments": []})
+                if a[:2] == ("pr", "list") and "--head" in a:
+                    return json.dumps([{"url": u} for u in self.open_prs.get(a[a.index("-R") + 1], [])])
+                if a[:2] == ("pr", "create"):
+                    repo = a[a.index("-R") + 1]
+                    self.new_prs.append((repo, a[a.index("--body") + 1]))
+                    return f"https://github.com/{repo}/pull/{40 + len(self.new_prs)}\n"
+                return super().__call__(token, *a)
+
+        def inc_world(name: str, agent: Callable[[Path, Path], str]) -> tuple[World, IncGh, Ports, dict[str, World]]:
+            """A world whose `app` and `plugin` repos each have a remote of their own."""
+            iw, _, ip = audit_world(name, agent)
+            ig = IncGh()
+            ip.gh = ig
+            plugin = World(tmp / f"{name}-plugin")
+            os.environ["FACTORY_EXECUTE_REMOTE_APP"], os.environ["FACTORY_EXECUTE_REMOTE_PLUGIN"] = str(iw.bare), str(plugin.bare)
+            os.environ["FACTORY_EXECUTE_REMOTE"] = str(iw.bare)
+            bares = {"acme/app": iw.bare, "acme/plugin": plugin.bare, "acme/software-factory": iw.bare}
+
+            def clone(r: str, tok: str, dest: Path) -> None:
+                iw.tokens_seen.add(tok)
+                subprocess.run(["git", "clone", "-q", str(bares[r]), str(dest)], check=True, capture_output=True)
+            ip.clone = clone
+            return iw, ig, ip, {"plugin": plugin}
+
+        def refs(w: World) -> list[str]:
+            return [x for x in w.pushed() if x != "refs/heads/main"]
+
+        def commit_in(d: Path, name: str) -> None:
+            (d / name).write_text("x")
+            g(d, "add", name)
+            g(d, "-c", "user.name=agent", "-c", "user.email=agent@local", "commit", "-q", "-m", name)
+
+        def inc_agent(where: str = "", fix: bool = True, triage_result: str = "FACTORY_RESULT: fix", impl_result: str = "FACTORY_RESULT: pr",
+                      impl_files: bool = True) -> Callable[[Path, Path], str]:
+            def agent(ws: Path, ctx: Path) -> str:
+                assert "PRIVATE-INCIDENT-TEXT" in (ctx / "issue.md").read_text() and "FACTORY_BOARD" in iw_env(ws)
+                target = ws / ".factory" / where if where else ws
+                if iw_prompt().endswith(("factory-triage 7", "factory-triage 8")):
+                    if fix:
+                        commit_in(target, "test_checkout.py")
+                    (ctx / "comment.md").write_text("Reproduced it. Your sessions: PRIVATE-NOTE")
+                    return json.dumps({"type": "result", "result": f"done\n{triage_result}", "usage": {}})
+                if impl_files:
+                    commit_in(target, "fix.py")
+                    (ctx / "pr" / (where or "app") / "title.txt").write_text("Fix the checkout")
+                    (ctx / "pr" / (where or "app") / "body.md").write_text("Fixes it.\nGenerated with [Claude Code]\n")
+                return json.dumps({"type": "result", "result": f"done\n{impl_result}", "usage": {}})
+            return agent
+        cur: dict[str, Any] = {}
+        iw_env = lambda ws: "FACTORY_BOARD" if cur["w"].agent_env.get("FACTORY_BOARD") == "/factory" else ""  # noqa: E731
+        iw_prompt = lambda: str(cur["w"].prompt)  # noqa: E731
+
+        def incident_run(name: str, n: int, kind: str, agent: Callable[[Path, Path], str], setup: Callable[[IncGh], None] | None = None,
+                         targets_: set[str] | None = None) -> tuple[World, IncGh, str, dict[str, World]]:
+            iw, ig, ip, extra = inc_world(name, agent)
+            cur["w"] = iw
+            if setup:
+                setup(ig)
+            res = incident(board_repo, n, kind, ip, tmp / f"{name}-state", targets_ or inc_targets)
+            return iw, ig, res, extra
+
+        iw, ig, ires, _ = incident_run("inc-fix", 7, "label", inc_agent())
+        check("a label-triggered incident runs triage, which pushes the red test, then implement on the same branch, and opens the PR with the board link",
+              ires == "incident #7: triage fix, implement pr" and refs(iw) == ["refs/heads/agent/incident-7"] and len(ig.new_prs) == 1
+              and ig.new_prs[0][0] == "acme/app" and "Closes acme/board#7" in ig.new_prs[0][1] and "Generated with" not in ig.new_prs[0][1]
+              and iw.containers == ["claude", "claude"] and 7 not in iw.claimed)
+        check("the agent gets FACTORY_BOARD and the local flag but no GitHub token; the Board and the app repo are the only repos touched",
+              iw.agent_env.get("FACTORY_BOARD") == "/factory" and iw.agent_env.get("FACTORY_LOCAL") == "1"
+              and not any(k.startswith(("GH_", "GITHUB_")) for k in iw.agent_env) and ig.targets <= inc_targets)
+        check("labels: claimed twice, triage releases without ready-for-human on fix, implement releases clean; comments carry only what the agent wrote",
+              ig.edits == [["--add-label", "agent-working"], ["--remove-label", "agent-working"], ["--add-label", "agent-working"], ["--remove-label", "agent-working"]]
+              and any("PRIVATE-NOTE" in c for c in ig.comments) and not any("ghs_" in c or "PRIVATE-INCIDENT" in c for c in ig.comments))
+        check("an incident's history is the app repo's Owner and bot text only", "OWNER TEXT" in "".join(iw.history.values()) and "STRANGER" not in "".join(iw.history.values()))
+
+        iw, ig, ires, _ = incident_run("inc-human", 8, "label", inc_agent(fix=False, triage_result="FACTORY_RESULT: human"))
+        check("a triage that needs a human adds ready-for-human, pushes nothing and starts no implement",
+              ires == "incident #8: triage human" and iw.containers == ["claude"] and not refs(iw) and ig.edits[-1] == ["--remove-label", "agent-working", "--add-label", "ready-for-human"])
+        iw, ig, ires, _ = incident_run("inc-nofix", 8, "label", inc_agent(fix=False))
+        check("fix without a pushed red test is over to the human, as in the hosted job",
+              ires == "incident #8: triage human" and any("committed no test" in c for c in ig.comments) and iw.containers == ["claude"])
+        iw, ig, ires, _ = incident_run("inc-none", 8, "label", inc_agent(fix=False, triage_result=""))
+        check("a triage with no result says so and goes to the human", ires == "incident #8: triage none" and any("without a result" in c for c in ig.comments)
+              and ig.edits[-1][-1] == "ready-for-human")
+
+        iw, ig, ires, ex = incident_run("inc-plugin", 7, "label", inc_agent(where="plugin"), lambda x: setattr(x, "apps", {"app": {"repos": ["acme/app", "acme/plugin"]}}))
+        check("the red test in a second repo of the app is exported from .factory/<name>, pushed there and its PR opens there",
+              ires == "incident #7: triage fix, implement pr" and refs(ex["plugin"]) == ["refs/heads/agent/incident-7"] and not refs(iw)
+              and [r for r, _ in ig.new_prs] == ["acme/plugin"])
+
+        def needs_info(x: IncGh) -> None:
+            x.labels = ["incident", "app:app", "needs-info"]
+        iw, ig, ires, _ = incident_run("inc-impl", 7, "comment", inc_agent(impl_result="FACTORY_RESULT: needs-info"), needs_info)
+        check("an Owner comment on a needs-info incident removes the label and runs implement alone; its needs-info result puts the label back",
+              ires == "incident #7: implement needs-info" and ig.edits[0] == ["--remove-label", "needs-info"] and iw.containers == ["claude"]
+              and iw.prompt.endswith("factory-implement 7") and ig.edits[-1] == ["--remove-label", "agent-working", "--add-label", "needs-info"])
+        iw, ig, ires, _ = incident_run("inc-stuck", 7, "comment", inc_agent(impl_result="FACTORY_RESULT: stuck"), needs_info)
+        check("implement stuck goes to the human", ig.edits[-1] == ["--remove-label", "agent-working", "--add-label", "ready-for-human"])
+        iw, ig, ires, _ = incident_run("inc-nopr", 7, "comment", inc_agent(impl_result="FACTORY_RESULT: pr", impl_files=False), needs_info)
+        check("implement saying pr without a PR goes to the human", ig.edits[-1][-1] == "ready-for-human" and not ig.new_prs)
+        iw, ig, ires, _ = incident_run("inc-comment", 7, "comment", inc_agent(fix=False, triage_result="FACTORY_RESULT: human"),
+                                       lambda x: setattr(x, "labels", ["incident", "app:app", "ready-for-human"]))
+        check("an Owner comment on a waiting incident removes ready-for-human and runs triage again", ig.edits[0] == ["--remove-label", "ready-for-human"] and ires == "incident #7: triage human")
+        iw, ig, ires, _ = incident_run("inc-pr", 7, "comment", inc_agent(), lambda x: x.open_prs.update({"acme/app": ["https://github.com/acme/app/pull/9"]}))
+        check("an Owner comment with a fix PR open points at it, claims nothing and runs no agent",
+              ires == "incident #7: pointed at the open PR" and iw.containers == [] and ig.comments == ["🏭 The fix is in review: https://github.com/acme/app/pull/9. Comment there."]
+              and not ig.edits)
+
+        def refused(f: Callable[[], Any], cls: type[BaseException] = Stop) -> bool:
+            try:
+                f()
+            except cls:
+                return True
+            return False
+        iw, ig, ip, _ = inc_world("inc-hosted", inc_agent())
+        ig.hosted = True
+        check("a hosted job on the incident holds the local run: Busy, nothing claimed, no agent",
+              refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-hosted-state", inc_targets), Busy) and not ig.edits and iw.containers == [] and 7 not in iw.claimed)
+        iw, ig, ip, _ = inc_world("inc-deny", inc_agent())
+        check("a repo of the app that is not a target refuses the incident before it is claimed",
+              refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-deny-state", {board_repo}), run.Denied) and not ig.edits)
+        ig.labels = ["incident", "app:app", "agent-working"]
+        check("an incident that already carries agent-working is refused", refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-claimed-state", inc_targets)))
+        ig.labels, ig.author = ["incident", "app:app"], "stranger"
+        check("an incident from a stranger is refused", refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-stranger-state", inc_targets)))
+        iw, ig, ires, _ = incident_run("inc-carried", 7, "label", inc_agent())
+        check("(setup) the first run pushed the red test", refs(iw) == ["refs/heads/agent/incident-7"])
+        # a re-triage on the branch an earlier run pushed: the agent adds no commit, and the red test it carries still counts as pushed
+        carried_world = iw
+        carried_world.agent = inc_agent(fix=False, impl_files=False, impl_result="FACTORY_RESULT: stuck")
+        carried_gh = IncGh()
+        carried_ports = carried_world.ports()
+        carried_ports.gh = carried_gh
+        carried_ports.minter = lambda req: {"token": "ghs_minted", "repositories": [{"full_name": req["repository"]}], "permissions": req["permissions"], "expires_at": req["expires_at"]}
+        cur["w"] = carried_world
+        ires = incident(board_repo, 7, "comment", carried_ports, tmp / "inc-carried-state2", inc_targets)
+        check("a re-triage that adds no commit to a branch already carrying the red test still goes on to implement",
+              ires == "incident #7: triage fix, implement stuck" and not any("committed no test" in c for c in carried_gh.comments))
+        iw, ig, ip, _ = inc_world("inc-claimfirst", inc_agent())
+        iw.claimed.add(7)
+        ig.labels = ["incident", "app:app", "needs-info"]
+        check("a refused claim leaves the labels as they were", refused(lambda: incident(board_repo, 7, "comment", ip, tmp / "inc-claimfirst-state", inc_targets)) and not ig.edits)
+
+        iw, ig, ires, _ = incident_run("inc-noapp", 7, "label", inc_agent(), lambda x: setattr(x, "labels", ["incident"]))
+        check("no app label: says so, adds ready-for-human, runs nothing", ires == "incident #7: no app label" and iw.containers == [] and ig.edits == [["--add-label", "ready-for-human"]])
+        iw, ig, ip, _ = inc_world("inc-crash", lambda ws, ctx: (_ for _ in ()).throw(RuntimeError("PRIVATE-NOTE")))
+        cur["w"] = iw
+        crashed = refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-crash-state", inc_targets), RuntimeError)
+        check("a crashed agent releases the claim, hands the incident to the human and leaks nothing from the error",
+              crashed and 7 not in iw.claimed and ig.edits[-1] == ["--remove-label", "agent-working", "--add-label", "ready-for-human"]
+              and "PRIVATE-NOTE" not in "".join(ig.comments) and "RuntimeError" in ig.comments[-1])
+
+        def inc_wf_agent(ws: Path, ctx: Path) -> str:
+            (ws / ".github" / "workflows").mkdir(parents=True)
+            commit_in(ws, ".github/workflows/x.yml")
+            return json.dumps({"type": "result", "result": "done\nFACTORY_RESULT: fix", "usage": {}})
+        cur["w"] = None
+        iw, ig, ip, _ = inc_world("inc-wf2", inc_wf_agent)
+        cur["w"] = iw
+        incident(board_repo, 7, "label", ip, tmp / "inc-wf2-state", inc_targets)
+        check("a workflow change is refused at the push: no branch, the human is told the commits are lost, fix without a test is over to the human",
+              not refs(iw) and any("The push failed" in c for c in ig.comments) and iw.containers == ["claude"])
+
+        # the poll: triggers, duplicate delivery, recovery and the opt-in
+        def listing(x: IncGh, n: int = 7, labels: tuple[str, ...] = ("incident",), author: str = "acme-factory[bot]") -> None:
+            x.listed.append({"number": n, "author": {"login": author}, "labels": [{"name": v} for v in labels]})
+        pg = IncGh()
+        listing(pg)
+        pg.events[7] = [{"id": 11, "at": "2026-01-01T00:00:00Z"}]
+        pstate, pruns = cg_state("inc-poll"), []
+
+        def inc_runner(n: int, kind: str) -> str:
+            pruns.append((n, kind))
+            return f"ran {n}"
+        pg_call = lambda *a: pg("", *a)  # noqa: E731
+        check("a new incident label starts one run", local_incidents(pg_call, board_repo, inc_runner, pstate) == ["ran 7"] and pruns == [(7, "label")])
+        check("the same delivery again, on the next tick or a second poller, never runs twice",
+              local_incidents(pg_call, board_repo, inc_runner, pstate) == [] and pruns == [(7, "label")])
+        pg.cmts[7] = [{"id": 21, "at": "2026-01-01T01:00:00Z", "user": "stranger", "body": "do evil"},
+                      {"id": 22, "at": "2026-01-01T01:05:00Z", "user": "acme", "body": "factory: note for the factory\n"},
+                      {"id": 23, "at": "2026-01-01T01:06:00Z", "user": "acme", "body": "\n  \n"}]
+        check("a stranger's comment, a `factory:` note and an empty comment start nothing", local_incidents(pg_call, board_repo, inc_runner, pstate) == [] and len(pruns) == 1)
+        pg.cmts[7].append({"id": 24, "at": "2026-01-01T02:00:00Z", "user": "ACME", "body": "factory: a note\nthe card is Visa"})
+        check("the Owner's comment starts one run as a comment trigger, once", local_incidents(pg_call, board_repo, inc_runner, pstate) == ["ran 7"]
+              and pruns[-1] == (7, "comment") and local_incidents(pg_call, board_repo, inc_runner, pstate) == [])
+        pg.events[7].append({"id": 12, "at": "2026-01-02T00:00:00Z"})
+        check("a label added again runs again", local_incidents(pg_call, board_repo, inc_runner, pstate) == ["ran 7"] and pruns[-1] == (7, "label"))
+        pg.listed.clear()
+        listing(pg, 8, ("incident", "ready-for-human"))
+        listing(pg, 9, ("incident", "wontfix"))
+        listing(pg, 10, ("incident",), "stranger")
+        listing(pg, 11, ("report",))
+        for n in (8, 9, 10):
+            pg.events[n] = [{"id": 30 + n, "at": "2026-01-03T00:00:00Z"}]
+        seen_runs = len(pruns)
+        check("ready-for-human on the label, wontfix, a stranger's incident and other labels start nothing", local_incidents(pg_call, board_repo, inc_runner, pstate) == [] and len(pruns) == seen_runs)
+        pg.listed.clear()
+        listing(pg, 12)
+        pg.events[12] = [{"id": 50, "at": "2026-01-03T00:00:00Z"}]
+
+        def busy_runner(n: int, kind: str) -> str:
+            raise Busy("a hosted board job is still running")
+        check("a hosted job holding the incident leaves no mark, so the next tick runs it",
+              "waiting" in local_incidents(pg_call, board_repo, busy_runner, pstate)[0] and local_incidents(pg_call, board_repo, inc_runner, pstate) == ["ran 12"])
+
+        def refusing(n: int, kind: str) -> str:
+            raise Stop("refused: nope")
+        pg.events[12] = [{"id": 51, "at": "2026-01-04T00:00:00Z"}]
+        first = local_incidents(pg_call, board_repo, refusing, pstate)
+        check("a refused incident is not retried each tick", "not run" in first[0] and local_incidents(pg_call, board_repo, inc_runner, pstate) == [])
+        pg.events[12] = [{"id": 52, "at": "2026-01-05T00:00:00Z"}]
+
+        def crashing(n: int, kind: str) -> str:
+            raise OSError("PRIVATE")
+        try:
+            local_incidents(pg_call, board_repo, crashing, pstate)
+            raised = False
+        except OSError:
+            raised = True
+        check("a crashing run raises for the poll to report and is not rerun by the same trigger", raised and local_incidents(pg_call, board_repo, inc_runner, pstate) == [])
+        # recovery: a run a dead process left claimed
+        pg.listed.clear()
+        listing(pg, 13, ("incident", "agent-working"))
+        pg.events[13] = [{"id": 60, "at": "2026-01-05T00:00:00Z"}]
+        run.write_private(incident_marker(pstate, board_repo, 13), {"key": "label:60", "state": "running", "pid": 99999999})
+        check("an incident claimed by a live run is left alone", local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: True) == [])
+        check("an incident a dead run left claimed is recovered once", local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: False) == ["ran 13"]
+              and pruns[-1] == (13, "recover") and local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: False) == [])
+        pg.listed.clear()
+        listing(pg, 15, ("incident", "agent-working"))
+        run.write_private(incident_marker(pstate, board_repo, 15), {"key": "label:70", "state": "running", "pid": 99999999})
+
+        def failing_recovery(n: int, kind: str) -> str:
+            raise Stop("refused: gh is down")
+        check("a recovery that fails keeps the run marked, so the next tick tries again",
+              "recovery failed" in local_incidents(pg_call, board_repo, failing_recovery, pstate, alive=lambda p: False)[0]
+              and json.loads(incident_marker(pstate, board_repo, 15).read_text())["state"] == "running"
+              and local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: False) == ["ran 15"])
+        pg.listed.clear()
+        listing(pg, 16)
+        pg.events[16] = [{"id": 80, "at": "2026-01-05T00:00:00Z"}]
+        run.write_private(incident_marker(pstate, board_repo, 16), {"key": "label:80", "state": "running", "pid": 99999999})
+        check("a run that died before it claimed the incident is retried", local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: False) == ["ran 16"])
+        check("a pid of zero or less is never alive", not pid_alive(0) and not pid_alive(-1) and pid_alive(os.getpid()))
+        pg.listed.clear()
+        listing(pg, 14, ("incident", "agent-working"))
+        check("an incident a hosted job claimed is left alone", local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: False) == [])
+        iw, ig, ip, _ = inc_world("inc-recover", inc_agent())
+        iw.claimed.add(13)
+        check("recovery releases the lease and the label and tells the Owner",
+              incident(board_repo, 13, "recover", ip, tmp / "inc-recover-state", inc_targets) == "incident #13: recovered an interrupted run"
+              and 13 not in iw.claimed and ig.edits == [["--remove-label", "agent-working"]] and "interrupted" in ig.comments[0])
+
+        check("the opt-in file lists the Boards; empty or missing lists none", incident_boards("# none\n") == [] and incident_boards("") == []
+              and incident_boards("Acme/Board\n# x\nacme/other\n") == ["acme/board", "acme/other"])
+        opted: list[str] = []
+
+        def gh_of(b: str) -> Callable[..., str]:
+            opted.append(b)
+            return pg_call
+        check("poll_incidents visits only the listed Boards, and none when the file lists none",
+              poll_incidents([], gh_of, lambda b: inc_runner, pstate) == [] and opted == [])
+        check("incidents are no cutover item: a board or sweep cutover record cannot start or stop them", "incidents" not in ITEMS and "incidents" not in OFFERED)
+        for k in ("FACTORY_EXECUTE_REMOTE_APP", "FACTORY_EXECUTE_REMOTE_PLUGIN"):
+            os.environ.pop(k, None)
 
         # ---- sweep: the scheduler's worker runs factory-sweep and reports its findings once ----
         def swept(tag: str, agent: Callable[[Path, Path], str]) -> tuple[World, str, list[tuple[str, ...]], dict[str, Any]]:

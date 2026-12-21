@@ -38,6 +38,7 @@ EXECUTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 BRANCH_RE = re.compile(r"^agent/[0-9]+$")
 REPORT_BRANCH_RE = re.compile(r"^agent/report-[0-9]+$")  # the Board's audit of a weekly report; the steward never takes these
 RETRO_BRANCH_RE = re.compile(r"^agent/retro-[0-9]+$")  # the Board's retro of an owner's notes; the steward never takes these
+INCIDENT_BRANCH_RE = re.compile(r"^agent/incident-[0-9]+$")  # the Board's incident, on the app's repos; the steward answers its PRs like any agent/* PR
 CHECKPOINT_FIELDS = ("objectives", "constraints", "decisions", "completed", "remaining", "files", "commits", "checks", "problems")
 TERMINAL = ("pr-opened", "triaged", "needs-info", "stuck", "failed", "cancelled")
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
@@ -126,7 +127,8 @@ def check_push(branch: str, default_branch: str, changed: list[str], force: bool
     """Raises Denied unless this is a plain push of agent/<n> carrying no workflow change."""
     if force:
         raise Denied("force-push is not allowed")
-    if branch == default_branch or not (BRANCH_RE.match(branch) or REPORT_BRANCH_RE.match(branch) or RETRO_BRANCH_RE.match(branch)):
+    if branch == default_branch or not (BRANCH_RE.match(branch) or REPORT_BRANCH_RE.match(branch) or RETRO_BRANCH_RE.match(branch)
+                                                   or INCIDENT_BRANCH_RE.match(branch)):
         raise Denied(f"only agent/<n> branches are published, not {branch!r}")
     bad = [f for f in changed if f.startswith(".github/workflows/")]
     if bad:
@@ -339,6 +341,7 @@ def selftest() -> int:
 
     check("a plain agent branch passes", not denied(lambda: check_push("agent/295", "main", ["a.py"])))
     check("a retro branch passes, a malformed one does not", not denied(lambda: check_push("agent/retro-4", "main", ["a.py"])) and denied(lambda: check_push("agent/retro-x", "main", ["a.py"])))
+    check("an incident branch passes, a malformed one does not", not denied(lambda: check_push("agent/incident-4", "main", ["a.py"])) and denied(lambda: check_push("agent/incident-x", "main", ["a.py"])))
     check("the default branch is refused", denied(lambda: check_push("main", "main", [])))
     check("another branch name is refused", denied(lambda: check_push("feature/x", "main", [])))
     check("a force-push is refused", denied(lambda: check_push("agent/1", "main", [], force=True)))
