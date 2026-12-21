@@ -67,6 +67,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'incident')
       && !contains(github.event.issue.labels.*.name, 'agent-working')
       && !contains(github.event.issue.labels.*.name, 'wontfix')
+      && !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',incident,')
       && (
         (github.event_name == 'issues' && github.event.label.name == 'incident'
          && !contains(github.event.issue.labels.*.name, 'ready-for-human'))

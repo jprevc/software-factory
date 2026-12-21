@@ -26,6 +26,7 @@ permissions:
 jobs:
   # Today's repo: the App repos sorted, indexed by the day number, so each comes round within the week.
   list:
+    if: ${{ !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',security,') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
