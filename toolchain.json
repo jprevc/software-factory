@@ -1,0 +1,5 @@
+{
+  "uv_projects": ["dashboard", "tools"],
+  "python": ["3.12"],
+  "actionlint_image": "rhysd/actionlint@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9"
+}

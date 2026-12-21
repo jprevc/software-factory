@@ -1,0 +1,3 @@
+# The factory repo's offline check: jq for the fixtures, PyYAML for the checks that import it (no network at run time).
+jq
+python3-yaml

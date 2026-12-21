@@ -2770,9 +2770,10 @@ class RealBox(Box):  # pragma: no cover - the live pilot is an Owner step
         with tempfile.TemporaryDirectory() as d:
             ctx = Path(d)
             for name, text in files.items():
-                (ctx / name).write_text(text)
+                if "/" not in name:  # nested lockfiles are in source/, the default branch's tree
+                    (ctx / name).write_text(text)
             (ctx / "Dockerfile").write_text(trial.extension_dockerfile(trial.IMAGE, files))
-            if "uv.lock" in files:  # the project itself is installed too: the default branch, never the agent's
+            if "uv.lock" in files or trial.TOOLCHAIN in files:  # the project itself is installed too: the default branch, never the agent's
                 (ctx / "source").mkdir()
                 tree = subprocess.run(["git", "-C", str(repo_dir), "archive", ref], capture_output=True, check=True).stdout
                 subprocess.run(["tar", "-x", "-C", str(ctx / "source")], input=tree, check=True)

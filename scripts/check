@@ -4,6 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The checks that import yaml: the system's PyYAML when it has one (the offline box installs python3-yaml, apt.list),
+# else uv fetches it.
+with_yaml() {
+  if python3 -c 'import yaml' 2>/dev/null; then python3 "$@"; else uv run --quiet --no-project --with pyyaml python3 "$@"; fi
+}
+
 echo "== python: ruff and mypy"
 # The tool versions are pinned once, in dashboard/pyproject.toml's dev group.
 py_files=()
@@ -74,7 +80,7 @@ echo "== board-push: a booby-trapped clone runs nothing, and the commits still l
 
   # Run the composite step with the runner's errexit setting and a local-only remote.
   cd "$ROOT"
-  uv run --quiet --no-project --with pyyaml python3 - <<'PY' > "$tmp/publish"
+  with_yaml - <<'PY' > "$tmp/publish"
 import yaml
 with open(".github/actions/board-publish/action.yml") as action:
     print(next(step["run"] for step in yaml.safe_load(action)["runs"]["steps"] if step["id"] == "publish"))
@@ -137,7 +143,7 @@ JSON
 [[ $(jq -c '[.[].id]' <<<"$out") == "[1,2,4,5]" ]] || { echo "steward-feed filter with allowed actors wrong: $out"; exit 1; }
 
 echo "== retirement inventory: every workflow job, schedule, variable and secret has an entry"
-uv run --quiet --no-project --with pyyaml python3 -I scripts/test-retirement
+with_yaml -I scripts/test-retirement
 
 echo "== pr-closing-check: a PR body with Owner steps never closes its issue"
 scripts/pr-closing-check selftest
@@ -312,7 +318,7 @@ rm -rf "$probe"
 [ "$n1 $n2 $n3 $n4" = "1 0 1 0" ] || { echo "the own-ref check is wrong: $n1 $n2 $n3 $n4 (want 1 0 1 0)"; exit 1; }
 
 echo "== json and yaml parse"
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+with_yaml - <<'PY'
 import glob, json, sys, yaml
 bad = 0
 for f in glob.glob(".claude-plugin/*.json") + glob.glob("host/*.json") + glob.glob("config/*.json"):
@@ -798,7 +804,7 @@ PY
 
 echo "== permissions: no called job asks for more than its caller grants"
 # GitHub refuses such a run at startup, for every event, with no comment anywhere (pursegraph #262).
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+with_yaml - <<'PY'
 import re, sys, yaml
 level = {"none": 0, "read": 1, "write": 2}
 bad = 0
@@ -818,7 +824,7 @@ PY
 
 echo "== router: a route listed in FACTORY_LOCAL_ROUTES is skipped, and runs when it is not"
 # Each job's `if` is evaluated for the events that start it, with the variable set and unset (the expression subset factory.yml uses).
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+with_yaml - <<'PY'
 import re, sys, yaml
 with open(".github/workflows/factory.yml") as workflow:
     jobs = yaml.safe_load(workflow)["jobs"]
@@ -908,7 +914,7 @@ PY
 
 echo "== job names: agent jobs are '<kind> (<number>)', and ci_state still excludes them"
 # The contract is documented in .github/workflows/implement.yml; the dashboard's collect parses it.
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
+with_yaml - <<'PY'
 import re, sys, yaml
 agents = {"triage.yml": ["triage"], "implement.yml": ["implement"], "board.yml": ["audit", "retro"]}
 fmt = re.compile(r"^(triage|implement|audit|retro) \(\$\{\{ [^}]*number[^}]* \}\}\)$")
@@ -1022,7 +1028,7 @@ EOF
 
 echo "== run-agent: gh is denied without a read token, and with one the agent holds only that token and may not use gh auth"
 (
-  uv run --quiet --no-project --with pyyaml python3 -I - <<'PY'
+  with_yaml -I - <<'PY'
 import json, os, subprocess, tempfile, yaml
 steps = yaml.safe_load(open(".github/actions/run-agent/action.yml"))["runs"]["steps"]
 script = next(s for s in steps if s.get("id") == "settings")["run"]
