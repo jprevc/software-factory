@@ -1,7 +1,7 @@
 # Loop 5's front door: every day at 03:00 UTC, and on demand, sweep each App repo with room for Pitches.
 # A Sweep reads the whole repo as its maintainer would and files the few changes worth the Owner's attention
 # as `pitch` issues (skills/factory-sweep). It lives here, outside the Router, so it runs on this repo's
-# secrets and Model setting (ADR 0018). The agent has no GitHub token: this workflow gives it files and
+# secrets and Model setting (ADR 0018). The agent can read issues and PRs. This workflow
 # files its Pitches as the Factory app. A manual run still passes every gate.
 name: factory-sweep
 run-name: factory sweep
@@ -154,13 +154,26 @@ jobs:
           echo "SWEPT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "inputs: $(find "$d/open" -type f | wc -l) open, $(find "$d/declined" -type f | wc -l) declined, $(find "$d/merged" -type f | wc -l) merged; slots $FREE, enhancement $enh"
 
-      # No GitHub token: the agent reads the files and writes pitches/. Its own checkout is the swept repo.
+      # The agent can investigate issues and PRs without the checkout or publishing credentials.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: readonly
+        if: steps.usage.outputs.go == 'true'
+        continue-on-error: true
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.prep.outputs.name }}
+          permission-issues: read
+          permission-pull-requests: read
+
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
         if: steps.usage.outputs.go == 'true'
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+          gh-read-token: ${{ steps.readonly.outputs.token }}
           prompt: /software-factory:factory-sweep
           budget-usd: "5"
           model: ${{ vars.FACTORY_MODEL }}
