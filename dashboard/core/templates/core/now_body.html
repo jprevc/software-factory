@@ -8,7 +8,7 @@
       <a class="go" href="{{ r.target.url }}">{{ r.target_label }} →</a>
       {% endfor %}{% if not n.rows %}<p class="hd"><a class="ref">{{ n.ref }}</a>{% if n.urgent %}<b class="u-tag">URGENT</b>{% endif %}</p>{% endif %}
       {% for e, controls, label in n.entries %}<p class="ft"><span class="job"><b>You</b> · {{ label }}</span> {{ e.title }}{% if e.summary %} — {{ e.summary }}{% endif %}</p>
-      {% for c in controls %}<a class="go" href="{% url 'needs-action' e.id c.action %}">{{ c.label }}</a>{% endfor %}{% endfor %}
+      {% for c in controls %}<a class="go" href="{% url 'needs-action' e.id c.action %}">{{ c.label }}</a>{% endfor %}{% if e.key == "retirement:approve" %}<a class="go" href="{% url 'retirement-approve' %}">Review the diff and approve →</a>{% endif %}{% endfor %}
     </article>{% endfor %}
     {% else %}<p class="none">Nothing needs you.</p>{% endif %}
   </section>

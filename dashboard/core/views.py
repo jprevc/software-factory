@@ -36,6 +36,7 @@ from . import (
     model_setting,
     numbers,
     policy,
+    publication,
     rollout,
     triage,
 )
@@ -58,7 +59,8 @@ from .collect import bump_stamp, current_stamp
 from .config import SETTINGS, ConfigForm, current
 from .github import GitHubError, TokenError
 from .linestatus import line_status, stale_error
-from .local import configured_apps
+from .local import FACTORY_REPO, configured_apps
+from .middleware import IDENTITY_HEADER
 from .models import (
     AuditEntry,
     Collection,
@@ -549,6 +551,24 @@ def discovery_control(request: HttpRequest) -> HttpResponse:
         return HttpResponse("action must be pause or resume", status=422)
     (initiative.pause_discovery if action == "pause" else initiative.resume_discovery)()
     return redirect("tasks")
+
+
+def retirement_approve(request: HttpRequest) -> HttpResponse:
+    """The retirement's one workflow publication: GET shows the exact change and digest; the Owner's POST signs and publishes exactly that.
+
+    The POST names the digest and head the page showed; a change that moved since is refused with nothing signed or pushed.
+    """
+    outcome = None
+    if request.method == "POST":
+        if not _same_origin(request):
+            return HttpResponse("Cross-site request refused", status=403)
+        approver = request.headers.get(IDENTITY_HEADER) or settings.OWNER_LOGIN or "owner"
+        outcome = publication.approve_and_publish(digest=request.POST.get("digest", ""), head=request.POST.get("head", ""), approver=approver)
+        inbox.refresh()
+    elif request.method != "GET":
+        return HttpResponse(status=405)
+    context = _context("now") | {"review": publication.review(), "outcome": outcome, "repo": FACTORY_REPO}
+    return render(request, "core/retirement_approve.html", context, status=409 if outcome and not outcome.ok else 200)
 
 
 def evaluation_page(request: HttpRequest) -> HttpResponse:

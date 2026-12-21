@@ -1,0 +1,27 @@
+{% extends "core/base.html" %}
+{% block content %}
+<h3>Retirement: approve one workflow publication</h3>
+{% if outcome %}<p class="banner">{{ outcome.said }}{% if outcome.ok %} The branch is pushed; the session opens the PR, and it still needs review, CI and your merge.{% endif %}</p>{% endif %}
+{% if review.refusal %}
+<p>{{ review.refusal }}</p>
+{% else %}{% with c=review.change %}
+<dl>
+  <dt>Repository</dt><dd>{{ c.repository }}</dd>
+  <dt>Target</dt><dd>{{ c.target }}</dd>
+  <dt>Base</dt><dd><code>{{ c.base }}</code></dd>
+  <dt>Head</dt><dd><code>{{ c.head }}</code></dd>
+  <dt>Workflow files</dt><dd>{% for f in c.workflows %}<code>{{ f }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}</dd>
+  <dt>Digest (SHA-256 of the patch)</dt><dd><code>{{ c.digest }}</code></dd>
+</dl>
+{% if review.published %}
+<p>This exact change was already published with your approval. Nothing more to approve here.</p>
+{% else %}
+<form method="post"><input type="hidden" name="digest" value="{{ c.digest }}"><input type="hidden" name="head" value="{{ c.head }}">
+<p>Approving signs an approval for exactly this digest and head, valid one hour and once, and pushes the head unforced to <code>{{ c.target }}</code>. Nothing merges.</p>
+<button type="submit">Approve and publish</button> <a href="{% url 'now' %}">Back without doing it</a></form>
+{% endif %}
+<h4>The full patch</h4>
+<pre class="patch">{{ c.patch }}</pre>
+{% endwith %}{% endif %}
+<p><a href="{% url 'now' %}">Back to Needs you</a></p>
+{% endblock %}
