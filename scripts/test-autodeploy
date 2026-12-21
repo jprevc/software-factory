@@ -121,7 +121,11 @@ g init -q -b main "$UH/work"; cp "$ROOT/host/factory-install-units" "$UH/work/ho
 printf '[Unit]\nDescription=a v1\n' >"$UH/work/host/systemd/a@.timer"
 printf '[Unit]\nDescription=a svc\n' >"$UH/work/host/systemd/a@.service"
 printf '[Unit]\nDescription=b v1\n' >"$UH/work/host/systemd/b.path"
-printf 'exec a@.service installed\nexec a@x.timer enabled\nexec b.path enabled\nowner a@y.timer enabled\n' >"$UH/work/host/units.manifest"
+mkdir -p "$UH/work/scripts"
+cp "$ROOT/scripts/project-history" "$UH/work/scripts/"
+printf 'exec-bin factory-execute\n' >"$UH/work/host/units.manifest"
+cp "$ROOT/host/factory-execute" "$UH/work/host/"
+printf 'exec a@.service installed\nexec a@x.timer enabled\nexec b.path enabled\nowner a@y.timer enabled\n' >>"$UH/work/host/units.manifest"
 g -C "$UH/work" add -A; g -C "$UH/work" commit -q -m one
 git clone -q "$UH/work" "$UH/co"
 uh() { HOME=$UH PATH=$UH/bin:$PATH FACTORY_CHECKOUT=$UH/co FACTORY_BIN=$UH/bin2 FACTORY_UNITS=$UH/ou FACTORY_UNITS_STATE=$UH/st \
@@ -130,6 +134,7 @@ cp "$ROOT/host/factory-install-units" "$UH/helper"
 : >"$UH/sc.log"; uh --dry-run >/dev/null
 expect '[[ ! -s $UH/sc.log && ! -e $UH/eu/a@.timer ]]' "dry run installed or called systemctl: $(cat "$UH/sc.log")"
 uh >/dev/null
+expect 'cmp "$ROOT/scripts/project-history" "$UH/.local/share/factory-host/current/scripts/project-history"' "executor missing the project history helper"
 expect '[[ -e $UH/eu/a@.timer && -e $UH/eu/a@.service && -e $UH/eu/b.path && ! -e $UH/eu/b.timer ]]' "exec units not installed"
 expect '[[ -e $UH/ou/a@.timer && $(ls "$UH/ou" | grep -c .) -ge 1 ]]' "owner units not installed"
 expect 'grep -qx -- "--user daemon-reload" "$UH/sc.log"' "no daemon-reload"

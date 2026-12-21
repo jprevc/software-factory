@@ -100,7 +100,7 @@ if git -C "$CHECKOUT" cat-file -e "$rev:host/units.manifest" 2>/dev/null; then
   chmod 644 "$stage"/*
   # The tree factory-exec's commands run from (they load their siblings and the render action by path).
   mkdir "$stage/tree"
-  mapfile -t tree_paths < <(git -C "$CHECKOUT" ls-tree --name-only "$rev" host .github/actions/issue-context .claude-plugin skills config)
+  mapfile -t tree_paths < <(git -C "$CHECKOUT" ls-tree --name-only "$rev" host .github/actions/issue-context .claude-plugin skills config scripts/project-history)
   git -C "$CHECKOUT" archive "$rev" "${tree_paths[@]}" | tar -x -C "$stage/tree" --exclude=host/systemd
   printf '%s\n' "$rev" >"$stage/tree/.factory-commit"; chmod -R a+rX "$stage/tree"
   git -C "$CHECKOUT" show "$rev:host/factory-install-units" >"$stage.helper"
