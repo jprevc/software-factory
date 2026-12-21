@@ -450,6 +450,30 @@ expect("usage" not in ex, "the Report carries no per-Run usage")
 sys.exit(bad and 1)
 PY
 
+echo "== factory-report: a dashboard still starting (connection refused) is waited for, not a failure"
+python3 -I - <<'PY'
+import datetime as dt, http.server, importlib.machinery, importlib.util, json, socket, sys, threading, time
+loader = importlib.machinery.SourceFileLoader("fr", "host/factory-report")
+spec = importlib.util.spec_from_loader("fr", loader)
+fr = importlib.util.module_from_spec(spec)
+loader.exec_module(fr)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok": true}')
+    def log_message(self, *a): pass
+s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+def late_start():
+    time.sleep(2)
+    http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+threading.Thread(target=late_start, daemon=True).start()
+fr.DASHBOARD_URL = f"http://127.0.0.1:{port}"
+try:
+    got = fr.fetch_report(dt.date(2026, 12, 5), dt.date(2026, 12, 12))
+except OSError as e:
+    print(f"factory-report: fetch_report gave up on a dashboard that came up 2 s later: {e!r}"); sys.exit(1)
+sys.exit(0 if got == {"ok": True} else 1)
+PY
+
 echo "== factory-failed: the rate limit, a missing notifier, units tracked separately"
 python3 -I - <<'PY'
 import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, tempfile
