@@ -474,6 +474,24 @@ except OSError as e:
 sys.exit(0 if got == {"ok": True} else 1)
 PY
 
+echo "== poll routes: every installed poll timer and executor route has a failure path"
+python3 -I - <<'PY'
+import importlib.machinery, re, sys
+def load(name, path):
+    return importlib.machinery.SourceFileLoader(name, path).load_module()
+ff = load("ff_routes", "host/factory-failed")
+timers = set(re.findall(r"^exec factory-execute-poll@([a-z]+)\.timer\b", open("host/units.manifest").read(), re.M))
+src = open("host/factory-execute").read()
+routes = set(re.findall(r'"(\w+)"', re.search(r"^ROUTES = \((.*?)\)", src, re.M).group(1)))
+items = set(re.findall(r'"(\w+)"', re.search(r"^UNPOLLED = \((.*?)\)", src, re.M).group(1)))
+known = set(ff.POLL_ROUTES)
+bad = 0
+for what, names in (("installed poll timers", timers), ("executor routes and items plus incidents", routes | items | {"incidents"})):
+    if names != known:
+        print(f"poll routes: {what} {sorted(names)} differ from factory-failed POLL_ROUTES {sorted(known)}"); bad += 1
+sys.exit(bad and 1)
+PY
+
 echo "== factory-failed: the rate limit, a missing notifier, units tracked separately"
 python3 -I - <<'PY'
 import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, tempfile
