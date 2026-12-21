@@ -5054,11 +5054,11 @@ def selftest() -> int:
         with tempfile.TemporaryDirectory() as sdirs:
             optin = Path(sdirs) / "security-sweep"
             env = {"FACTORY_EXECUTE_SECURITY_SWEEP": str(optin)}
-            refused = [stops(lambda: security_board(env), "not opted in")]  # absent
+            optin_refused = [stops(lambda: security_board(env), "not opted in")]  # absent
             for text in ("# the Board\n", "not a repo\n"):  # empty of a Board, then malformed
                 optin.write_text(text)
-                refused.append(stops(lambda: security_board(env), "not opted in"))
-            check("the host's opt-in is its own file: absent, empty or malformed refuses", all(refused))
+                optin_refused.append(stops(lambda: security_board(env), "not opted in"))
+            check("the host's opt-in is its own file: absent, empty or malformed refuses", all(optin_refused))
             optin.write_text("# the Board\nacme/board\n")
             check("a one-line opt-in names the Board", security_board({"FACTORY_EXECUTE_SECURITY_SWEEP": str(optin)}) == "acme/board")
             check("a local-routes or sweep setting alone does not opt in",
