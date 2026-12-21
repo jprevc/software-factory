@@ -32,6 +32,7 @@ Local replacement: `host/factory-execute` (`implement` route). Status: **transfe
 | `factory.yml#implement` | Calls `implement.yml` for a ready issue. |
 | `factory.yml#implement-after-triage` | Same, straight after a hosted triage. |
 | `factory.yml#unblocked` | Starts issues whose blockers closed. |
+| `factory.yml#pending-owner` | Reminds the Owner when a merged agent PR leaves ready work blocked. Preserve the reminder on retirement. |
 | `implement.yml#route` | Picks the issue and checks its labels. |
 | `implement.yml#implement` | Runs the implementation agent and opens the PR. |
 | `implement.yml#explain` | Comments when the run produced no result. |
