@@ -9,7 +9,7 @@
 # diffs from HEAD to decide whether to restart the dashboard. Autodeploy sets FACTORY_DEPLOY_SHAS=
 # "<owner/repo>=<sha> ...": it installs from exactly the sha autodeploy vetted for this repo (an owner-merged
 # PR, green CI), never from whatever the branch is by now. Without it (by hand), from origin/<branch>.
-#   - every executable in host/ into ~/.local/bin (this script included);
+#   - every executable in host/ except SKIP, into ~/.local/bin (this script included);
 #   - every unit in host/systemd/, into ~/.config/systemd/user, then daemon-reload if any changed.
 # Only files whose content differs are written, each by rename, so a script that is running (this one,
 # or factory-autodeploy, which runs it) keeps reading its old copy.
@@ -49,6 +49,9 @@ CHECKOUT=${CHECKOUT:-${FACTORY_CHECKOUT:-$HOME/Documents/git/software-factory}}
 BRANCH=${FACTORY_BRANCH:-main}
 BIN=${FACTORY_BIN:-$HOME/.local/bin}
 UNITS=${FACTORY_UNITS:-$HOME/.config/systemd/user}
+# Nothing is skipped: a host script loads its siblings from beside itself (_load), so an installed copy needs
+# every one of them. scripts/check fails if a _load target is not installed.
+SKIP=" "
 
 git -C "$CHECKOUT" fetch -q origin "$BRANCH"
 rev=$(git -C "$CHECKOUT" rev-parse "origin/$BRANCH")
@@ -73,7 +76,7 @@ put() {
 
 while read -r mode _ _ path; do
   name=${path#host/}
-  [[ $mode == 100755 ]] || continue
+  [[ $mode == 100755 && $SKIP != *" $name "* ]] || continue
   if put "$path" "$BIN/$name" 755; then changed+=("$name"); fi
 done < <(git -C "$CHECKOUT" ls-tree "$rev" host/)
 
