@@ -61,33 +61,51 @@ Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wa
 | `factory.yml#update` | Calls `update.yml` on a push to the default branch. |
 | `update.yml#update` | Updates agent PR branches that are only behind. |
 
-### Sweeps: the nightly pitch and security passes
+### Sweeps: the nightly pitch pass
 
 <!-- rollout: sweep -->
 
-Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) for the pitch sweep, which reports each run as `sweep:<hour>`. The security sweep has a tested local run behind its own opt-in ([security-sweep-local.md](security-sweep-local.md)), off until the coordinated cutover: its findings still never leave the private Board, and `security-sweep.yml` keeps running whatever `FACTORY_LOCAL_ROUTES` says. Status: **transferred** for the pitch sweep. Depends on it: pitches on every App repo, and the private Board for the security Sweep.
+Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`), which reports each run as `sweep:<hour>`. Status: **transferred** for the pitch sweep. Depends on it: pitches on every App repo. The `sweep` rollout item proves only this role.
 
 | Hosted job or schedule | Role |
 |---|---|
 | `sweep.yml cron 0 3 * * *` | Nightly trigger (also `workflow_dispatch`). |
 | `sweep.yml#list` | Lists the App repos to visit. |
 | `sweep.yml#sweep` | Sweeps one repo for pitches. |
+
+### The private security Sweep
+
+<!-- rollout: security -->
+
+Local replacement: the scheduler's `security` Task and `factory-execute security-sweep` ([security-sweep-local.md](security-sweep-local.md), #516). Own opt-in, no rollout row: it is judged by `dashboard/core/roles.py` (`manage.py roles`), never by the `sweep` item, and reads **transferred** only when its switches, runs, history and hosted gate all check out ([private-roles-cutover.md](private-roles-cutover.md)). Status: **to transfer**. Depends on it: the private Board.
+
+| Hosted job | Role |
+|---|---|
 | `security-sweep.yml#list` | Lists the App repos for the security Sweep. |
 | `security-sweep.yml#security-sweep` | Sweeps one repo for security findings. |
 
-### The Board: incidents, audits and retrospectives on the private board
+### The Board: audits and retrospectives
 
 <!-- rollout: board -->
 
-Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation run locally through `factory-execute poll incidents`, with its own opt-in (`FACTORY_EXECUTE_BOARD_INCIDENTS`, see `host/README.md`) and not a cutover item. Status: **transferred** for audit and learning; the incident jobs are implemented and tested locally, and their live cutover and the hosted `route` gate belong to the migration ticket. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
+Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve`. Status: **transferred** for audit and learning. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report. The `board` rollout item proves only these two roles.
+
+| Hosted job | Role |
+|---|---|
+| `board.yml#audit` | Audits a weekly report. |
+| `board.yml#retro` | Writes a retrospective. |
+
+### The Board: incidents
+
+<!-- rollout: incident -->
+
+Local replacement: `factory-execute poll incidents` (`host/README.md`, #515). Own opt-in (`board-incidents`), no rollout row: judged by `dashboard/core/roles.py` like the security Sweep, with the hosted gate `incident` in the Board's `FACTORY_LOCAL_ROUTES` ([private-roles-cutover.md](private-roles-cutover.md)). Status: **to transfer**. Depends on it: incident triage and implementation on the private Board.
 
 | Hosted job | Role |
 |---|---|
 | `board.yml#route` | Routes a Board issue to a mode (local: `incident`'s trigger rules). |
 | `board.yml#triage` | Reproduces an incident and commits a red test. |
 | `board.yml#implement` | Fixes it; the workflow pushes and opens the PRs. |
-| `board.yml#audit` | Audits a weekly report. |
-| `board.yml#retro` | Writes a retrospective. |
 
 ### Entry points in repos
 
@@ -111,7 +129,7 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 
 | Name | Used by | Replacement | Status |
 |---|---|---|---|
-| `FACTORY_LOCAL_ROUTES` | `factory.yml`, per repo | It is the switch itself; written by the dashboard's rollout (ADR 0028). Goes away when no hosted route is left. | **keep** until retirement |
+| `FACTORY_LOCAL_ROUTES` | `factory.yml`, per repo; `board.yml` and `security-sweep.yml` on the Board (tokens `board`, `incident`, `security`) | It is the switch itself; written by the dashboard's rollout (ADR 0028). Goes away when no hosted route is left. | **keep** until retirement |
 | `FACTORY_MODEL` | `sweep.yml`, `security-sweep.yml`, `.github/actions/run-agent` | The dashboard's Config tab and the executor's own model setting. | to transfer with the sweeps |
 
 ## Secrets and credentials
@@ -126,4 +144,4 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 
 ## What blocks retirement
 
-A hosted job can be removed when every repo that calls it has the route local (or no longer calls it) and the row's status is **transferred**. Today that leaves the branch updates, sweeps and Board rows without a local replacement, so each needs its own ticket before the hosted workflows go.
+A hosted job can be removed when every repo that calls it has the route local (or no longer calls it) and the row's status is **transferred**. The private roles (incidents, the security Sweep) are not rollout items: their status comes from `manage.py roles` (switches, clean local runs with history, no hosted twin), and `manage.py rollout_inventory --write` writes it into the groups marked `<!-- rollout: incident -->` and `<!-- rollout: security -->`. Only `self.yml`'s own jobs have no local replacement left.
