@@ -12,12 +12,13 @@
 #
 # Every argument is checked against a fixed pattern. The command runs with a clean environment: the
 # account's own home and Docker, the outcome directory the Owner can read, and the socket the worker
-# reports to the scheduler through. Nothing of the Owner's environment passes except the three FACTORY_TASK_* values.
+# reports to the scheduler through. Nothing of the Owner's environment passes except the FACTORY_TASK_* values (id, repo, number and kind).
 set -euo pipefail
 
 repo_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 route_re='^(triage|steward|implement|update|sweep|board)$'
 num_re='^[0-9]+$'
+kind_re='^(sweep|probe|implementation|security-sweep|task)$'
 bad() { echo "factory-exec-run: refused: $*" >&2; exit 2; }
 check() { [[ $1 =~ $2 ]] || bad "$3"; }
 
@@ -28,6 +29,8 @@ case "$verb:$#" in
     check "${FACTORY_TASK_ID:-}" "$num_re" "task id"
     check "${FACTORY_TASK_NUMBER:-}" "$num_re" "task number"
     check "${FACTORY_TASK_REPO:-}" "$repo_re" "task repo"
+    # The kind is optional (a direct run names none); when present it must be one the executor knows.
+    [[ -z ${FACTORY_TASK_KIND:-} ]] || check "$FACTORY_TASK_KIND" "$kind_re" "task kind"
     args=(worker) ;;
   cutover:3 | rollback:3) check "$2" "$repo_re" repo; check "$3" "$route_re" route; args=("$verb" "$2" "$3") ;;
   optins:1) args=(optins) ;;
@@ -43,5 +46,6 @@ env=(HOME="$home" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UT
   FACTORY_EXECUTE_OUTCOMES="/var/lib/factory-outcomes/outcomes.jsonl"
   FACTORY_EXECUTE_SCHEDULER_SOCKET=/run/factory-scheduler-report/report.sock)
 [[ $verb == worker ]] && env+=(FACTORY_TASK_ID="$FACTORY_TASK_ID" FACTORY_TASK_NUMBER="$FACTORY_TASK_NUMBER" FACTORY_TASK_REPO="$FACTORY_TASK_REPO")
+[[ $verb == worker && -n ${FACTORY_TASK_KIND:-} ]] && env+=(FACTORY_TASK_KIND="$FACTORY_TASK_KIND")
 cd "$home"
 exec env -i "${env[@]}" "$home/.local/bin/factory-execute" "${args[@]}"

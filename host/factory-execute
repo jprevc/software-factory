@@ -55,6 +55,7 @@ import base64
 import contextlib
 import datetime as dt
 import fcntl
+import functools
 import importlib.machinery
 import importlib.util
 import json
@@ -2653,15 +2654,40 @@ def incident_attempt(board: str, repos: list[str], issue: int, branch: str, role
     return (found[-1] if found else ""), pushed or carried, prs
 
 
+TASK_KINDS = ("sweep", "probe", "implementation", "security-sweep", "task")
+
+
 def worker_argv(env: Mapping[str, str]) -> list[str]:
-    """The command for the Task the scheduler started this worker for: `sweep REPO TASK` for a Sweep (number 0), else `fail TASK`."""
+    """The command for the Task the scheduler started this worker for, from FACTORY_TASK_KIND (set by the scheduler, checked by factory-exec-run).
+
+    `sweep REPO TASK` for a Sweep (number 0), `security-sweep REPO TASK` for a security Sweep, `unsupported KIND TASK` for a probe or an
+    implementation (no handler yet: it reports a failure that names the kind), `fail TASK` for any other Task. A kind that does not fit the
+    Task's number is refused before anything runs. Without a kind (a direct run) the number alone decides, as it always did.
+    """
     task = env.get("FACTORY_TASK_ID", "")
     if not task.isdigit():
         raise Stop("refused: the scheduler named no Task")
-    number = env.get("FACTORY_TASK_NUMBER")
-    if number == str(SECURITY_NUMBER):
-        return ["security-sweep", env.get("FACTORY_TASK_REPO", ""), task]
-    return ["sweep", env.get("FACTORY_TASK_REPO", ""), task] if number == "0" else ["fail", task]
+    number = env.get("FACTORY_TASK_NUMBER", "")
+    repo = env.get("FACTORY_TASK_REPO", "")
+    kind = env.get("FACTORY_TASK_KIND", "")
+    if not kind:
+        if number == str(SECURITY_NUMBER):
+            return ["security-sweep", repo, task]
+        return ["sweep", repo, task] if number == "0" else ["fail", task]
+    if kind not in TASK_KINDS:
+        raise Stop("refused: the scheduler named an unknown Task kind")
+    if not number.isdigit():
+        raise Stop("refused: the scheduler named no Task number")
+    n = int(number)
+    fits = {"sweep": n == 0, "security-sweep": n == SECURITY_NUMBER, "implementation": 0 < n != SECURITY_NUMBER,
+            "probe": n != SECURITY_NUMBER, "task": n != SECURITY_NUMBER}[kind]
+    if not fits:
+        raise Stop(f"refused: a {kind} Task cannot have number {n}")
+    if kind in ("sweep", "security-sweep"):
+        return [kind, repo, task]
+    if kind in ("probe", "implementation"):
+        return ["unsupported", kind, task]
+    return ["fail", task]
 
 
 def scheduler_command(*args: str) -> None:  # pragma: no cover - the live scheduler is an Owner step
@@ -5059,6 +5085,17 @@ def selftest() -> int:
               worker_argv({"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": "0"}) == ["sweep", repo, "5"]
               and worker_argv({"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": "12"}) == ["fail", "5"]
               and stops(lambda: worker_argv({}), "no Task"))
+        wk = lambda kind, number, repo=repo: {"FACTORY_TASK_ID": "5", "FACTORY_TASK_REPO": repo, "FACTORY_TASK_NUMBER": str(number), "FACTORY_TASK_KIND": kind}  # noqa: E731
+        check("a Task with a kind dispatches by kind: Sweep, probe (zero or positive), implementation, other",
+              worker_argv(wk("sweep", 0)) == ["sweep", repo, "5"] and worker_argv(wk("probe", 0)) == ["unsupported", "probe", "5"]
+              and worker_argv(wk("probe", 9)) == ["unsupported", "probe", "5"] and worker_argv(wk("implementation", 9)) == ["unsupported", "implementation", "5"]
+              and worker_argv(wk("task", 0)) == ["fail", "5"] and worker_argv(wk("task", 9)) == ["fail", "5"]
+              and worker_argv(wk("security-sweep", SECURITY_NUMBER)) == ["security-sweep", repo, "5"])
+        check("a kind that does not fit its number, or an unknown kind, is refused before anything runs",
+              all(stops(functools.partial(worker_argv, wk(k, n)), "refused") for k, n in [
+                  ("sweep", 3), ("implementation", 0), ("security-sweep", 0), ("sweep", SECURITY_NUMBER), ("probe", SECURITY_NUMBER),
+                  ("task", SECURITY_NUMBER), ("implementation", SECURITY_NUMBER), ("bogus", 0)])
+              and stops(lambda: worker_argv({**wk("sweep", 0), "FACTORY_TASK_NUMBER": ""}), "no Task number"))
         check("a report is one bounded JSON object for the Owner's receiver",
               json.loads(report_request(["fail", "5", "--reason", "why"])) == {"verb": "fail", "task": "5", "text": "why"}
               and json.loads(report_request(["complete", "5", "--result", "{}"]))["text"] == "{}"
@@ -5327,6 +5364,9 @@ def dispatch(argv: list[str]) -> int:
             return 1
         if argv[0] == "fail":  # a Task this worker has no run for ends now rather than holding the slot until the Owner finds it
             scheduler_command("fail", argv[1], "--reason", "The local worker only runs Sweeps; this Task has no local run yet.")
+            return 1
+        if argv[0] == "unsupported":  # a probe or an implementation has no handler yet: it fails by name, and the slot is freed
+            scheduler_command("fail", argv[2], "--reason", f"The local worker has no handler for a {argv[1]} Task yet.")
             return 1
     if len(argv) == 3 and argv[0] == "security-sweep":
         # The host's own opt-in comes first: without it the Task ends now, so a dashboard that queued one never leaves it holding the slot.

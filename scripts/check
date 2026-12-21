@@ -168,6 +168,7 @@ host/factory-execute selftest
 echo "== factory-onboard: preview, transfer, interruption and rollback fixtures"
 python3 -I scripts/tests/test_onboard.py
 python3 -I scripts/tests/test_units.py
+python3 -I scripts/tests/test_exec_run.py
 
 echo "== factory-recover: reconciliation, token renewal, provider switching, budget and infrastructure-pause fixtures"
 host/factory-recover selftest

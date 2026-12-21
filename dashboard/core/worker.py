@@ -14,6 +14,10 @@ from .models import Task
 COMMAND_ENV = "FACTORY_WORKER_COMMAND"
 
 
+SECURITY_NUMBER = 1 << 30  # core/security_sweeps.NUMBER, the Task number of a security Sweep; kept here so the worker needs no other module
+DISCOVERY = "discovery"  # core/initiative.ORIGIN
+
+
 class WorkerError(Exception):
     """The worker could not be started."""
 
@@ -30,12 +34,29 @@ def read_start_time(pid: int) -> str | None:
     return fields[19]
 
 
+def kind(task: Task) -> str:
+    """The worker's dispatch kind for the Task, from what the scheduler itself recorded and never from agent text.
+
+    `sweep` (the scheduled discovery Sweep), `probe` (discovered investigation, number zero or positive), `implementation` (discovered or linked
+    work), `security-sweep` (the existing special route) or `task` (every other Task).
+    """
+    if task.role == "security" and task.number == SECURITY_NUMBER:
+        return "security-sweep"
+    if task.role == "research" and task.origin == DISCOVERY:
+        return "probe"
+    if task.role == "implementation" and task.origin == DISCOVERY:
+        return "implementation"
+    if task.role == "research" and task.number == 0 and task.origin == "" and not task.requested_by:
+        return "sweep"
+    return "task"
+
+
 def start(task: Task) -> str:
     """Starts a detached worker for the Task from the command in $FACTORY_WORKER_COMMAND and returns its ref."""
     command = os.environ.get(COMMAND_ENV, "")
     if not command:
         raise WorkerError(f"${COMMAND_ENV} is not set")
-    env = {**os.environ, "FACTORY_TASK_ID": str(task.pk), "FACTORY_TASK_REPO": task.repo, "FACTORY_TASK_NUMBER": str(task.number)}
+    env = {**os.environ, "FACTORY_TASK_ID": str(task.pk), "FACTORY_TASK_REPO": task.repo, "FACTORY_TASK_NUMBER": str(task.number), "FACTORY_TASK_KIND": kind(task)}
     try:
         process = subprocess.Popen(shlex.split(command), env=env, start_new_session=True, stdin=subprocess.DEVNULL)
     except OSError as e:
