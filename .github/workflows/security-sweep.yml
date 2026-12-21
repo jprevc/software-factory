@@ -26,6 +26,7 @@ permissions:
 jobs:
   # Today's repo: the App repos sorted, indexed by the day number, so each comes round within the week.
   list:
+    if: ${{ !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',security,') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -85,6 +86,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.prep.outputs.name }}
           permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
 
       # This repo's config, from the factory's default branch: the workspace is the swept repo's.
       - name: Config
@@ -141,6 +144,14 @@ jobs:
           done
           echo "SWEPT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "inputs: $(find "$d/security" -type f | wc -l) findings already on the Board"
+
+      # Public history of the swept repo (the Owner's and bots' text), next to security/. The agent never holds the token.
+      - uses: jprevc/software-factory/.github/actions/project-history@main
+        if: steps.gate.outputs.go == 'true'
+        with:
+          repos: '["${{ matrix.repo }}"]'
+          token: ${{ steps.swept.outputs.token }}
+          dir: ${{ env.FACTORY_SECURITY }}
 
       # No GitHub token: the agent reads the files and writes findings/. Its own checkout is the swept repo.
       - uses: jprevc/software-factory/.github/actions/run-agent@main

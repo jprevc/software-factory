@@ -46,7 +46,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 DEFAULT_RESULT = HOME / ".local/state/factory-relay/drill.json"
-ROUTES = ("triage", "implement", "update", "steward")
+ROUTES = ("triage", "implement", "steward")  # the routes with a hosted job left; `update` was retired (#440)
 RCLONE_STUB = """#!/usr/bin/env bash
 case "$1" in
   copyto) mkdir -p "$(dirname "$3")"; cp "$2" "$3" ;;

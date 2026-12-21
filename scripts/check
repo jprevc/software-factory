@@ -867,8 +867,8 @@ for job, route, event in cases:
         if other != route and not run(job, event, other):
             print(f"job {job} is skipped by FACTORY_LOCAL_ROUTES={other}")
             bad += 1
-if not run("update", push, "implement,triage,steward"):
-    print("update must keep running for every route")
+if "update" in jobs:
+    print("the router's update job was retired (#440): the local executor updates branches")
     bad += 1
 sys.exit(bad and 1)
 PY
@@ -946,55 +946,6 @@ STUB
   out=$(dispatch "@err"); [[ $out == "not started" ]] || { echo "gh error: $out"; exit 1; }
 )
 
-echo "== sweep: merged PR history distinguishes an empty result from a failed lookup"
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
-import os, subprocess, tempfile
-from pathlib import Path
-import yaml
-
-steps = yaml.safe_load(Path(".github/workflows/sweep.yml").read_text())["jobs"]["sweep"]["steps"]
-token = next(step["with"] for step in steps if step.get("id") == "swept")
-inputs = next(step for step in steps if step.get("name") == "Inputs for the agent")
-stub = """
-gh() {
-  case "$1 $2" in
-    "issue list")
-      if [[ $* == *"--jq length"* ]]; then
-        [[ $HISTORY != enhancement-error ]] || return 1
-        echo 0
-      else
-        echo '[]'
-      fi ;;
-    "pr list")
-      [[ $* == *"--state merged --search merged:>="* && $* == *"--limit 1000 "* ]] || return 2
-      case $HISTORY in
-        empty|enhancement-error) echo '[]' ;;
-        merged) echo '[{"number":42,"title":"Fix import","body":"Handles short rows"}]' ;;
-        denied) return 1 ;;
-      esac ;;
-    *) return 2 ;;
-  esac
-}
-"""
-for history in ("denied", "enhancement-error", "empty", "merged"):
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        environment = dict(os.environ, FACTORY_SWEEP=directory, GITHUB_ENV=str(root / "env"),
-                           REPO="owner/app", FREE="3", HISTORY=history)
-        result = subprocess.run(["bash", "-e", "-c", stub + inputs["run"]], env=environment)
-        if history in ("denied", "enhancement-error"):
-            if result.returncode == 0 or (root / "slots").exists():
-                raise SystemExit(f"Sweep continued after a failed lookup: {history}")
-            continue
-        result.check_returncode()
-        files = {path.name: path.read_text().strip() for path in (root / "merged").iterdir()}
-        expected = {} if history == "empty" else {"pr-42.md": "# PR #42 Fix import\n\nHandles short rows"}
-        if files != expected:
-            raise SystemExit(f"Unexpected merged PR history: {files}")
-if token.get("permission-pull-requests") != "read" or "steps.swept.outputs.token" not in inputs["env"]["GH_TOKEN"]:
-    raise SystemExit("Sweep inputs need the swept token with pull request read access")
-PY
-
 echo "== usage-gate: over, under and missing readings with a stubbed claude"
 (
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -1010,40 +961,6 @@ echo "== usage-gate: over, under and missing readings with a stubbed claude"
   r=$(gate "$tmp/none");  [[ $r == "go=true | "*"::warning::"* ]] || { echo "no event: $r"; exit 1; }
   r=$(gate "$tmp/junk");  [[ $r == "go=true | "*"::warning::"* ]] || { echo "junk: $r"; exit 1; }
 )
-
-echo "== sweep: the publisher recognizes every Pitch kind in the skill"
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
-import os, re, subprocess, tempfile
-from pathlib import Path
-import yaml
-
-steps = yaml.safe_load(Path(".github/workflows/sweep.yml").read_text())["jobs"]["sweep"]["steps"]
-publish = next(step["run"] for step in steps if step.get("name") == "Publish the Pitches")
-survey = Path("skills/factory-sweep/SKILL.md").read_text().split("1. **Survey.**")[1].split("2. **Rank.**")[0]
-kinds = set(re.findall(r"^   - `([a-z-]+)`:", survey, re.M))
-colors = dict(re.findall(r"([a-z-]+):([0-9a-f]{6})\b", publish))
-if not kinds or kinds != colors.keys():
-    raise SystemExit(f"Sweep skill and publisher disagree on Pitch kinds: {kinds ^ colors.keys()}")
-
-with tempfile.TemporaryDirectory() as directory:
-    root = Path(directory)
-    (root / "pitches").mkdir()
-    (root / "slots").write_text(f"{len(kinds) + 1}\nenhancement none\n")
-    (root / "result").write_text("FACTORY_RESULT: pitched\n")
-    for number, kind in enumerate(["unknown", *sorted(kinds)]):
-        (root / "pitches" / f"{number}.md").write_text(f"# Example\nkind: {kind}\nDetails\n")
-    stub = 'gh() { echo "$*" >> "$RUNNER_TEMP/calls"; }\n'
-    environment = dict(os.environ, FACTORY_SWEEP=directory, RUNNER_TEMP=directory, EXEC=str(root / "result"),
-                       REPO="owner/app", SWEPT_SHA="abc")
-    subprocess.run(["bash", "-e", "-c", stub + publish], env=environment, check=True)
-    calls = (root / "calls").read_text().splitlines()
-    filed = [line.split("--label ")[-1].split()[0] for line in calls if line.startswith("issue create ")]
-    if filed != sorted(kinds):
-        raise SystemExit(f"Unexpected Sweep issues: {filed}")
-    for kind, color in colors.items():
-        if f"label create {kind} -R owner/app --color {color}" not in calls:
-            raise SystemExit(f"Sweep did not create the {kind} label with its color")
-PY
 
 echo "== app-repos: public-only leaves private repos out, and never names them, with a stubbed gh"
 (
@@ -1072,7 +989,7 @@ EOF
 
 echo "== run-agent: gh is denied without a read token, and with one the agent holds only that token and may not use gh auth"
 (
-  python3 -I - <<'PY'
+  uv run --quiet --no-project --with pyyaml python3 -I - <<'PY'
 import json, os, subprocess, tempfile, yaml
 steps = yaml.safe_load(open(".github/actions/run-agent/action.yml"))["runs"]["steps"]
 script = next(s for s in steps if s.get("id") == "settings")["run"]
@@ -1103,18 +1020,6 @@ echo "== steward and sweep skills: same-repo reads are untrusted, read-only, and
   grep -q 'completed' skills/factory-sweep/SKILL.md && grep -q 'skip the candidate' skills/factory-sweep/SKILL.md \
     || { echo "sweep: no completed-work and failed-lookup rules"; exit 1; }
 )
-
-echo "== retired workflows: the router copy drops update and keeps the rest"
-uv run --quiet --no-project --with pyyaml python3 - <<'PY'
-from pathlib import Path
-import yaml
-
-live = set(yaml.safe_load(Path(".github/workflows/factory.yml").read_text())["jobs"])
-copy = set(yaml.safe_load(Path("docs/agents/factory-router-retired.yml").read_text())["jobs"])
-assert "update" not in copy, "the router copy still has the update job"
-assert copy == live - {"update"}, f"router copy differs from the live router beyond update: {sorted(copy ^ live)}"
-print("router copy ok")
-PY
 
 echo "== board roles: project history is host-chosen, untrusted, tokenless and private-safe (config/history-reads.json)"
 (

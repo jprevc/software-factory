@@ -1,6 +1,6 @@
 # The App repos a Sweep visits: where the Factory app is installed and factory.yml or self.yml calls this repo's router,
-# minus `skip` in config/sweep.json. That leaves the private Board out. Shared by sweep.yml and security-sweep.yml.
-# With public-only, private repos are left out too: sweep.yml runs in public Actions, the security Sweep in the Board's.
+# minus `skip` in config/sweep.json. That leaves the private Board out. Used by security-sweep.yml.
+# With public-only, private repos are left out too: the security Sweep runs in the Board's Actions.
 name: app repos
 description: List the App repos as a JSON array in `repos`.
 inputs:

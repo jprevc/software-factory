@@ -54,24 +54,13 @@ Local replacement: `host/factory-steward`, with `host/factory-review` for review
 
 <!-- rollout: update -->
 
-Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wake@update` on a push to the default branch and by the poll timer in case a wake was missed. The local steward answers conflicts and CI. Status: **transferred**, per repo through `FACTORY_LOCAL_ROUTES`. Depends on it: every app repo's agent PRs that fall behind.
-
-| Hosted job | Role |
-|---|---|
-| `factory.yml#update` | Calls `update.yml` on a push to the default branch. |
-| `update.yml#update` | Updates agent PR branches that are only behind. |
+Local replacement: `host/factory-execute` (`update`), run by `factory-execute-wake@update` on a push to the default branch and by the poll timer in case a wake was missed. The local steward answers conflicts and CI. Status: **retired**: the router's `update` job and `update.yml` are removed (#440). Depends on it: every app repo's agent PRs that fall behind.
 
 ### Sweeps: the nightly pitch pass
 
 <!-- rollout: sweep -->
 
-Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`), which reports each run as `sweep:<hour>`. Status: **transferred** for the pitch sweep. Depends on it: pitches on every App repo. The `sweep` rollout item proves only this role.
-
-| Hosted job or schedule | Role |
-|---|---|
-| `sweep.yml cron 0 3 * * *` | Nightly trigger (also `workflow_dispatch`). |
-| `sweep.yml#list` | Lists the App repos to visit. |
-| `sweep.yml#sweep` | Sweeps one repo for pitches. |
+Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`), which reports each run as `sweep:<hour>`. Status: **retired** for the pitch sweep: `sweep.yml` is removed (#440). Depends on it: pitches on every App repo. The `sweep` rollout item proves only this role.
 
 ### The private security Sweep
 
@@ -130,7 +119,7 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 | Name | Used by | Replacement | Status |
 |---|---|---|---|
 | `FACTORY_LOCAL_ROUTES` | `factory.yml`, per repo; `board.yml` and `security-sweep.yml` on the Board (tokens `board`, `incident`, `security`) | It is the switch itself; written by the dashboard's rollout (ADR 0028). Goes away when no hosted route is left. | **keep** until retirement |
-| `FACTORY_MODEL` | `sweep.yml`, `security-sweep.yml`, `.github/actions/run-agent` | The dashboard's Config tab and the executor's own model setting. | to transfer with the sweeps |
+| `FACTORY_MODEL` | `security-sweep.yml`, `.github/actions/run-agent` | The dashboard's Config tab and the executor's own model setting. | to transfer with the sweeps |
 
 ## Secrets and credentials
 
@@ -138,7 +127,7 @@ Also kept, by design and not as workflows: deployment (`factory-autodeploy` from
 |---|---|---|---|
 | `FACTORY_PING_URL` | `outside-check.yml` | None: the probe's whole point is the view from outside. | **keep** |
 | `CLAUDE_CODE_OAUTH_TOKEN` | every agent job | The executor's own login on the host. | to transfer with its jobs |
-| `FACTORY_APP_ID` | agent jobs, `update.yml`, sweeps, Board | `host/factory-mint` mints tokens on the host. | to transfer with its jobs |
+| `FACTORY_APP_ID` | agent jobs, the security sweep, Board | `host/factory-mint` mints tokens on the host. | to transfer with its jobs |
 | `FACTORY_APP_KEY` | same as `FACTORY_APP_ID` | The key stays with the Owner's `factory-mint` (ADR 0014). | to transfer with its jobs |
 | `FACTORY_APP_TOKEN` | `board.yml` fallback when the App is not set | A fine-grained personal token; no local use. | to transfer; drop it first |
 

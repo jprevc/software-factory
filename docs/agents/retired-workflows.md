@@ -1,6 +1,6 @@
 # Removing the retired hosted workflows
 
-Agents can't push `.github/workflows/` (ADR 0014), so the Owner applies this by hand. The rollout finished: every route on every app repo is local and `docs/retirement.md` marks `update`, the pitch sweep and the Board's audit and learning **transferred**.
+Agents can't push `.github/workflows/` (ADR 0014), so each change below reaches `main` through one Owner approval on the dashboard and the Owner's merge. The rollout finished: every route on every app repo is local, and `docs/retirement.md` marks `update` and the pitch sweep **retired** and the Board's audit and learning **transferred**.
 
 ## Apply
 
@@ -10,21 +10,20 @@ Agents can't push `.github/workflows/` (ADR 0014), so the Owner applies this by 
 
 **After the merge.** The scheduler deletes the repo variables the inventory (`docs/retirement.md`) lists and nothing reads, on every repo in `run-targets`, but only when `factory-publish`'s audit holds a spent approval and the retired workflows are gone from the tree. A variable something still reads is kept. Secrets are never deleted by an agent token and the Owner runs no command: the interactive session deletes the unused ones (`retirement.plan().secrets`) after the Owner confirms. Then the session runs `manage.py drill` and `manage.py outside_check` once and reads their results (#438, #439).
 
-## Steps
+## What the first publication changed (#440, #511)
 
-1. Copy `docs/agents/factory-router-retired.yml` over `.github/workflows/factory.yml`. It drops the `update` job.
-2. Delete `.github/workflows/update.yml` and `.github/workflows/sweep.yml`.
-3. In `scripts/check`, delete the two `== sweep:` blocks that read `.github/workflows/sweep.yml`.
-4. In `docs/retirement.md`, delete the rows for `factory.yml#update`, `update.yml#update` and the `sweep.yml` rows. `scripts/test-retirement` fails until you do.
-5. `docs/setup.md` (daily sweep section) and `docs/how-it-works.md` still describe `sweep.yml`: reword them to the scheduler's Sweep Task.
-
-`scripts/check` verifies the copy: it parses, has the `update` job gone and keeps every other job of the live router.
+- `.github/workflows/factory.yml`: the `update` job is gone; the local executor updates branches. The proposed copy `docs/agents/factory-router-retired.yml` is deleted.
+- `.github/workflows/update.yml` and `.github/workflows/sweep.yml`: deleted.
+- `board.yml` and `security-sweep.yml`: #514's project-history steps and read permissions, plus patch A's gates below.
+- `scripts/check`: the `sweep.yml` blocks and the router-copy block are gone; the router block checks that `update` is absent.
+- `host/factory-drill`: drills `triage`, `implement` and `steward` only.
+- `docs/retirement.md`, `docs/setup.md`, `docs/how-it-works.md`: reworded to the local executor and the scheduler's Sweep Task.
 
 ## Second patch: the private roles (#517)
 
-The first patch above retires `update.yml` and `sweep.yml`. The Board's incident `route`, `triage` and `implement` jobs and `security-sweep.yml` have local workers now (#515, #516), but neither flag the rollout owns (`board`, `sweep`) says anything about them: `board` proves audit and retro, `sweep` proves the pitch sweep. Each of the two private roles is judged on its own (`manage.py roles`, `dashboard/core/roles.py`), and the order, canary and evidence checks are in [../private-roles-cutover.md](../private-roles-cutover.md). The Owner applies two patches, never before the role they touch shows **canary** there.
+The first patch above retires `update.yml` and `sweep.yml`. The Board's incident `route`, `triage` and `implement` jobs and `security-sweep.yml` have local workers now (#515, #516), but neither flag the rollout owns (`board`, `sweep`) says anything about them: `board` proves audit and retro, `sweep` proves the pitch sweep. Each of the two private roles is judged on its own (`manage.py roles`, `dashboard/core/roles.py`), and the order, canary and evidence checks are in [../private-roles-cutover.md](../private-roles-cutover.md). Patch A rode the first publication; patch B waits until the role it touches shows **local** there.
 
-**Patch A: the gates.** Inert until the Board's `FACTORY_LOCAL_ROUTES` lists `incident` or `security`, so it can be published at any time and rolled back by deleting the token from the variable. Apply from the repo root with `git apply`:
+**Patch A: the gates (published with #440).** Inert until the Board's `FACTORY_LOCAL_ROUTES` lists `incident` or `security`; rolled back by deleting the token from the variable. For the record:
 
 ```diff
 --- a/.github/workflows/board.yml

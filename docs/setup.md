@@ -222,12 +222,9 @@ Install the plugin where you run Claude (`claude plugin install software-factory
 
 ## Stage 4: sweeps
 
-The daily sweep runs from your fork's own Actions (`.github/workflows/sweep.yml`, every day at 03:00 UTC). It needs:
+The daily pitch sweep runs on the factory host: the scheduler's Sweep Task (`factory-scheduler.service`, `factory-execute sweep`) visits each App repo in `run-targets` and reports each run as `sweep:<hour>`.
 
-- the factory's app installed on your app repos, since that is how it finds them;
-- the three secrets on your fork (stage 1, step 4).
-
-[`config/sweep.json`](../config/sweep.json) sets how many undecided pitches a repo may have (`cap`), the usage level above which sweeps skip their turn (`usage_threshold`, in percent), and repos to leave out (`skip`). To try it at once, run **factory-sweep** from the fork's Actions tab with one repo.
+[`config/sweep.json`](../config/sweep.json) sets how many undecided pitches a repo may have (`cap`), the usage level above which sweeps skip their turn (`usage_threshold`, in percent), and repos to leave out (`skip`).
 
 The security sweep runs from the board's caller (stage 2), so its logs stay private.
 

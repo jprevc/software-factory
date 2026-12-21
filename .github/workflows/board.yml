@@ -67,6 +67,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'incident')
       && !contains(github.event.issue.labels.*.name, 'agent-working')
       && !contains(github.event.issue.labels.*.name, 'wontfix')
+      && !contains(format(',{0},', vars.FACTORY_LOCAL_ROUTES), ',incident,')
       && (
         (github.event_name == 'issues' && github.event.label.name == 'incident'
          && !contains(github.event.issue.labels.*.name, 'ready-for-human'))
@@ -175,6 +176,7 @@ jobs:
           repositories: ${{ needs.route.outputs.names }}
           permission-contents: write
           permission-pull-requests: write
+          permission-issues: read
 
       - uses: jprevc/software-factory/.github/actions/board-checkout@main
         id: start
@@ -183,6 +185,13 @@ jobs:
           app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
           issue: ${{ github.event.issue.number }}
+
+      # The host picks the project and fills history/: the Owner's and bots' text, no comments. The role holds no token.
+      - uses: jprevc/software-factory/.github/actions/project-history@main
+        with:
+          repos: ${{ needs.route.outputs.repos }}
+          token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
+          dir: ${{ env.FACTORY_BOARD }}
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
@@ -268,6 +277,7 @@ jobs:
           repositories: ${{ needs.route.outputs.names }}
           permission-contents: write
           permission-pull-requests: write
+          permission-issues: read
 
       - uses: jprevc/software-factory/.github/actions/board-checkout@main
         id: start
@@ -276,6 +286,13 @@ jobs:
           app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
           issue: ${{ github.event.issue.number }}
+
+      # The host picks the project and fills history/: the Owner's and bots' text, no comments. The role holds no token.
+      - uses: jprevc/software-factory/.github/actions/project-history@main
+        with:
+          repos: ${{ needs.route.outputs.repos }}
+          token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
+          dir: ${{ env.FACTORY_BOARD }}
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
@@ -363,6 +380,7 @@ jobs:
           repositories: software-factory
           permission-contents: write
           permission-pull-requests: write
+          permission-issues: read
 
       - uses: jprevc/software-factory/.github/actions/board-checkout@main
         id: start
@@ -371,6 +389,13 @@ jobs:
           app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
           issue: ${{ github.event.issue.number }}
+
+      # The host picks the project and fills history/: the Owner's and bots' text, no comments. The role holds no token.
+      - uses: jprevc/software-factory/.github/actions/project-history@main
+        with:
+          repos: '["${{ env.FACTORY_REPO }}"]'
+          token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
+          dir: ${{ env.FACTORY_BOARD }}
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
@@ -480,6 +505,13 @@ jobs:
           app-token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
           branch: ${{ env.BRANCH }}
           issue: ${{ github.event.issue.number }}
+
+      # The host picks the project and fills history/: the Owner's and bots' text, no comments. The role holds no token.
+      - uses: jprevc/software-factory/.github/actions/project-history@main
+        with:
+          repos: ${{ steps.claim.outputs.repos }}
+          token: ${{ steps.app.outputs.token || secrets.FACTORY_APP_TOKEN }}
+          dir: ${{ env.FACTORY_BOARD }}
 
       - uses: jprevc/software-factory/.github/actions/run-agent@main
         id: agent
