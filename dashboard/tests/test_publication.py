@@ -82,10 +82,43 @@ def test_the_page_shows_the_digest_files_and_escaped_patch(prepared: dict[str, P
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body and "<script>alert(1)" not in body
 
 
-def test_no_workdir_says_so_and_offers_no_button(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_workdir_says_so_and_offers_no_button(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("FACTORY_PUBLISH_WORKDIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert publication.workdir() == tmp_path / "home" / ".local" / "state" / "factory-relay" / "publish" / "software-factory"
     body = page().content.decode()
-    assert "FACTORY_PUBLISH_WORKDIR is not set" in body and "Approve and publish" not in body
+    assert "does not exist" in body and "Approve and publish" not in body
+
+
+def test_the_token_comes_from_its_file_when_the_variable_is_unset(prepared: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("FACTORY_PUBLISH_TOKEN")
+    file = tmp_path / "publish-token"
+    file.write_text(TOKEN + "\n")
+    monkeypatch.setenv("FACTORY_PUBLISH_TOKEN_FILE", str(file))
+    assert publication.token() == TOKEN
+    pushed: list[str | None] = []
+    real = publication.factory_publish().publish
+
+    def spy(*a: Any) -> str:
+        pushed.append(a[-1])
+        return str(real(*a))
+
+    monkeypatch.setattr(publication.factory_publish(), "publish", spy)
+    response = post(shown(prepared))
+    assert response.status_code == 200 and pushed == [TOKEN] and TOKEN not in response.content.decode()
+
+
+def test_an_unreadable_or_empty_token_file_signs_and_pushes_nothing(prepared: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("FACTORY_PUBLISH_TOKEN")
+    before = remote_branches(prepared["remote"])
+    for content in (None, "  \n"):
+        file = tmp_path / "publish-token"
+        if content is not None:
+            file.write_text(content)
+        monkeypatch.setenv("FACTORY_PUBLISH_TOKEN_FILE", str(file))
+        response = post(shown(prepared))
+        assert response.status_code == 409 and "publish token could not be read" in response.content.decode()
+    assert remote_branches(prepared["remote"]) == before and not prepared["audit"].exists()
 
 
 def test_a_change_that_touches_no_workflow_is_refused_with_no_button(prepared: dict[str, Path]) -> None:

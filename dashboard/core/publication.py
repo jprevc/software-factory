@@ -35,10 +35,21 @@ def factory_publish() -> ModuleType:
     return module
 
 
-def workdir() -> Path | None:
-    """The prepared checkout the session leaves for the Owner (`FACTORY_PUBLISH_WORKDIR`), when set."""
-    value = os.environ.get("FACTORY_PUBLISH_WORKDIR", "")
-    return Path(value) if value else None
+def workdir() -> Path:
+    """The prepared checkout the session leaves for the Owner: `FACTORY_PUBLISH_WORKDIR`, default `~/.local/state/factory-relay/publish/software-factory`."""
+    return Path(os.environ.get("FACTORY_PUBLISH_WORKDIR") or Path.home() / ".local" / "state" / "factory-relay" / "publish" / "software-factory")
+
+
+def token() -> str:
+    """The push credential: `FACTORY_PUBLISH_TOKEN`, else the file `FACTORY_PUBLISH_TOKEN_FILE` names (default
+    `~/.config/factory-relay/publish-token`), stripped. Empty when neither holds one."""
+    if value := os.environ.get("FACTORY_PUBLISH_TOKEN", ""):
+        return value
+    path = Path(os.environ.get("FACTORY_PUBLISH_TOKEN_FILE") or Path.home() / ".config" / "factory-relay" / "publish-token")
+    try:
+        return path.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def key_path() -> Path:
@@ -94,8 +105,6 @@ def review() -> Review:
     """`factory-publish`'s `describe` of the prepared workdir for the factory repo, or the plain reason there is none."""
     fp = factory_publish()
     path = workdir()
-    if path is None:
-        return Review(refusal="No prepared change: FACTORY_PUBLISH_WORKDIR is not set on the host.")
     if not (path / ".git").exists():
         return Review(refusal="No prepared change: the publication workdir does not exist or is not a git checkout.")
     try:
@@ -134,7 +143,6 @@ def approve_and_publish(*, digest: str, head: str, approver: str, now: dt.dateti
     if seen.published:
         return Outcome(False, "Refused: this change was already published with an approval. Nothing was signed or pushed.")
     path = workdir()
-    assert path is not None
     now = now or dt.datetime.now(dt.UTC)
     try:
         key = key_path().read_bytes().strip()
@@ -142,13 +150,15 @@ def approve_and_publish(*, digest: str, head: str, approver: str, now: dt.dateti
         return Outcome(False, "Refused: the publish key could not be read on the host. Nothing was signed or pushed.")
     if not key:
         return Outcome(False, "Refused: the publish key is empty. Nothing was signed or pushed.")
-    token = os.environ.get("FACTORY_PUBLISH_TOKEN")
+    secret = token()
+    if not secret:
+        return Outcome(False, "Refused: the publish token could not be read on the host. Nothing was signed or pushed.")
     approval = fp.approve(change, key, approver, now)
     try:
         sha = fp.publish(path, remote_url(FACTORY_REPO), FACTORY_REPO, change["target"], approval, key, {FACTORY_REPO.lower()}, audit_path(), now,
-                         token)
+                         secret)
     except fp.Denied as e:
-        return Outcome(False, scrub(f"Refused: {e}", key.decode(errors="replace"), token or ""))
+        return Outcome(False, scrub(f"Refused: {e}", key.decode(errors="replace"), secret))
     except OSError as e:
         return Outcome(False, f"Refused: {type(e).__name__} on the host.")
     return Outcome(True, f"Published {sha} to {change['target']}.", sha)
