@@ -8,11 +8,15 @@ A Claude Code plugin and a set of GitHub workflows that run Matt Pocock's skills
 A repo the factory works on. It holds a **Caller** and runs the factory's workflows from this repo's `main` or from a **Release**.
 _Avoid_: client repo, target repo
 
-**Router**:
+**Local executor**:
+`host/factory-execute` and the scheduler on the factory host. It runs every route (triage, implement, the steward, branch updates, the pitch sweep, the Board's audit and retro) for each repo listed in `run-targets`, in isolated containers. It replaced the hosted Router for every route on every App repo (ADR 0028; [`docs/retirement.md`](docs/retirement.md)).
+_Avoid_: runner, worker (a worker is one Task's process)
+
+**Router** (retired, kept for restore):
 `.github/workflows/factory.yml` in this repo. It receives every forwarded event and decides which job runs.
 _Avoid_: dispatcher (that is `bin/factory-dispatch`, the local runner)
 
-**Caller**:
+**Caller** (retired, kept for restore):
 An App repo's `.github/workflows/factory.yml`, a copy of `skills/setup-software-factory/factory.yml` that forwards events to the Router with the most permissions any job needs. This repo's Caller is `self.yml`.
 _Avoid_: wrapper, trigger workflow
 

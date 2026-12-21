@@ -1,10 +1,10 @@
 # Setting up the software factory
 
-This guide sets up the factory for your own GitHub repos, one stage at a time. Each stage works without the ones after it, so you can stop after any of them.
+This guide sets up the factory for your own GitHub repos, one stage at a time. **Where it runs.** The Owner's factory runs its routes on the local executor on the host (stage 3; [`host/README.md`](../host/README.md), and `host/factory-onboard OWNER/REPO` for a repo). Stage 1 as written wires the hosted path, GitHub Actions through a Caller in each repo. That path is the one an Adopter without a host starts with, and the one a [restore](restoring-and-pausing.md) falls back on. On the Owner's repos its routes are retired: they only run for a route not listed in `FACTORY_LOCAL_ROUTES`. Each stage works without the ones after it, so you can stop after any of them.
 
 | Stage | Gives you | Needs |
 |---|---|---|
-| [1. Issues become PRs](#stage-1-issues-become-prs) | Loop 1: triage, implement and the steward, on every repo you connect | GitHub and a Claude subscription |
+| [1. Issues become PRs](#stage-1-issues-become-prs) | Loop 1: triage, implement and the steward, on every repo you connect (hosted on Actions; local once the host in stage 3 runs the routes) | GitHub and a Claude subscription |
 | [2. The board](#stage-2-the-board) | A private repo where loops 2–5 file what must not be public | Stage 1 and the factory's GitHub App |
 | [3. The host](#stage-3-the-host) | Loop 2 (incidents, autodeploy), loop 3 (retros), loop 4 (weekly report) and the dashboard | Stage 2 and an always-on Linux machine |
 | [4. Sweeps](#stage-4-sweeps) | Loop 5: pitches and the security sweep | Stage 2 |
@@ -249,4 +249,4 @@ jobs:
 
 ## Billing
 
-On Actions, runs use the `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, so they count against your subscription's usage limits like your own sessions do. Never set `ANTHROPIC_API_KEY` as a secret or in your shell: runs would then bill the API instead. The dollar figures in logs and on the dashboard are Claude Code's estimate of what the tokens would cost at API prices. Each run's budget only stops a runaway run, and nothing is charged.
+On the local executor, runs use the host's own Claude login, a subscription. On Actions, runs use the `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, so they count against your subscription's usage limits like your own sessions do. Never set `ANTHROPIC_API_KEY` as a secret or in your shell: runs would then bill the API instead. The dollar figures in logs and on the dashboard are Claude Code's estimate of what the tokens would cost at API prices. Each run's budget only stops a runaway run, and nothing is charged.
