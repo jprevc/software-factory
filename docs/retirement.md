@@ -86,15 +86,7 @@ Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/fa
 
 ### The Board: incidents
 
-<!-- rollout: incident -->
-
-Local replacement: `factory-execute poll incidents` (`host/README.md`, #515). Own opt-in (`board-incidents`), no rollout row: judged by `dashboard/core/roles.py` like the security Sweep, with the hosted gate `incident` in the Board's `FACTORY_LOCAL_ROUTES` ([private-roles-cutover.md](private-roles-cutover.md)). Status: **to transfer**. Depends on it: incident triage and implementation on the private Board.
-
-| Hosted job | Role |
-|---|---|
-| `board.yml#route` | Routes a Board issue to a mode (local: `incident`'s trigger rules). |
-| `board.yml#triage` | Reproduces an incident and commits a red test. |
-| `board.yml#implement` | Fixes it; the workflow pushes and opens the PRs. |
+The local executor handles incident triage and implementation through `factory-execute poll incidents`. Keep the Board's `incident` token for the dashboard verdict and rollback to older workflow revisions. See [private role recovery](private-roles-cutover.md).
 
 ### Entry points in repos
 
