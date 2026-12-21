@@ -1434,6 +1434,9 @@ def history_files(gh: Callable[..., str], repo: str, issue: int, owner: str) -> 
     return files
 
 
+HISTORY_SEEN: dict[str, bool] = {"all": True}  # whether every repo of the run got history files; the role records it as evidence (#517)
+
+
 def board_history(ports: Ports, token: Callable[[str], str], repos: list[str], ctx: Path) -> None:
     """Fills `ctx/history/<owner>__<repo>/` for the repos the executor chose (docs/project-history.md): the Owner's and bots' text, no
     comments, no Board text. A repo whose read fails gets no files, so the role says "Not verified: project history"."""
@@ -1444,6 +1447,13 @@ def board_history(ports: Ports, token: Callable[[str], str], repos: list[str], c
     (ctx / "history").mkdir(exist_ok=True)
     for r in repos:
         mod.write(lambda *a, r=r: ports.gh(token(r), *a), r, ctx / "history")
+    HISTORY_SEEN["all"] = HISTORY_SEEN["all"] and all(any((ctx / "history").glob(f"{r.replace('/', '__')}/**/*.md")) for r in repos)
+
+
+def record_role(state: Path, board: str, role: str, key: str, outcome: str) -> None:
+    """One outcome line for a private role (`incident`, `security`): ids and flags only. `history` says every repo the run read had filtered history files."""
+    record_outcome(state, {"repo": board, "route": role, "key": key, "outcome": outcome, "wake": None, "history": HISTORY_SEEN["all"]})
+    HISTORY_SEEN["all"] = True
 
 
 def spoke_after(owner: str, thread: list[dict[str, str]], mark: str) -> bool:
@@ -1920,11 +1930,13 @@ def security_sweep(repo: str, board: str, task: int, ports: Ports, state: Path, 
         filed = security_attempt(repo, board, task, ports, state, targets, execution)
     except Exception as e:  # noqa: BLE001 - whatever went wrong, the Task must end: its text may hold private data, so only its type is kept
         sched("fail", str(task), "--reason", f"The security Sweep could not finish ({type(e).__name__}).")
+        record_role(state, board, "security", f"security:{repo}:{task}"[:120], "failed")
         return "security sweep failed"
     if filed is None:
         sched("fail", str(task), "--reason", "The security Sweep ended without a result.")
         return "security sweep failed"
     sched("complete", str(task), "--result", json.dumps({"filed": filed}))
+    record_role(state, board, "security", f"security:{repo}:{task}"[:120], "done")
     return "security sweep done"
 
 
@@ -2402,8 +2414,10 @@ def local_incidents(gh: Callable[..., str], board: str, runner: Callable[[int, s
             continue
         except Exception:
             run.write_private(marker, {"key": trigger[1], "state": "failed"})
+            record_role(state, board, "incident", f"incident:{n}:{trigger[1]}"[:120], "failed")
             raise
         run.write_private(marker, {"key": trigger[1], "state": "done"})
+        record_role(state, board, "incident", f"incident:{n}:{trigger[1]}"[:120], outcome_of(res))
         out.append(res)
     return out
 
@@ -4986,6 +5000,23 @@ def selftest() -> int:
             out = security_sweep(swept_repo, board, task, p, tmp / f"sec-{tag}", sec_targets, lambda *a: sent.append(a))
             seen["ctx"] = tmp / f"sec-{tag}" / "acme__sandbox" / f"security-{task}" / "context"
             return w, out, sent, seen
+
+        rstate = tmp / "role-outcomes"
+        saved_out = os.environ.get("FACTORY_EXECUTE_OUTCOMES")
+        os.environ["FACTORY_EXECUTE_OUTCOMES"] = str(rstate / "outcomes.jsonl")
+        try:
+            record_role(rstate, "acme/board", "security", "security:acme/app:1", "done")
+            HISTORY_SEEN["all"] = False  # a run whose history read left a repo without files
+            record_role(rstate, "acme/board", "incident", "incident:4:label", "failed")
+            roles_seen = [json.loads(x) for x in (rstate / "outcomes.jsonl").read_text().splitlines()]
+        finally:
+            if saved_out is None:
+                os.environ.pop("FACTORY_EXECUTE_OUTCOMES")
+            else:
+                os.environ["FACTORY_EXECUTE_OUTCOMES"] = saved_out
+        check("a private role's run is recorded for the dashboard with a history flag, ids only, and the flag resets",
+              [(r["route"], r["outcome"], r["history"]) for r in roles_seen] == [("security", "done", True), ("incident", "failed", False)]
+              and HISTORY_SEEN["all"] and set(roles_seen[0]) == {"id", "at", "repo", "route", "key", "outcome", "wake", "history"})
 
         def sec_agent(result: str, files: Mapping[str, str] | None = None) -> Callable[[Path, Path], str]:
             def agent(ws: Path, ctx: Path) -> str:

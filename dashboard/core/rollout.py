@@ -364,12 +364,14 @@ def authority(item: str) -> str:
     return "local" if rows and all(r.state == RolloutRoute.State.PROVEN for r in rows) else "hosted"
 
 
-def sync_inventory(text: str) -> str:
+def sync_inventory(text: str, *, private: dict[str, bool] | None = None) -> str:
     """Rewrites the status of each group in docs/retirement.md from the rollout's state.
 
     A group is a heading followed by `<!-- rollout: item[, item] -->`; it reads **transferred** when every item in it is local.
-    A group without the marker, or one the rollout has no row for, keeps what the Owner wrote.
+    A group without the marker, or one the rollout has no row for, keeps what the Owner wrote. `private` maps the roles the rollout has no row for
+    (`incident`, `security`, see `roles.py`) to whether each is proven local; a group naming one is judged by it, never by the `board` or `sweep` rows.
     """
+    private = private or {}
     out = []
     items: list[str] = []
     for line in text.splitlines(keepends=True):
@@ -378,9 +380,9 @@ def sync_inventory(text: str) -> str:
         if m := _GROUP.search(line):
             items = [x.strip() for x in m[1].split(",")]
         elif items and _STATUS.search(line):
-            known = [i for i in items if RolloutRoute.objects.filter(route=i).exists()]
+            known = [i for i in items if i in private or RolloutRoute.objects.filter(route=i).exists()]
             if known:
-                done = all(authority(i) == "local" for i in known)
+                done = all(private[i] if i in private else authority(i) == "local" for i in known)
                 line = _STATUS.sub(f"Status: **{'transferred' if done else 'to transfer'}**", line)
         out.append(line)
     return "".join(out)

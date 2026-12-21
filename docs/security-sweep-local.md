@@ -31,8 +31,8 @@ Two settings, both needed, and neither read by anything else:
 
 ## Rollback
 
-Unset `FACTORY_SECURITY_SWEEP` and restart `factory-scheduler`: nothing new is queued. `manage.py scheduler cancel <id>` ends a waiting Task, and removing the executor's opt-in file ends any that is left. Findings already filed stay on the Board. Because the hosted workflow is untouched until the cutover, the hosted sweep is the rollback target.
+Unset `FACTORY_SECURITY_SWEEP` and restart `factory-scheduler`: nothing new is queued. `manage.py scheduler cancel <id>` ends a waiting Task, and removing the executor's opt-in file ends any that is left. Findings already filed stay on the Board. Remove `security` from the Board's `FACTORY_LOCAL_ROUTES` as well once the gate patch is applied; the hosted sweep is the rollback target.
 
-## Not here
+## Cutover
 
-The live cutover (turning the hosted schedule off and this on), `.github/workflows/` patches and rollout reporting belong to the coordinated migration ticket. The local run is not reported as a rollout item yet, so `security-sweep.yml` stays in `docs/retirement.md`'s Sweeps section until then.
+The canary, the hosted gate (`security` in the Board's `FACTORY_LOCAL_ROUTES`), the evidence checks and the workflow patches are in [private-roles-cutover.md](private-roles-cutover.md). `manage.py roles` reports this role as `security`, apart from the pitch Sweep's `sweep` item; each finished run is recorded for it in the executor's outcome file (`route` `security`, ids and counts only).
