@@ -18,7 +18,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from . import gate, scheduler, sessions
+from . import gate, retirement, scheduler, sessions
 from .collect import bump_stamp
 from .models import (
     AuditEntry,
@@ -164,6 +164,26 @@ def _rollout_seen() -> list[Seen]:
     return out
 
 
+def _retirement_seen() -> list[Seen]:
+    """One entry for the whole retirement: the single approval of the workflow change, then the secrets only the Owner can delete.
+
+    The text is fixed except names from this repo's own inventory; it never carries a value.
+    """
+    try:
+        p = retirement.plan()
+    except OSError:
+        return []
+    if p.pending_publication:
+        return [Seen("retirement:approve", "proposal", title="Retirement: approve one workflow publication",
+                     summary="One approval publishes the router change, the removal of update.yml and sweep.yml, and the project-history callers. "
+                             "The unused variables are deleted after it merges.", material="pending")]
+    if p.secrets:
+        cmds = "; ".join(retirement.secret_commands(p.secrets, retirement.HostPorts().repos()))
+        return [Seen("retirement:secrets", "proposal", title="Retirement: delete the unused secrets",
+                     summary=f"{', '.join(p.secrets)}. No agent token can delete them. Run in your own session: {cmds}", material=",".join(p.secrets))]
+    return []
+
+
 def _gate_seen() -> list[Seen]:
     """Discovery paused by the Stage 5 gate itself: one entry, in fixed words naming the failed item."""
     why = gate.reason()
@@ -181,7 +201,7 @@ def look(now: datetime) -> list[Seen]:
     seen += [s for i in WorkItem.objects.filter(state="open") if (s := _item_seen(i))]
     seen += [_claim_seen(c) for c in WorkClaim.objects.filter(status=WorkClaim.Status.RECONCILING)]
     seen += [_verification_seen(v) for v in Verification.objects.filter(followup="owner", concluded_at__gt=now - OUTCOME_SHOWN).select_related("task")]
-    return seen + _rollout_seen() + _gate_seen()
+    return seen + _rollout_seen() + _retirement_seen() + _gate_seen()
 
 
 def _signature(s: Seen) -> str:
