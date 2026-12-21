@@ -170,6 +170,16 @@ class Ports:
     claude_token: Callable[[], str]
     box: Box
     now: Callable[[], dt.datetime]
+    boards: frozenset[str] = frozenset()                # the private Boards the Owner authorized (board-targets), apart from run-targets
+
+
+def scoped_request(repo: str, board: str, execution: str, targets: set[str], ports: Ports, ttl: int = run.DEFAULT_TTL,
+                   wanted: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """The token request for `repo` in a Board's run: the `board` role for the Board itself (it must be in board-targets, never run-targets),
+    the `implementation` role for every app repo (it must be in run-targets). `wanted` only narrows."""
+    if repo.lower() == board.lower():
+        return run.token_request(repo, execution, "board", targets, ports.now(), ttl=ttl, wanted=wanted, boards=ports.boards)
+    return run.token_request(repo, execution, "implementation", targets, ports.now(), ttl=ttl, wanted=wanted, boards=ports.boards)
 
 
 def hosted_job_active(gh: Callable[..., str], repo: str, named: Callable[[str], bool]) -> bool:
@@ -1901,6 +1911,21 @@ def security_board(env: Mapping[str, str] = os.environ) -> str:
     return lines[0]
 
 
+def optins(env: Mapping[str, str] = os.environ) -> dict[str, Any]:
+    """The private Boards this account's own files opt in, names only (`owner/name`, never a token or a file's other text), for the dashboard
+    to report what the executor reads: it runs as another account, with another home. `incident` is the board-incidents file, `security` the
+    security-sweep file (empty when it is not exactly one Board) and `boards` the Owner's board-targets that authorize both."""
+    def path(var: str, name: str) -> Path:
+        return Path(env.get(var) or Path.home() / ".config/factory-relay" / name)
+    bf = path("FACTORY_EXECUTE_BOARD_INCIDENTS", "board-incidents")
+    try:
+        security = security_board(env)
+    except Stop:
+        security = ""
+    return {"incident": incident_boards(bf.read_text() if bf.exists() else ""), "security": security.lower(),
+            "boards": sorted(run.parse_targets(run.board_targets_text(env))), "outcomes_file": str(outcomes_file(Path(env.get("FACTORY_EXECUTE_STATE") or Path.home() / ".local/state/factory-execute")))}
+
+
 def security_findings(directory: Path) -> list[tuple[str, str, str]]:
     """The (title, severity, body) of each well-formed finding the agent wrote, in numeric order: the hosted publisher's rules.
     A finding that is not a regular file, has no `# title` and `severity:` head or names an unknown severity is dropped."""
@@ -1948,9 +1973,8 @@ def security_attempt(repo: str, board: str, task: int, ports: Ports, state: Path
     sdir = state / repo.replace("/", "__") / f"security-{task}"
     sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
     wanted = {"contents": "read", "issues": "read", "pull_requests": "read"}
-    token = run.mint(run.token_request(repo, execution, "implementation", targets, ports.now(), wanted=wanted), ports.minter, ports.now())
-    board_read = run.mint(run.token_request(board, f"{execution}-board", "implementation", targets, ports.now(), wanted={"issues": "read"}),
-                          ports.minter, ports.now())
+    token = run.mint(scoped_request(repo, board, execution, targets, ports, wanted=wanted), ports.minter, ports.now())
+    board_read = run.mint(scoped_request(board, board, f"{execution}-board", targets, ports, wanted={"issues": "read"}), ports.minter, ports.now())
     # Every finding already on the Board for this repo, open or closed: the agent compares against them and so do we.
     listed = json.loads(ports.gh(board_read, "issue", "list", "-R", board, "--state", "all", "--label", "security", "--label", f"app:{name}",
                                  "--limit", "1000", "--json", "number,title,body,state,stateReason,comments"))
@@ -1987,8 +2011,7 @@ def security_attempt(repo: str, board: str, task: int, ports: Ports, state: Path
         return None
     if found[-1] == "none":
         return 0
-    wtoken = run.mint(run.token_request(board, f"{execution}-file", "implementation", targets, ports.now(), wanted={"issues": "write"}),
-                      ports.minter, ports.now())
+    wtoken = run.mint(scoped_request(board, board, f"{execution}-file", targets, ports, wanted={"issues": "write"}), ports.minter, ports.now())
     have = {str(i["title"]).strip().casefold() for i in listed}
     filed = 0
     for title, severity, body in security_findings(ctx / "findings"):
@@ -2422,6 +2445,28 @@ def local_incidents(gh: Callable[..., str], board: str, runner: Callable[[int, s
     return out
 
 
+def baseline_incidents(gh: Callable[..., str], board: str, state: Path) -> list[str]:
+    """The cutover's first step: marks the trigger every open `incident` carries now as already answered, running nothing. The hosted jobs handled
+    those (a triage, a fix PR, a question), so a first poll that treated them as unanswered would run each one again. It marks claimed incidents too,
+    since a hosted run still on one finishes after the cutover. A trigger that arrives later has another id and runs once; a run in flight keeps its
+    marker. Run it again at a re-cutover after a rollback: the hosted jobs handled whatever came in between."""
+    trusted = trusted_logins(board.split("/")[0])
+    out = []
+    for i in sorted(json.loads(gh("issue", "list", "-R", board, "--state", "open", "--label", INCIDENT_LABEL, "--limit", "100", "--json", "number,author,labels")),
+                    key=lambda x: int(x["number"])):
+        n = int(i["number"])
+        if str((i.get("author") or {}).get("login", "")).lower() not in trusted:
+            continue
+        marker = incident_marker(state, board, n)
+        if marker.is_file() and json.loads(marker.read_text()).get("state") == "running":
+            continue
+        trigger = incident_trigger(gh, board, n)
+        if trigger is not None:
+            run.write_private(marker, {"key": trigger[1], "state": "baseline"})
+            out.append(f"incident #{n}: baseline {trigger[0]}")
+    return out or ["no open incident to baseline"]
+
+
 def poll_incidents(boards: list[str], gh_for: Callable[[str], Callable[..., str]], runner_for: Callable[[str], Callable[[int, str], str]],
                    state: Path) -> list[str]:
     """The incidents tick: every Board on the opt-in file, nothing at all when the file lists none."""
@@ -2441,12 +2486,12 @@ def incident(board: str, issue: int, kind: str, ports: Ports, state: Path, targe
     commits and writes files, and never holds a token. Only the Board's comment and the PRs on the app's repos leave this host."""
     owner, branch = board.split("/")[0], f"agent/incident-{issue}"
     execution = f"{board.split('/')[1]}-incident-{issue}"
-    run.token_request(board, execution, "implementation", targets, ports.now())  # refuses a non-target Board before anything is read
+    scoped_request(board, board, execution, targets, ports)  # refuses a Board the Owner did not list in board-targets before anything is read
     held: dict[str, dict[str, Any]] = {}
 
     def token(r: str) -> str:
         if r not in held or ports.now() - held[r]["at"] > dt.timedelta(minutes=45):
-            req = run.token_request(r, execution, "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+            req = scoped_request(r, board, execution, targets, ports, ttl=run.MAX_TTL)
             held[r] = {"token": run.mint(req, ports.minter, ports.now()), "at": ports.now()}
         return str(held[r]["token"])
 
@@ -2805,6 +2850,7 @@ def real_ports(execution: str) -> Ports:  # pragma: no cover - the live pilot is
     """The live ports: gh, git, rootless docker and the minter command."""
     p = Ports()
     p.now = lambda: dt.datetime.now(dt.UTC)
+    p.boards = frozenset(run.parse_targets(run.board_targets_text()))
 
     def gh(token: str, *a: str) -> str:
         return subprocess.run(["gh", *a], capture_output=True, text=True, check=True,
@@ -2853,6 +2899,7 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
     local = run.parse_targets(lf.read_text()) if lf.exists() else set()
     budget = float(os.environ.get("FACTORY_EXECUTE_STEWARD_BUDGET", "10"))
     route = argv[-1]
+    board_poll = argv[0] == "poll" and route == "incidents"  # its repos are Boards: they take the board role, apart from run-targets
     hints: dict[str, float] | None = None
 
     def gh_for(repo: str) -> Callable[..., str]:
@@ -2860,7 +2907,7 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
 
         def gh(*a: str) -> str:
             if "at" not in held or ports.now() - held["at"] > dt.timedelta(minutes=45):
-                req = run.token_request(repo, f"{repo.split('/')[1]}-{route}-poll", "implementation", targets, ports.now(), ttl=run.MAX_TTL)
+                req = scoped_request(repo, repo if board_poll else "", f"{repo.split('/')[1]}-{route}-poll", targets, ports, ttl=run.MAX_TTL)
                 held["token"], held["at"] = run.mint(req, ports.minter, ports.now()), ports.now()
             return ports.gh(held["token"], *a)
         return gh
@@ -2908,6 +2955,23 @@ def cutover_main(argv: list[str]) -> int:  # pragma: no cover - the live cutover
             record_outcome(state, {"repo": "*", "route": route, "key": "", "outcome": "failed", "wake": None})  # a failed poll: the rollout rolls the route back
         return 1
     print("\n".join(lines))
+    return 0
+
+
+def baseline_main() -> int:  # pragma: no cover - the live cutover is an Owner step
+    """baseline incidents: marks the open incidents of every Board on the opt-in file as answered, before the first poll."""
+    state = Path(os.environ.get("FACTORY_EXECUTE_STATE", str(Path.home() / ".local/state/factory-execute")))
+    targets = run.parse_targets(config_file("FACTORY_RUN_TARGETS", "run-targets").read_text())
+    bf = config_file("FACTORY_EXECUTE_BOARD_INCIDENTS", "board-incidents")
+    ports, lines = real_ports("baseline"), []
+    try:
+        for board in incident_boards(bf.read_text() if bf.exists() else ""):
+            token = run.mint(scoped_request(board, board, f"{board.split('/')[1]}-baseline", targets, ports, ttl=run.MAX_TTL), ports.minter, ports.now())
+            lines += [f"{board}: {x}" for x in baseline_incidents(lambda *a, t=token: ports.gh(t, *a), board, state)]
+    except (Stop, run.Denied) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print("\n".join(lines or ["no Board opted in"]))
     return 0
 
 
@@ -4557,7 +4621,7 @@ def selftest() -> int:
               retro_issues(lambda *a: bg("", *a), board_repo) == [20])
 
         # ---- the Board's incidents, run locally: factory-board's `route`, `triage` and `implement` jobs ----
-        inc_targets = {board_repo, "acme/app", "acme/plugin", fac_repo}
+        inc_targets = {"acme/app", "acme/plugin", fac_repo}  # the Board is in board-targets (ports.boards), never here
 
         class IncGh(BoardGh):
             """The Board's incidents (synthetic) and the app repos' PRs."""
@@ -4598,6 +4662,7 @@ def selftest() -> int:
         def inc_world(name: str, agent: Callable[[Path, Path], str]) -> tuple[World, IncGh, Ports, dict[str, World]]:
             """A world whose `app` and `plugin` repos each have a remote of their own."""
             iw, _, ip = audit_world(name, agent)
+            ip.boards = frozenset({board_repo})
             ig = IncGh()
             ip.gh = ig
             plugin = World(tmp / f"{name}-plugin")
@@ -4655,7 +4720,7 @@ def selftest() -> int:
               and iw.containers == ["claude", "claude"] and 7 not in iw.claimed)
         check("the agent gets FACTORY_BOARD and the local flag but no GitHub token; the Board and the app repo are the only repos touched",
               iw.agent_env.get("FACTORY_BOARD") == "/factory" and iw.agent_env.get("FACTORY_LOCAL") == "1"
-              and not any(k.startswith(("GH_", "GITHUB_")) for k in iw.agent_env) and ig.targets <= inc_targets)
+              and not any(k.startswith(("GH_", "GITHUB_")) for k in iw.agent_env) and ig.targets <= inc_targets | {board_repo})
         check("labels: claimed twice, triage releases without ready-for-human on fix, implement releases clean; comments carry only what the agent wrote",
               ig.edits == [["--add-label", "agent-working"], ["--remove-label", "agent-working"], ["--add-label", "agent-working"], ["--remove-label", "agent-working"]]
               and any("PRIVATE-NOTE" in c for c in ig.comments) and not any("ghs_" in c or "PRIVATE-INCIDENT" in c for c in ig.comments))
@@ -4707,6 +4772,25 @@ def selftest() -> int:
         iw, ig, ip, _ = inc_world("inc-deny", inc_agent())
         check("a repo of the app that is not a target refuses the incident before it is claimed",
               refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-deny-state", {board_repo}), run.Denied) and not ig.edits)
+        ip.boards = frozenset()
+        check("a Board the Owner left out of board-targets is refused before anything is read, though its app repos are targets",
+              refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-noboard-state", inc_targets), run.Denied) and not ig.edits)
+        ip.boards = frozenset({board_repo})
+        scoped_ports = Ports()
+        scoped_ports.now, scoped_ports.boards = ip.now, frozenset({board_repo})
+        no_boards = Ports()
+        no_boards.now = ip.now
+        board_grant = scoped_request(board_repo, board_repo, "x-1", inc_targets, scoped_ports)
+        check("the Board gets the narrow board role (issues write, contents and actions read) and an app repo the implementation role",
+              board_grant["role"] == "board" and board_grant["permissions"] == {"issues": "write", "contents": "read", "actions": "read"}
+              and scoped_request("acme/app", board_repo, "x-1", inc_targets, scoped_ports)["role"] == "implementation")
+        check("a Board listed only in run-targets, an app repo asked for as the Board and an unrelated repo are all refused",
+              refused(lambda: scoped_request(board_repo, board_repo, "x-1", {board_repo}, no_boards), run.Denied)
+              and refused(lambda: scoped_request("acme/app", "acme/app", "x-1", inc_targets, scoped_ports), run.Denied)
+              and refused(lambda: scoped_request("acme/unrelated", board_repo, "x-1", inc_targets, scoped_ports), run.Denied)
+              and refused(lambda: scoped_request(board_repo, board_repo, "x-1", inc_targets, scoped_ports, wanted={"contents": "write"}), run.Denied))
+        check("a Board in board-targets is no app target even when run-targets lists it",
+              refused(lambda: scoped_request("acme/board", "", "x-1", inc_targets | {board_repo}, scoped_ports), run.Denied))
         ig.labels = ["incident", "app:app", "agent-working"]
         check("an incident that already carries agent-working is refused", refused(lambda: incident(board_repo, 7, "label", ip, tmp / "inc-claimed-state", inc_targets)))
         ig.labels, ig.author = ["incident", "app:app"], "stranger"
@@ -4718,6 +4802,7 @@ def selftest() -> int:
         carried_world.agent = inc_agent(fix=False, impl_files=False, impl_result="FACTORY_RESULT: stuck")
         carried_gh = IncGh()
         carried_ports = carried_world.ports()
+        carried_ports.boards = frozenset({board_repo})
         carried_ports.gh = carried_gh
         carried_ports.minter = lambda req: {"token": "ghs_minted", "repositories": [{"full_name": req["repository"]}], "permissions": req["permissions"], "expires_at": req["expires_at"]}
         cur["w"] = carried_world
@@ -4829,6 +4914,29 @@ def selftest() -> int:
         pg.events[16] = [{"id": 80, "at": "2026-01-05T00:00:00Z"}]
         run.write_private(incident_marker(pstate, board_repo, 16), {"key": "label:80", "state": "running", "pid": 99999999})
         check("a run that died before it claimed the incident is retried", local_incidents(pg_call, board_repo, inc_runner, pstate, alive=lambda p: False) == ["ran 16"])
+        # the cutover: a historical hosted incident is baselined, a fresh trigger after it runs once
+        pg.listed.clear()
+        listing(pg, 30)
+        listing(pg, 31, ("incident", "agent-working"))
+        listing(pg, 32, author="stranger")
+        pg.events[30], pg.events[31], pg.events[32] = [{"id": 300, "at": "2026-01-05T00:00:00Z"}], [{"id": 310, "at": "2026-01-05T00:00:00Z"}], [{"id": 320, "at": "2026-01-05T00:00:00Z"}]
+        cstate, cruns = cg_state("inc-baseline"), []
+
+        def cut_runner(n: int, kind: str) -> str:
+            cruns.append((n, kind))
+            return f"ran {n}"
+        based = baseline_incidents(pg_call, board_repo, cstate)
+        check("the baseline marks a historical hosted incident and one a hosted run holds, not a stranger's, and runs nothing",
+              based == ["incident #30: baseline label", "incident #31: baseline label"] and cruns == [] and not incident_marker(cstate, board_repo, 32).exists())
+        check("the first poll after the baseline replays no historical incident", local_incidents(pg_call, board_repo, cut_runner, cstate) == [] and cruns == [])
+        pg.events[30].append({"id": 301, "at": "2026-01-06T00:00:00Z"})
+        check("a fresh trigger after the baseline runs once", local_incidents(pg_call, board_repo, cut_runner, cstate) == ["ran 30"]
+              and cruns == [(30, "label")] and local_incidents(pg_call, board_repo, cut_runner, cstate) == [])
+        run.write_private(incident_marker(cstate, board_repo, 30), {"key": "label:301", "state": "running", "pid": os.getpid()})
+        check("a baseline never overwrites a run in flight, and says so when there is nothing to mark",
+              baseline_incidents(pg_call, board_repo, cstate) == ["incident #31: baseline label"]
+              and json.loads(incident_marker(cstate, board_repo, 30).read_text())["state"] == "running" and baseline_incidents(lambda *a: "[]", board_repo, cstate) == ["no open incident to baseline"])
+        pg.listed.clear()
         check("a pid of zero or less is never alive", not pid_alive(0) and not pid_alive(-1) and pid_alive(os.getpid()))
         pg.listed.clear()
         listing(pg, 14, ("incident", "agent-working"))
@@ -4964,7 +5072,7 @@ def selftest() -> int:
 
         # ---- security sweep: synthetic findings go to the private Board only, once, and a failure never leaks or double-files ----
         board = "acme/board"
-        sec_targets = {repo, board}
+        sec_targets = {repo}  # the Board is in ports.boards, not here
         secret_text = "SYNTHETIC-FINDING-TEXT"
 
         def secured(tag: str, agent: Callable[[Path, Path], str], listed: list[dict[str, Any]] | None = None, board_down: bool = False,
@@ -4972,6 +5080,7 @@ def selftest() -> int:
             w = World(tmp / f"ss-{tag}")
             w.agent = agent
             p = w.ports()
+            p.boards = frozenset({board})
             real_gh = p.gh
             seen: dict[str, Any] = {"calls": [], "mints": [], "ctx": {}}
 
@@ -5124,6 +5233,9 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv[:1] == ["codex-login"]:
         return codex_login()
+    if argv == ["optins"]:  # before the lock too: the dashboard, another account, asks which Boards this account's own files opt in
+        print(json.dumps(optins()))
+        return 0
     if argv == ["items"]:  # before the lock: the rollout asks on every scheduler pass, and a run holds the lock for its whole length
         print("\n".join(OFFERED))
         return 0
@@ -5203,6 +5315,8 @@ def dispatch(argv: list[str]) -> int:
         return release_main(argv)
     if (len(argv) == 3 and argv[0] in ("cutover", "rollback")) or (len(argv) == 2 and argv[0] in ("poll", "wake")):  # pragma: no cover - live
         return cutover_main(argv)
+    if argv == ["baseline", "incidents"]:  # pragma: no cover - live
+        return baseline_main()
     if len(argv) == 2 and argv[0] == "read-check":  # pragma: no cover - live
         return read_check_main(argv[1])
     if argv == ["worker"]:  # the scheduler's $FACTORY_WORKER_COMMAND: the Task is named by FACTORY_TASK_* in the environment

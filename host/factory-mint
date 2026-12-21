@@ -15,6 +15,7 @@ Settings:
   FACTORY_MINT_SOCKET   the socket (default /run/factory-mint/mint.sock)
   FACTORY_MINT_CLIENT   the only account the server answers (default factory-exec)
   FACTORY_RUN_TARGETS   the repositories a token may cover (default ~/.config/factory-relay/run-targets)
+  FACTORY_BOARD_TARGETS the private Boards the `board` role may cover (default ~/.config/factory-relay/board-targets); never app targets
   FACTORY_MINT_API      the GitHub API (default https://api.github.com)
 The app: ~/.config/factory-relay/app.json ({"app_id": ...}) and app-key.pem, as for factory-github-token.
 Audit: ~/.local/state/factory-mint/audit.jsonl, one owner-only line per request: time, peer uid, execution,
@@ -32,7 +33,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -61,7 +62,7 @@ def now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
-def vet(request: Mapping[str, Any], targets: set[str], at: dt.datetime) -> dict[str, Any]:
+def vet(request: Mapping[str, Any], targets: set[str], at: dt.datetime, boards: Collection[str] = ()) -> dict[str, Any]:
     """The request as the server will mint it, rebuilt by factory-run's own rules. Raises Refused."""
     try:
         repo, execution, role = str(request["repository"]), str(request["execution"]), str(request["role"])
@@ -75,7 +76,7 @@ def vet(request: Mapping[str, Any], targets: set[str], at: dt.datetime) -> dict[
         raise Refused("a permission that is never minted was asked for")
     ttl = int((expires - at).total_seconds())
     try:
-        vetted: dict[str, Any] = run.token_request(repo, execution, role, targets, at, ttl=ttl, wanted=wanted)
+        vetted: dict[str, Any] = run.token_request(repo, execution, role, targets, at, ttl=ttl, wanted=wanted, boards=boards)
     except run.Denied as e:
         raise Refused(str(e)) from None
     if NEVER & set(vetted["permissions"]):
@@ -138,7 +139,7 @@ def audit(path: Path, entry: Mapping[str, Any]) -> None:
 
 
 def answer(conn: socket.socket, client_uid: int, targets: set[str], api_for: Callable[[], Api], log: Path,
-           at: dt.datetime) -> None:
+           at: dt.datetime, boards: Collection[str] = ()) -> None:
     """Serves one connection: peer, size, policy, mint, answer and audit."""
     entry: dict[str, Any] = {"time": run.iso(at)}
     try:
@@ -161,7 +162,7 @@ def answer(conn: socket.socket, client_uid: int, targets: set[str], api_for: Cal
         if not isinstance(request, dict):
             raise Refused("request is not an object")
         entry |= {k: str(request.get(k, ""))[:100] for k in ("execution", "repository", "role")}
-        grant = mint(vet(request, targets, at), api_for())
+        grant = mint(vet(request, targets, at, boards), api_for())
         conn.sendall(json.dumps(grant).encode())
         entry["outcome"] = "minted"
     except Refused as e:
@@ -180,12 +181,14 @@ def serve() -> int:
     client = os.environ.get("FACTORY_MINT_CLIENT", "factory-exec")
     targets = run.parse_targets(Path(os.environ.get("FACTORY_RUN_TARGETS", CFG / "run-targets")).read_text())
 
+    boards = run.parse_targets(run.board_targets_text())
+
     def api_for() -> Api:
         app_id = str(json.loads((CFG / "app.json").read_text())["app_id"])
         return github(jwt(app_id, CFG / "app-key.pem", now()), os.environ.get("FACTORY_MINT_API", "https://api.github.com"))
 
     try:
-        answer(conn, pwd.getpwnam(client).pw_uid, targets, api_for, AUDIT, now())
+        answer(conn, pwd.getpwnam(client).pw_uid, targets, api_for, AUDIT, now(), boards)
     finally:
         conn.close()
     return 0
@@ -207,6 +210,14 @@ def client() -> int:
         return 1
     sys.stdout.write(json.dumps(reply))
     return 0
+
+
+def _refuses(call: Callable[[], Any]) -> bool:
+    try:
+        call()
+    except Refused:
+        return True
+    return False
 
 
 def selftest() -> int:
@@ -244,6 +255,30 @@ def selftest() -> int:
     expect("a malformed request is refused", refused({"repository": "jprevc/factory-sandbox"}))
     expect("the server mints for the vetted repository, not the requested list",
            vet(req(repositories=["pursegraph", "factory-sandbox"]), targets, at)["repositories"] == ["factory-sandbox"])
+
+    # A private Board is minted for only through the board role, and only when the Owner listed it in board-targets.
+    brd = {"jprevc/factory-board"}
+
+    def board_req(repo: str = "jprevc/factory-board", **kw: Any) -> dict[str, Any]:
+        return {**run.token_request(repo, "board-1", "board", targets, at, ttl=run.MAX_TTL, boards={repo.lower()}), **kw}
+
+    def board_refused(r: Mapping[str, Any], boards: Collection[str] = brd) -> bool:
+        try:
+            vet(r, targets, at, boards)
+        except Refused:
+            return True
+        return False
+
+    expect("a listed Board gets the board role without being an app target", vet(board_req(), targets, at, brd)["repositories"] == ["factory-board"])
+    expect("the board role never carries contents or pull request write", vet(board_req(), targets, at, brd)["permissions"] == {"issues": "write", "contents": "read", "actions": "read"}
+           and board_refused(board_req(permissions={"contents": "write"})) and board_refused(board_req(permissions={"pull_requests": "read"})))
+    expect("a Board missing from board-targets is refused", board_refused(board_req(), ()))
+    expect("an app target that is no listed Board cannot take the board role",
+           board_refused({**board_req(), "repository": "jprevc/factory-sandbox", "repositories": ["factory-sandbox"]}))
+    expect("an unrelated repository is refused the board role", board_refused(board_req(repository="jprevc/pursegraph", repositories=["pursegraph"])))
+    as_app = {**req(), "repository": "jprevc/factory-board", "repositories": ["factory-board"]}
+    expect("a Board is refused the implementation role, even when it is also in run-targets",
+           _refuses(lambda: vet(as_app, targets | brd, at, brd)))
 
     calls: list[tuple[str, str, Any]] = []
 
