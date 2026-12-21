@@ -79,11 +79,11 @@ Local replacement: the scheduler's Sweep Task (`factory-scheduler.service`, `fac
 
 <!-- rollout: board -->
 
-Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation have no local replacement. Status: **transferred** for audit and learning. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
+Local replacement: `host/factory-audit-check`, `host/factory-learn` and `host/factory-improve` carry audit and learning; incident triage and implementation run locally through `factory-execute poll incidents`, with its own opt-in (`FACTORY_EXECUTE_BOARD_INCIDENTS`, see `host/README.md`) and not a cutover item. Status: **transferred** for audit and learning; the incident jobs are implemented and tested locally, and their live cutover and the hosted `route` gate belong to the migration ticket. Depends on it: the Board repo, `.github/actions/board-checkout`, `board-publish` and `audit-check`, and the weekly report.
 
 | Hosted job | Role |
 |---|---|
-| `board.yml#route` | Routes a Board issue to a mode. |
+| `board.yml#route` | Routes a Board issue to a mode (local: `incident`'s trigger rules). |
 | `board.yml#triage` | Reproduces an incident and commits a red test. |
 | `board.yml#implement` | Fixes it; the workflow pushes and opens the PRs. |
 | `board.yml#audit` | Audits a weekly report. |
