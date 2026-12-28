@@ -77,7 +77,7 @@ jobs:
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label agent-working
           gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "🏭 The factory is auditing this report: $RUN_URL"
 
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         if: env.HAS_APP == 'true'
         with:
@@ -193,7 +193,7 @@ jobs:
           echo "names=$(jq -r 'map(split("/")[1]) | join(",")' <<<"$repos")" >> "$GITHUB_OUTPUT"
           echo "repos: $repos"
 
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         if: env.HAS_APP == 'true'
         with:
